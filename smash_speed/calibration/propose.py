@@ -72,6 +72,14 @@ POST_MIN_SEG = 0.03
 POST_MIN_LEN = 0.12
 POST_GROUP_W = 0.01
 POST_MAX_DETECT = 12
+# 縦の線の上の端を、ネットの帯（端が縦の線に付く、片側の白い長い横の線分）との交わりで切った形も支柱の候補にする（H2b ②。
+# 支柱の上に壁の縁が同じ線の上に続くと、上の端が高く出る）。帯とみなす線分の長さ・縦の線に付いているとみなす距離
+# （画像の幅に対する割合。帯の端は支柱の太さの分だけ離れる）・白さ（片側の HSV の V の下限と S の上限）
+POST_BAND_CUT = True
+POST_BAND_MIN = 0.1
+POST_BAND_TOL = 0.02
+POST_BAND_V = 200
+POST_BAND_S = 40
 # 支柱から解いたカメラで、2 点の再投影のずれの上限 [px]（横 1920 px に換算）と、カメラの高さの範囲 [m]
 POST_REPROJ_PX = 15.0
 POST_CAM_HEIGHTS_M = (0.5, 3.0)
@@ -360,6 +368,9 @@ def detect_posts(frame: np.ndarray, hyp, max_posts: int = POST_MAX_DETECT,
     m = (p + q) / 2
     g = _up_dirs(hyp, m)
     d = (q - p) / np.maximum(L[:, None], 1e-9)
+    # ネットの帯の候補：縦から大きく傾いた長い線分で、片側が白いもの
+    band = seg[(L > POST_BAND_MIN * w) & (np.abs(np.sum(d * g, axis=1)) < 0.5)]
+    band = band[[_white_side(frame, b) for b in band]] if len(band) else band
     ok = (L > POST_MIN_SEG * h) & (np.abs(np.sum(d * g, axis=1)) > np.cos(np.radians(POST_ANGLE_DEG)))
     if not ok.any():
         return []
@@ -383,8 +394,58 @@ def detect_posts(frame: np.ndarray, hyp, max_posts: int = POST_MAX_DETECT,
         if span < POST_MIN_LEN * h or tot < 0.5 * span:
             continue
         out.append((base, top, tot))
+        if POST_BAND_CUT:
+            # ネットの帯の端が縦の線に付く所で上の端を切った形も足す（支柱の上に壁の縁などが同じ線の上に続くとき。IMG_5289）
+            for cut in _band_cuts(band, base, g[i], span, w):
+                out.append((base, cut, tot))
     out.sort(key=lambda o: -o[2])
     return out[:max_posts]
+
+
+def _white_side(frame: np.ndarray, seg: np.ndarray) -> bool:
+    """線分の片側が白い（明るく色の薄い）帯か（ネットの帯の縁。壁の板の継ぎ目は両側とも同じ色）。"""
+    h, w = frame.shape[:2]
+    a, c = seg[:2], seg[2:]
+    t = (c - a) / max(float(np.linalg.norm(c - a)), 1e-9)
+    n = np.array([-t[1], t[0]])
+    off = max(3.0, 0.003 * h)
+    pts = a + np.linspace(0.1, 0.9, 15)[:, None] * (c - a)
+    for sgn in (1.0, -1.0):
+        q = np.round(pts + sgn * off * n).astype(int)
+        q = q[(q[:, 0] >= 0) & (q[:, 0] < w) & (q[:, 1] >= 0) & (q[:, 1] < h)]
+        if len(q) < 8:
+            continue
+        hsv = cv2.cvtColor(frame[q[:, 1], q[:, 0]][None], cv2.COLOR_BGR2HSV)[0]
+        if np.median(hsv[:, 2]) > POST_BAND_V and np.median(hsv[:, 1]) < POST_BAND_S:
+            return True
+    return False
+
+
+def _band_cuts(band: np.ndarray, base: np.ndarray, g: np.ndarray, span: float, w: int) -> list[np.ndarray]:
+    """根元 ``base`` を通り向き ``g`` の縦の線に、端が付いている長い横の線分（ネットの帯の候補）``band`` (N, 4) との
+    交わりの一覧（根元から上へ、縦の線の長さ ``span`` の 30〜98% の所にあるものだけ）。"""
+    n = np.array([-g[1], g[0]])
+    tol = POST_BAND_TOL * w
+    cand: list[tuple[float, np.ndarray]] = []
+    for b in band:
+        a, c = b[:2], b[2:]
+        for e, f in ((a, c), (c, a)):
+            if abs((e - base) @ n) > tol:                     # この端が縦の線の近くにない
+                continue
+            dd = f - e
+            den = dd @ n
+            if abs(den) < 1e-9:
+                continue
+            X = e + dd * ((base - e) @ n) / den               # 帯の線と縦の線の交わり
+            u = float((X - base) @ g)
+            if np.linalg.norm(X - e) < tol and 0.3 * span < u < 0.98 * span:
+                cand.append((u, X))
+    # 帯の上の縁と下の縁は近いので 1 つにまとめ、上の縁（ネットの上の端の高さ）を残す
+    out: list[np.ndarray] = []
+    for _, X in sorted(cand, key=lambda c: -c[0]):
+        if not any(np.linalg.norm(X - o) < tol for o in out):
+            out.append(X)
+    return out
 
 
 def camera_from_post(hyp, base_uv: np.ndarray, top_uv: np.ndarray, post_y: float,
