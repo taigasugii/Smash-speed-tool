@@ -79,8 +79,14 @@ def cmd_propose_calib(a: argparse.Namespace, cfg: dict) -> int:
     with VideoReader(meta) as r:
         i, frame = r.read_at(a.time)
     cam = _xy(a.cam) if a.cam else None
+    posts = None
+    if a.post:
+        vals = [[float(v) for v in s.split(",")] for s in a.post]
+        if any(len(v) != 4 for v in vals):
+            raise SystemExit("--post は u0,v0,u1,v1（根元と上の端）の 4 つの数で指定してください")
+        posts = [(np.array(v[:2]), np.array(v[2:])) for v in vals]
     props = propose_calibrations(frame, landmark_table(cfg), n=a.n, cam_xy=cam,
-                                 progress=lambda f, msg: print(f"{100 * f:3.0f}%  {msg}", flush=True))
+                                 progress=lambda f, msg: print(f"{100 * f:3.0f}%  {msg}", flush=True), posts_uv=posts)
     out = {"video": str(a.video), "frame": i, "time": float(meta.timestamps[i]), "cam_xy": cam,
            "proposals": [{"points": {n: [float(u), float(v)] for n, (u, v) in p.result.points.items()},
                           "status": p.result.status, "score": p.score, "n_snapped": p.n_snapped,
@@ -487,6 +493,8 @@ def build_parser() -> argparse.ArgumentParser:
     video_args(p, time=True)
     p.add_argument("--cam", help="カメラのおおよその位置 x,y [m]（解析の座標、上から見た位置）")
     p.add_argument("--n", type=int, default=3, help="候補の数")
+    p.add_argument("--post", action="append", default=None,
+                   help="ネットの支柱の根元と上の端の画像の点 u0,v0,u1,v1 [px]（手前の床が隠れるとき。くり返し指定できる）")
     p.add_argument("--out", required=True, help="候補の保存先 JSON")
     p.set_defaults(func=cmd_propose_calib)
 
