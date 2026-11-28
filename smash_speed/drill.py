@@ -680,6 +680,154 @@ def segments_for_dir(out_dir: Path, o: SegmentOptions | None = None, progress: C
     return seg
 
 
+# =============================================================================
+# 練習のまとめと時間の中の変化（G5）
+# =============================================================================
+STATS_FILE = "drill_stats.json"
+DRILL_TYPES_FILE = Path(__file__).resolve().parents[1] / "agent" / "truth" / "drill_types.json"
+LONG_STREAK = 10          # 「長く続いた」とみなす本数
+TREND_BIN_S = 120.0       # 時間の中の変化をまとめる幅 [s]
+MIN_BIN_INTERVALS = 5     # 1 つの幅の中で、テンポを出すのに要る打球の間の数
+
+
+def _streak_intervals(hits: pd.DataFrame, segments: pd.DataFrame) -> pd.DataFrame:
+    """続いた打ち合いの中の打球の間（とぎれをまたがない）。列 ``t``（前の打球の時刻）・``dt``・``side``（前の打球を打った側）。"""
+    rows = []
+    t_all, s_all = hits.t.to_numpy(float), hits.side.fillna("").astype(str).to_numpy()
+    for _, g in segments.iterrows():
+        m = (t_all >= g.t_start - 1e-6) & (t_all <= g.t_end + 1e-6)
+        t, s = t_all[m], s_all[m]
+        for k in range(len(t) - 1):
+            rows.append((t[k], t[k + 1] - t[k], s[k]))
+    return pd.DataFrame(rows, columns=["t", "dt", "side"])
+
+
+def _tempo(dt: np.ndarray) -> dict[str, Any]:
+    """打球の間の並びのテンポ（中央値・平均）とばらつき（四分位の幅・変動係数）。"""
+    if not len(dt):
+        return {"n": 0, "median_s": None, "mean_s": None, "iqr_s": None, "cv": None}
+    q1, q3 = np.percentile(dt, [25, 75])
+    mean = float(np.mean(dt))
+    return {"n": int(len(dt)), "median_s": round(float(np.median(dt)), 3), "mean_s": round(mean, 3),
+            "iqr_s": round(float(q3 - q1), 3), "cv": round(float(np.std(dt) / mean), 3) if mean > 0 else None}
+
+
+def _change_words(name: str, first: float | None, last: float | None, unit_up: str, unit_down: str,
+                  min_pct: float = 3.0) -> str | None:
+    """はじめと終わりの比べを 1 行の言葉にする（変わりが ``min_pct`` % 未満なら「あまり変わらない」）。"""
+    if first is None or last is None or first == 0:
+        return None
+    pct = 100.0 * (last - first) / abs(first)
+    if abs(pct) < min_pct:
+        return f"{name}は、はじめと終わりであまり変わらない（{pct:+.0f}%）"
+    return f"後半は{name}が {abs(pct):.0f}% {unit_up if pct > 0 else unit_down}"
+
+
+def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | None = None, kind: str | None = None,
+              bin_s: float = TREND_BIN_S) -> dict[str, Any]:
+    """動画 1 本の練習のまとめ（``drill_stats.json`` の中身）。
+
+    ``hits`` は ``hits.csv``（列 ``t, side``）、``segments`` は ``drill_segments.csv``（G4）。
+    テンポは続いた打ち合いの中の打球の間（秒。小さいほど速い）の中央値。スマッシュのように短い間と長い間が交互になる練習は、
+    中央値が片方の山に寄るので平均も出す。``bin_s`` ごとの変化（``trend``）と、はじめと終わりの比べの言葉（``trend_words``）も入れる。
+    """
+    hits = hits.sort_values("t").reset_index(drop=True)
+    seg = segments.sort_values("t_start").reset_index(drop=True)
+    iv = _streak_intervals(hits, seg)
+    t0 = float(hits.t.min()) if len(hits) else 0.0
+    dur = float(duration_s) if duration_s else (float(hits.t.max()) - t0 if len(hits) else 0.0)
+    # 打ち合っていた時間：続いた打ち合いの最初の打球から最後の打球の後、ふつうの間 1 つ分まで
+    typical = float(np.median(iv.dt)) if len(iv) else 0.0
+    active = float(((seg.t_end - seg.t_start) + typical).sum()) if len(seg) else 0.0
+    n = seg.n_hits.to_numpy(int) if len(seg) else np.zeros(0, int)
+    by_side = {s: _tempo(iv.dt[iv.side == s].to_numpy(float)) for s in ("h", "o")}
+    ends = (seg.end.astype(object).where(seg.end.notna(), "").astype(str).replace("", "分からない").value_counts()
+            if len(seg) else pd.Series(dtype=int))
+    stats: dict[str, Any] = {
+        "kind": kind, "duration_s": round(dur, 1), "n_hits": int(len(hits)),
+        "hits_per_min": round(len(hits) / (dur / 60.0), 2) if dur > 0 else None,
+        "active_s": round(min(active, dur) if dur > 0 else active, 1),
+        "active_share": round(min(active / dur, 1.0), 3) if dur > 0 else None,
+        "n_streaks": int(len(seg)),
+        "streak_hits": {"median": float(np.median(n)) if len(n) else None, "max": int(n.max()) if len(n) else None,
+                        "mean": round(float(np.mean(n)), 2) if len(n) else None,
+                        f"share_{LONG_STREAK}_plus": round(float(np.mean(n >= LONG_STREAK)), 3) if len(n) else None},
+        "tempo": _tempo(iv.dt.to_numpy(float)),
+        "tempo_by_side": by_side,
+        "ends": {k: {"n": int(v), "share": round(float(v / len(seg)), 3)} for k, v in ends.items()},
+    }
+    # 時間の中の変化（bin_s ごと）
+    trend = []
+    if len(hits) and dur > 0:
+        edges = np.arange(t0, t0 + dur + bin_s, bin_s)
+        for a, b in zip(edges[:-1], edges[1:]):
+            dt = iv.dt[(iv.t >= a) & (iv.t < b)].to_numpy(float)
+            sg = seg[(seg.t_start >= a) & (seg.t_start < b)]
+            trend.append({"t_start": round(float(a - t0), 1), "t_end": round(float(min(b, t0 + dur) - t0), 1),
+                          "n_hits": int(((hits.t >= a) & (hits.t < b)).sum()),
+                          "tempo_s": round(float(np.median(dt)), 3) if len(dt) >= MIN_BIN_INTERVALS else None,
+                          "n_streaks": int(len(sg)),
+                          "streak_hits_median": float(np.median(sg.n_hits)) if len(sg) else None,
+                          # とぎれる割合：打球 1 本あたりのとぎれの数（続いた打ち合いの数 / 打球の数）
+                          "break_rate": round(len(sg) / max(int(((hits.t >= a) & (hits.t < b)).sum()), 1), 3)
+                          if len(sg) else None})
+    stats["trend"] = trend
+    stats["trend_words"] = _trend_words(trend)
+    return stats
+
+
+def _trend_words(trend: list[dict[str, Any]]) -> list[str]:
+    """はじめと終わりの 3 分の 1 ずつの比べ（テンポ・続いた本数・とぎれる割合）を言葉にする。"""
+    def part(key: str, lo: int, hi: int) -> float | None:
+        v = [b[key] for b in trend[lo:hi] if b[key] is not None]
+        return float(np.median(v)) if v else None
+
+    k = len(trend)
+    if k < 2:
+        return []
+    m = max(1, k // 3)
+    words = [_change_words("打つ間隔", part("tempo_s", 0, m), part("tempo_s", k - m, k), "長くなった（テンポが落ちた）",
+                           "短くなった（テンポが上がった）"),
+             _change_words("続いた本数", part("streak_hits_median", 0, m), part("streak_hits_median", k - m, k),
+                           "増えた", "減った", min_pct=10.0),
+             _change_words("とぎれる割合", part("break_rate", 0, m), part("break_rate", k - m, k), "増えた", "減った",
+                           min_pct=10.0)]
+    return [w for w in words if w]
+
+
+def load_drill_kind(video_stem: str, path: Path = DRILL_TYPES_FILE) -> str | None:
+    """練習の種類の弱いラベル（``agent/truth/drill_types.json``）。なければ None。"""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8")).get(video_stem)
+    except (OSError, ValueError):
+        return None
+
+
+def summarize_dir(out_dir: Path, kind: str | None = None, progress: Callable[[str], None] = print) -> dict[str, Any]:
+    """出力先の ``hits.csv``・``drill_segments.csv``（なければ作る）から ``drill_stats.json`` と ``report.html`` を書く。"""
+    from smash_speed.rally_report import write_drill_report
+
+    out = Path(out_dir)
+    if not (out / SEGMENTS_FILE).exists():
+        segments_for_dir(out, progress=progress)
+    hits = pd.read_csv(out / HITS_FILE)
+    seg = pd.read_csv(out / SEGMENTS_FILE)
+    info = json.loads((out / DETECT_INFO_FILE).read_text(encoding="utf-8")) if (out / DETECT_INFO_FILE).exists() else {}
+    if kind is None and info.get("video"):
+        kind = load_drill_kind(Path(info["video"]).stem)
+    stats = summarize(hits, seg, info.get("duration_s"), kind)
+    stats["video"] = info.get("video")
+    sides_path = out / SIDES_INFO_FILE
+    if sides_path.exists():
+        s_info = json.loads(sides_path.read_text(encoding="utf-8"))
+        stats["sides_split"] = s_info.get("split")
+    (out / STATS_FILE).write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_drill_report(out, stats)
+    progress(f"[進行] 練習のまとめ：打球 {stats['n_hits']} 本・続いた打ち合い {stats['n_streaks']} 回・"
+             f"テンポ {stats['tempo']['median_s']} 秒")
+    return stats
+
+
 def _read_hits(path: Path) -> list[Hit]:
     hits = [Hit(**{k: (None if pd.isna(v) else v) for k, v in r.items() if k in Hit.__dataclass_fields__})
             for r in pd.read_csv(path).to_dict("records")]
@@ -847,6 +995,53 @@ def synthetic_segments_benchmark(kinds: tuple[str, ...] | None = None, n_scenes:
     return {"camera": camera_name, "fps": fps, **{f"{m}/{w}": _rp(v) for (m, w), v in tot.items()}, "by_kind": per}
 
 
+def synthetic_summary_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: int = 2, fps: float = 30.0,
+                                camera_name: str = "oblique", seed: int = 2, opts: DrillOptions | None = None,
+                                cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """合成の基礎打ちで、まとめ（G5）を正解から出したまとめと比べる。場面ごとに、テンポ（打つ間隔の中央値・平均）の差 [%] と、
+    続いた本数の中央値の差 [本]。``truth_hits`` は正解の打球の時刻から（打った側は G3、区切りは G4）、``found`` は ``drill_hits`` から。"""
+    from smash_speed.config import load_config
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_drill import MAIN_DRILLS, make_drill_scene, observe_drill
+    from smash_speed.synth_rally import named_rally_camera
+
+    cfg = cfg or load_config()
+    phys = PhysicsParams.from_config(cfg)
+    cam = named_rally_camera(camera_name, cfg)
+    opts = opts or DrillOptions(n_streaks=6, streak_hits=(3, 20), pause_s=(3.0, 8.0))
+    rows = []
+    for kind in kinds or MAIN_DRILLS:
+        for i in range(n_scenes):
+            ob = observe_drill(make_drill_scene(np.random.default_rng([seed, len(kind), i]), phys, kind, opts), cam, fps,
+                               np.random.default_rng([seed, 5, i]), opts)
+            det, _ = drill_tracks(ob.det.drop(columns=["source"], errors="ignore"), cam.width)
+            people = synthetic_people(ob, cam, np.random.default_rng([seed, 7, i]))
+            ref = summarize(ob.truth.hits, ob.truth.streaks)
+            for mode in ("truth_hits", "found"):
+                hs = ([Hit(float(t), t_track=float(t)) for t in ob.truth.hits.t] if mode == "truth_hits"
+                      else drill_hits(det, fps, ob.onsets, (cam.width, cam.height)))
+                assign_drill_sides(hs, det, people, cam.width, cam.height)
+                seg = split_streaks(hs, det, cam.width, cam.height)
+                st = summarize(hits_table(hs), seg)
+
+                def pct(key: str) -> float:
+                    return round(100.0 * (st["tempo"][key] - ref["tempo"][key]) / ref["tempo"][key], 2)
+
+                rows.append({"kind": kind, "scene": i, "mode": mode, "tempo_median_pct": pct("median_s"),
+                             "tempo_mean_pct": pct("mean_s"),
+                             "streak_median_diff": st["streak_hits"]["median"] - ref["streak_hits"]["median"],
+                             "n_streaks": st["n_streaks"], "n_streaks_truth": ref["n_streaks"]})
+    df = pd.DataFrame(rows)
+    out: dict[str, Any] = {"camera": camera_name, "rows": rows}
+    for mode, g in df.groupby("mode"):
+        out[mode] = {"tempo_median_within_3pct": round(float((g.tempo_median_pct.abs() <= 3).mean()), 3),
+                     "tempo_mean_within_3pct": round(float((g.tempo_mean_pct.abs() <= 3).mean()), 3),
+                     "streak_median_within_1": round(float((g.streak_median_diff.abs() <= 1).mean()), 3),
+                     "max_abs_tempo_median_pct": float(g.tempo_median_pct.abs().max()),
+                     "max_abs_streak_median_diff": float(g.streak_median_diff.abs().max())}
+    return out
+
+
 def _rp(c: dict[str, int]) -> dict[str, Any]:
     return {**c, "recall": round(c["tp"] / max(c["tp"] + c["fn"], 1), 4),
             "precision": round(c["tp"] / max(c["tp"] + c["fp"], 1), 4)}
@@ -872,6 +1067,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--people-stride", type=int, default=3, help="人を検出するコマの間隔（既定 3）")
     ap.add_argument("--sides-only", action="store_true",
                     help="シャトルの検出はせず、出力先にある hits.csv から打った側だけ決め直す（people.csv がなければ人を検出する）")
+    ap.add_argument("--kind", default=None,
+                    help="練習の種類（drive・push_receive・smash・smash_receive・clear。既定は agent/truth/drill_types.json）")
     ap.add_argument("--bench", action="store_true", help="動画のかわりに、合成の基礎打ちで打球の見つけ方を測る")
     ap.add_argument("--scenes", type=int, default=1)
     ap.add_argument("--config", type=Path, default=None)
@@ -898,6 +1095,9 @@ def main(argv: list[str] | None = None) -> None:
               f"奥・右 {s_info.get('by_side', {}).get('o', 0)}）")
     seg = segments_for_dir(out)
     print(f"続いた打ち合い {len(seg)} 回" + (f"（本数の中央値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）" if len(seg) else ""))
+    stats = summarize_dir(out, a.kind, progress=lambda m: None)
+    print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（テンポ {stats['tempo']['median_s']} 秒）"
+          + ("。" + "。".join(stats["trend_words"]) if stats["trend_words"] else ""))
 
 
 if __name__ == "__main__":
