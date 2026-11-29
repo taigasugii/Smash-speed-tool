@@ -585,7 +585,8 @@ App.views.history = {
         <h2 style="margin:0;flex:1">日ごとの記録</h2>
         <button class="btn sm" id="redo">作り直す</button><button class="btn sm" id="tab">別のタブで開く</button></div>
       <p class="desc">出力先にある「ショットの一覧」の結果をすべて集めて、撮った日ごとのスマッシュの速さ（最高・平均）と、
-        ショットの種類の割合の変わり方をまとめます。新しく解析したら「作り直す」を押してください。</p>
+        ショットの種類の割合の変わり方をまとめます。「基礎打ちの解析」の結果は、練習の種類ごとのテンポ・続いた本数・ばらつきの推移と、
+        月ごとのまとめ（練習の回数・時間・前の月との差）にします。新しく解析したら「作り直す」を押してください。</p>
       <p class="small muted" id="hmsg">集めています…</p>
       <iframe id="hframe" title="記録の推移" style="width:100%;height:75vh;border:1px solid var(--line);border-radius:6px;background:#fff" class="hidden"></iframe></div>`);
     el.appendChild(card);
@@ -593,11 +594,14 @@ App.views.history = {
       $("#hmsg", card).textContent = "集めています…";
       const r = await api.post("/api/history");
       if (!r.ok) { $("#hmsg", card).textContent = r.error || "まとめられませんでした"; return; }
-      $("#hmsg", card).textContent = r.n_days ? `${r.n_days} 日分（動画 ${r.n_videos} 本）をまとめました。`
-        : "まだ「ショットの一覧」で解析した動画がありません。動画を開いて「ショットの一覧」で解析すると、ここに日ごとの記録が出ます。";
+      const any = r.n_days || r.n_drills;
+      $("#hmsg", card).textContent = any
+        ? [r.n_days ? `ショットの一覧 ${r.n_days} 日分（動画 ${r.n_videos} 本）` : "",
+           r.n_drills ? `基礎打ち ${r.n_drills} 回（${r.n_drill_months} か月）` : ""].filter(Boolean).join("と") + "をまとめました。"
+        : "まだ「ショットの一覧」や「基礎打ちの解析」で解析した動画がありません。解析すると、ここに記録の推移が出ます。";
       const f = $("#hframe", card);
-      f.classList.toggle("hidden", !r.n_days);
-      if (r.n_days) f.src = `/report/history?t=${Date.now()}`;
+      f.classList.toggle("hidden", !any);
+      if (any) f.src = `/report/history?t=${Date.now()}`;
     };
     $("#redo", card).onclick = make;
     $("#tab", card).onclick = () => window.open("/report/history", "_blank");

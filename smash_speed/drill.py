@@ -25,7 +25,7 @@ import pandas as pd
 from smash_speed.errors import AnalysisError
 from smash_speed.hits import Hit, find_hits, match_hits
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, ShotListOptions, TrackFilter, choose_tracknet,
-                                   detect_all, hit_onsets, load_detections, one_per_frame, select_tracks,
+                                   detect_all, hit_onsets, load_detections, one_per_frame, recorded_at, select_tracks,
                                    tracknet_detections, tracknet_hint)
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import probe
@@ -178,7 +178,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     lap("hits")
     t_lo = float(det.timestamp.min())
     minutes = max((float(det.timestamp.max()) - t_lo) / 60.0, 1e-9)
-    info = {"video": str(o.video), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
+    info = {"video": str(o.video), "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
             "n_visible": n_vis, "n_tracks": int(tab.selected.sum()), "n_onsets": None if onsets is None else len(onsets),
             "n_hits": len(hits), "hits_per_min": round(len(hits) / minutes, 2),
             "detector": "tracknet" if tracknet is not None else ("detections" if det_path is not None else "baseline"),
