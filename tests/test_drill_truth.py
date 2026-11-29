@@ -75,6 +75,32 @@ def test_drill_hits_check_compares_with_baseline_and_skips(tmp_path, monkeypatch
     assert mod.run(ctx)["skipped"]
 
 
+def test_drill_sides_check_compares_with_baseline_and_skips(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "agent" / "checks" / "check_drill_sides.py"
+    spec = importlib.util.spec_from_file_location("check_drill_sides", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "BASELINE", tmp_path / "baseline.json")
+    ctx = {"root": tmp_path, "config": {}}
+    d = tmp_path / "outputs" / "drills" / "IMG_5286"
+    d.mkdir(parents=True)
+    for name in ("detections.csv", "onsets.csv"):
+        (d / name).write_text("a,1", encoding="utf-8")
+    assert mod.run(ctx)["skipped"]                         # 人の枠がない
+    (d / "people.csv").write_text("a,1", encoding="utf-8")
+    counts = {"n_true": 100, "side_n": 98, "side_correct": 95}
+    monkeypatch.setattr(mod, "analyze_video", lambda *a: dict(counts))
+    assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    counts.update(side_correct=93)                         # 少し下がっても通る
+    assert mod.run(ctx)["ok"]
+    counts.update(side_correct=88)
+    assert not mod.run(ctx)["ok"]
+    counts.update(side_n=80, side_correct=80)              # 側が付く打球が減るのも失敗
+    assert not mod.run(ctx)["ok"]
+    (d / "people.csv").write_text("a,2", encoding="utf-8")   # 人の枠が変わったら比べない
+    assert mod.run(ctx)["skipped"]
+
+
 def test_clean_drops_near_duplicates_and_weak_moved_hits():
     hits = [Hit(1.00, method="track_gap", score=1.9),
             Hit(1.08, method="audio+track", score=2.5, audio_strength=40.0),
