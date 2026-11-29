@@ -90,11 +90,35 @@ def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] 
     """絞り込んだ検出と打球音から打球を見つける（``hits.find_hits``。コート合わせがないので、打った側は空欄）。
 
     練習は続けて打つので、``rally_gap_s`` は既定のまま。打った側をそろえる単位は G3 で決める。
+    見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を外す。
     """
     base = dict(DRILL_HIT_KWARGS)
     if not onsets:
         del base["min_track_score"]   # 音がなければ軌道の変化だけが手がかりなので、しきい値を上げない
-    return find_hits(det, fps, onsets, camera=None, frame_size=frame_size, **{**base, **kw})
+    return clean_drill_hits(find_hits(det, fps, onsets, camera=None, frame_size=frame_size, **{**base, **kw}))
+
+
+# 練習の打球の後始末（G2b。練習の動画 2 本のコマで決めた正解 135 本で、再現率 0.985 のまま適合率 0.675 → 0.801。
+# 合成の斜めのカメラ 4 種類 × 3 場面では、雑音なし 0.962・0.988 → 0.962・0.994、既定の雑音 0.781・0.754 → 0.766・0.807）
+MIN_HIT_GAP_S = 0.25       # これより近い 2 本は同じ打球（正解の打球の間は、実動画で 0.44 秒、合成で 0.27 秒より長い）
+MIN_MOVED_SCORE = 1.5      # 打球音と時刻が合わず軌道の時刻にした打球を残す、向きの変化の大きさ
+
+
+def clean_drill_hits(hits: list[Hit], min_gap_s: float = MIN_HIT_GAP_S,
+                     min_moved_score: float = MIN_MOVED_SCORE) -> list[Hit]:
+    """``find_hits`` の結果から、練習で多い見つけすぎを外す。
+
+    - 打球音と組になったが時刻が合わず、軌道の時刻にした打球（``method`` が track で音の強さがある）は、向きの変化が
+      ``min_moved_score`` より小さければ外す（音のない軌道の変化にかける ``min_track_score`` を通っていない弱いもの）。
+    - ``min_gap_s`` より近い打球は 1 本にする。向きの変化と打球音がそろった方、次に音の強い方、変化の大きい方を残す。
+    """
+    cand = [h for h in hits if not (h.method == "track" and h.audio_strength > 0 and h.score < min_moved_score)]
+    keep: list[Hit] = []
+    for h in sorted(cand, key=lambda h: (h.method == "audio+track" and h.score >= 1.0, h.audio_strength, h.score),
+                    reverse=True):
+        if all(abs(h.t - k.t) >= min_gap_s for k in keep):
+            keep.append(h)
+    return sorted(keep, key=lambda h: h.t)
 
 
 def hits_table(hits: list[Hit]) -> pd.DataFrame:
@@ -841,6 +865,95 @@ def _read_hits(path: Path) -> list[Hit]:
 
 
 # =============================================================================
+# 実動画の正解との比べ方（G2b）
+# =============================================================================
+TRUTH_DIR = Path(__file__).resolve().parents[1] / "agent" / "truth"
+TRUTH_WINDOWS_FILE = TRUTH_DIR / "drill_windows.json"   # 正解を付けた区間 {動画の名前: [[始まり, 終わり], ...]} [s]
+TRUTH_TOL_S = 0.3              # 正解と組にする時刻の差 [s]（``agent/truth/README.md``）
+IGNORE_NOTE = "つなぎ"         # 正解の ``note`` がこれで始まる打球は、見つけても見つけなくても数えない
+
+
+def score_drill_hits(hits: list[Hit], truth: pd.DataFrame, windows: list[list[float]],
+                     tol_s: float = TRUTH_TOL_S) -> dict[str, Any]:
+    """打球を、区間 ``windows`` の中の正解（列 ``t_s, side, note``）と比べる。
+
+    時刻の差 ``tol_s`` 以内で近い順に 1 対 1 に組む。``IGNORE_NOTE`` の打球（拾った球をすくい上げるなど、打ち合いではない当たり）は
+    正解に数えず、組めずに残った打球がその近くにあれば、見つけすぎにも数えない。区間の外にはみ出した打球は、組めたものだけ数える。
+
+    Returns: ``n_true, n_found, tp, recall, precision, dt_median_s``（見つけた時刻 − 正解の中央値）``, dt_abs_median_s,
+    side_n, side_correct``（両方に打った側がある組の数と合った数）``, ignored, missed``（見つからなかった正解の時刻）``,
+    extra``（組めなかった打球の時刻）。
+    """
+    def inside(t: float, pad: float = 0.0) -> bool:
+        return any(a - pad <= t <= b + pad for a, b in windows)
+
+    tr = truth[truth.t_s.map(inside)].reset_index(drop=True)
+    skip = tr.note.fillna("").astype(str).str.startswith(IGNORE_NOTE) if "note" in tr else pd.Series(False, tr.index)
+    main_t, extra_t = tr[~skip].reset_index(drop=True), tr[skip].t_s.to_numpy(float)
+    pred = sorted((h for h in hits if inside(h.t, tol_s)), key=lambda h: h.t)
+
+    def pair(t_true: np.ndarray, cand: list[int]) -> list[tuple[int, int]]:
+        near = sorted((abs(pred[i].t - t), i, j) for i in cand for j, t in enumerate(t_true)
+                      if abs(pred[i].t - t) <= tol_s)
+        used_p: set[int] = set()
+        used_t: set[int] = set()
+        out = []
+        for _, i, j in near:
+            if i not in used_p and j not in used_t:
+                used_p.add(i)
+                used_t.add(j)
+                out.append((i, j))
+        return out
+
+    t_main = main_t.t_s.to_numpy(float)
+    matched = pair(t_main, list(range(len(pred))))
+    used = {i for i, _ in matched}
+    ignored = {i for i, _ in pair(extra_t, [i for i in range(len(pred)) if i not in used])}
+    extra = [i for i in range(len(pred)) if i not in used and i not in ignored and inside(pred[i].t)]
+    dts = np.array([pred[i].t - t_main[j] for i, j in matched])
+    sides = main_t.side.fillna("").astype(str).to_numpy()
+    both = [(pred[i].side, sides[j]) for i, j in matched if pred[i].side and sides[j]]
+    hit_j = {j for _, j in matched}
+    tp, n_found = len(matched), len(matched) + len(extra)
+    return {"n_true": len(t_main), "n_found": n_found, "tp": tp,
+            "recall": tp / len(t_main) if len(t_main) else 1.0, "precision": tp / n_found if n_found else 1.0,
+            "dt_median_s": round(float(np.median(dts)), 3) if tp else None,
+            "dt_abs_median_s": round(float(np.median(np.abs(dts))), 3) if tp else None,
+            "side_n": len(both), "side_correct": sum(a == b for a, b in both), "ignored": len(ignored),
+            "missed": [float(t) for j, t in enumerate(t_main) if j not in hit_j],
+            "extra": [round(float(pred[i].t), 2) for i in extra]}
+
+
+def load_drill_truth(windows_file: Path = TRUTH_WINDOWS_FILE) -> dict[str, tuple[pd.DataFrame, list[list[float]]]]:
+    """正解のある練習の動画ごとの（正解の表, 区間）。"""
+    windows = json.loads(Path(windows_file).read_text(encoding="utf-8"))
+    return {name: (pd.read_csv(Path(windows_file).parent / f"{name}_hits.csv"), w) for name, w in windows.items()}
+
+
+def print_scores(drills_dir: Path, tol_s: float = TRUTH_TOL_S) -> None:
+    """``<drills_dir>/<動画>/hits.csv`` を正解と比べて、区間ごとと合計の数字を出す。"""
+    tot = {"n_true": 0, "n_found": 0, "tp": 0}
+    for name, (truth, windows) in load_drill_truth().items():
+        path = Path(drills_dir) / name / HITS_FILE
+        if not path.exists():
+            print(f"{name}：{path} がないので飛ばしました")
+            continue
+        hits = _read_hits(path)
+        for w in windows:
+            r = score_drill_hits(hits, truth, [w], tol_s)
+            for k in tot:
+                tot[k] += r[k]
+            side = f"・打った側 {r['side_correct']}/{r['side_n']}" if r["side_n"] else ""
+            print(f"{name} {w[0]:.0f}〜{w[1]:.0f} 秒：再現率 {r['recall']:.3f}（{r['tp']}/{r['n_true']}）・適合率 "
+                  f"{r['precision']:.3f}（{r['tp']}/{r['n_found']}）・時刻のずれ 中央値 {r['dt_median_s']}"
+                  f"（大きさ {r['dt_abs_median_s']}）秒{side}")
+            print(f"  見落とし {r['missed']}\n  見つけすぎ {r['extra']}")
+    if tot["n_true"]:
+        print(f"合計：再現率 {tot['tp'] / tot['n_true']:.3f}（{tot['tp']}/{tot['n_true']}）・適合率 "
+              f"{tot['tp'] / max(tot['n_found'], 1):.3f}（{tot['tp']}/{tot['n_found']}）")
+
+
+# =============================================================================
 # 合成での測り方
 # =============================================================================
 def synthetic_hits_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: int = 1, fps: float = 30.0,
@@ -1074,8 +1187,13 @@ def main(argv: list[str] | None = None) -> None:
                     help="練習の種類（drive・push_receive・smash・smash_receive・clear・other。既定は agent/truth/drill_types.json）")
     ap.add_argument("--bench", action="store_true", help="動画のかわりに、合成の基礎打ちで打球の見つけ方を測る")
     ap.add_argument("--scenes", type=int, default=1)
+    ap.add_argument("--score", type=Path, nargs="?", const=Path("outputs") / "drills", default=None,
+                    help="解析のかわりに、出力先のフォルダ（既定 outputs/drills）の打球を、練習の動画の正解と比べる")
     ap.add_argument("--config", type=Path, default=None)
     a = ap.parse_args(argv)
+    if a.score is not None:
+        print_scores(a.score)
+        return
     cfg = load_config(a.config)
     if a.bench:
         for audio, r in synthetic_hits_benchmark(n_scenes=a.scenes, cfg=cfg).items():
