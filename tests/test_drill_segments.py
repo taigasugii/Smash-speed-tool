@@ -10,9 +10,9 @@ import pytest
 
 from smash_speed.config import load_config
 from smash_speed.drill import (DETECT_INFO_FILE, END_IN_VIEW, END_OUT_OF_VIEW, HITS_FILE, SEGMENT_COLUMNS,
-                               SEGMENTS_FILE, SegmentOptions, clip_streaks, hits_table, match_breaks, match_segments,
-                               score_drill_segments, segments_for_dir, split_streaks, synthetic_segments_benchmark,
-                               truth_streaks)
+                               SEGMENTS_FILE, SegmentOptions, clip_streaks, drop_floor_bounces, hits_table,
+                               match_breaks, match_segments, score_drill_segments, segments_for_dir, split_streaks,
+                               synthetic_segments_benchmark, truth_streaks)
 from smash_speed.hits import Hit
 from smash_speed.shot_list import DETECTIONS_FILE
 from smash_speed.synth_drill import DrillOptions
@@ -88,6 +88,35 @@ def test_shuttle_falling_to_the_floor_splits():
     # 同じ間でも落ちなければ続き、決まりを切れば落ちても続き
     assert len(split_streaks(_hits(t), det, W, H)) == 1
     assert len(split_streaks(_hits(t), fallen, W, H, SegmentOptions(floor_gap_factor=0.0))) == 1
+
+
+def test_sounds_without_a_moving_shuttle_are_left_out_of_streak_ends():
+    # 打ち合いの前後の、シャトルが写っていない所の打球音（拾う所・隣のコート）は打ち合いに入れず、音だけの打ち合いは消える
+    t = 5.0 + 0.6 * np.arange(6)
+    det = _det(20.0, [(4.5, t[-1] + 0.6)])
+    rally = [Hit(float(x), side="ho"[k % 2], method="audio+track") for k, x in enumerate(t)]
+    noise = [Hit(float(x), method="audio") for x in (3.8, t[-1] + 1.4, 15.0, 15.6)]
+    seg = split_streaks(rally + noise, det, W, H)
+    assert seg.n_hits.tolist() == [6] and seg.t_start.iloc[0] == 5.0 and seg.reason.tolist() == [""]
+    assert split_streaks(rally + noise, det, W, H, SegmentOptions(silent_span=0.0)).n_hits.sum() == 10
+    # 打ち合いの途中の打球音は残し、シャトルが動いて写っていれば音だけの打球も残す
+    inside = [Hit(h.t, side=h.side, method="audio") for h in rally]
+    assert split_streaks(inside, det, W, H, SegmentOptions(silent_span=0.01)).n_hits.tolist() == [6]
+
+
+def test_floor_bounce_sounds_are_dropped():
+    # 打球は y 500 で打球音が強い。床（y 950）で跳ねる音は弱い打球だけ外し、強い音の低い打球（下からの球出し）は残す
+    t = 1.0 + 0.6 * np.arange(14)
+    det = _det(12.0, [(0.5, 11.0)])
+    det.loc[det.visible > 0, "y_px"] = 500.0
+    hits = [Hit(float(x), audio_strength=50.0) for x in t]
+    for k, strength in ((12, 15.0), (13, 80.0)):
+        det.loc[(det.timestamp - t[k]).abs() <= 0.15, "y_px"] = 950.0
+        hits[k].audio_strength = strength
+    assert [h.t for h in drop_floor_bounces(hits, det)] == [h.t for k, h in enumerate(hits) if k != 12]
+    # 打球音がなければ何も外さない
+    silent = [Hit(h.t) for h in hits]
+    assert drop_floor_bounces(silent, det) == silent
 
 
 def _truth_rows() -> pd.DataFrame:

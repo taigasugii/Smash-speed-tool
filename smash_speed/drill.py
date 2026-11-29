@@ -90,12 +90,13 @@ def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] 
     """絞り込んだ検出と打球音から打球を見つける（``hits.find_hits``。コート合わせがないので、打った側は空欄）。
 
     練習は続けて打つので、``rally_gap_s`` は既定のまま。打った側をそろえる単位は G3 で決める。
-    見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を外す。
+    見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を、``drop_floor_bounces`` で床に落ちた音を外す。
     """
     base = dict(DRILL_HIT_KWARGS)
     if not onsets:
         del base["min_track_score"]   # 音がなければ軌道の変化だけが手がかりなので、しきい値を上げない
-    return clean_drill_hits(find_hits(det, fps, onsets, camera=None, frame_size=frame_size, **{**base, **kw}))
+    hits = clean_drill_hits(find_hits(det, fps, onsets, camera=None, frame_size=frame_size, **{**base, **kw}))
+    return drop_floor_bounces(hits, det)
 
 
 # 練習の打球の後始末（G2b。練習の動画 2 本のコマで決めた正解 135 本で、再現率 0.985 のまま適合率 0.675 → 0.801。
@@ -119,6 +120,37 @@ def clean_drill_hits(hits: list[Hit], min_gap_s: float = MIN_HIT_GAP_S,
         if all(abs(h.t - k.t) >= min_gap_s for k in keep):
             keep.append(h)
     return sorted(keep, key=lambda h: h.t)
+
+
+# 床に落ちた音を外す（G4b。練習の動画 4 本の前半の区間で選んだ。外れたのは見つけすぎ 7 本と、数えない「つなぎ」1 本だけ。JOURNAL）
+FLOOR_HIT_QUANTILE = 0.95      # 音のはっきりした打球で、シャトルがこの割合より下に写った打球は無い、とみなす高さ
+FLOOR_HIT_AUDIO = 0.6          # 打球音の強さが、動画の中の中央値のこの倍より弱いものを「弱い」とする
+
+
+def drop_floor_bounces(hits: list[Hit], det: pd.DataFrame, quantile: float = FLOOR_HIT_QUANTILE,
+                       weak_audio: float = FLOOR_HIT_AUDIO, window_s: float = 0.1) -> list[Hit]:
+    """シャトルが床の近くに写っていて、打球音が弱い打球（落ちたシャトルが床で跳ねる音・向きの変化）を外す。
+
+    床の近さは動画ごとに決める：打球音が中央値以上の打球の瞬間（前後 ``window_s``）のシャトルの高さの ``quantile`` の位置より下。
+    打球音のある打球かシャトルの見える打球が 10 本に満たなければ、何も外さない。
+    """
+    heard = [h.audio_strength for h in hits if h.audio_strength > 0]
+    v = det[det.visible > 0].dropna(subset=["x_px", "y_px"]).sort_values("timestamp")
+    if len(heard) < 10 or v.empty:
+        return hits
+    median = float(np.median(heard))
+    t, y = v.timestamp.to_numpy(float), v.y_px.to_numpy(float)
+    heights: list[float | None] = []
+    for h in hits:
+        tc = h.t if h.t_track is None else h.t_track
+        i, j = np.searchsorted(t, [tc - window_s, tc + window_s])
+        heights.append(float(np.median(y[i:j])) if j > i else None)
+    strong = [q for h, q in zip(hits, heights) if q is not None and h.audio_strength >= median]
+    if len(strong) < 10:
+        return hits
+    floor_y = float(np.quantile(strong, quantile))
+    return [h for h, q in zip(hits, heights)
+            if q is None or q <= floor_y or h.audio_strength >= weak_audio * median]
 
 
 def hits_table(hits: list[Hit]) -> pd.DataFrame:
@@ -578,6 +610,11 @@ class SegmentOptions:
     # この割合の位置より下で、間が ``tempo`` の ``floor_gap_factor`` 倍より長いとき（0 なら使わない）
     floor_gap_factor: float = 1.4
     floor_quantile: float = 0.95
+    # 打ち合いの端の「シャトルが動いていない打球」を外す（拾う所・隣のコートの音）：打球音だけで見つけた打球で、前も後も
+    # ``silent_window_s`` の間にシャトルの写る広がり（横 + 縦。画像の幅が単位）が ``silent_span`` に満たないもの（0 なら使わない）。
+    # 打つ人が画面の外にいる本当の打球が端で外れることもある（合成の区切りは少し下がる。JOURNAL 2026-11-29 G4b）
+    silent_span: float = 0.05
+    silent_window_s: float = 0.5
 
 
 def _longest_blank(vis_t: np.ndarray, t0: float, t1: float) -> float:
@@ -591,6 +628,18 @@ def _lowest_between(vis_t: np.ndarray, vis_y: np.ndarray, t0: float, t1: float, 
     """``t0``〜``t1`` の打球の間で、シャトルが画像のいちばん下に写った y [px]（打った瞬間の前後 ``pad_s`` は除く。見えなければ None）。"""
     i, j = np.searchsorted(vis_t, [t0 + pad_s, t1 - pad_s])
     return float(vis_y[i:j].max()) if j > i else None
+
+
+def _silent_sound(h: Hit, vis_t: np.ndarray, vis_uv: np.ndarray, width: int, o: SegmentOptions) -> bool:
+    """打球音だけで見つけた打球で、前にも後にもシャトルが動いて写っていないか。``vis_t``・``vis_uv`` はシャトルの見えた時刻と位置。"""
+    if h.method != "audio":
+        return False
+    t = h.t if h.t_track is None else h.t_track
+    for a, b in ((t - o.silent_window_s, t - 0.05), (t + 0.05, t + o.silent_window_s)):
+        i, j = np.searchsorted(vis_t, [a, b])
+        if j - i >= 2 and float(np.sum(np.ptp(vis_uv[i:j], axis=0))) >= o.silent_span * width:
+            return False
+    return True
 
 
 def end_kind(last_t: float, next_t: float, det: pd.DataFrame, width: int, height: int,
@@ -617,6 +666,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     - 同じ人が続けて打ったと出て（G3 の打った側）、間が ``same_side_gap_s`` より長い（``same_side``）
     - 間がふだんより長く、その間シャトルがふだんより低い所（床の近く）まで落ちた（``floor``）
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
+    区切った後、打ち合いの端にある「シャトルが動いていない打球音」（``_silent_sound``）は打ち合いに入れない（それだけの打ち合いは消える）。
 
     Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""）。
     """
@@ -635,9 +685,11 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     same_gap = max(o.same_side_gap_s, o.same_side_factor * tempo)
     lows: list[float | None] = [None] * (len(hs) - 1)
     floor_y = np.inf
-    if det is not None and tempo > 0 and o.floor_gap_factor > 0:
+    if det is not None:
         v = det[det.visible > 0].dropna(subset=["x_px", "y_px"]).sort_values("timestamp")
-        t_v, y_v = v.timestamp.to_numpy(float), v.y_px.to_numpy(float)
+        t_v, uv_v = v.timestamp.to_numpy(float), v[["x_px", "y_px"]].to_numpy(float)
+    if det is not None and tempo > 0 and o.floor_gap_factor > 0:
+        y_v = uv_v[:, 1]
         lows = [_lowest_between(t_v, y_v, a.t, b.t) for a, b in zip(hs[:-1], hs[1:])]
         short = [y for y, a, b in zip(lows, hs[:-1], hs[1:]) if y is not None and b.t - a.t <= tempo]
         if len(short) >= 5:
@@ -667,6 +719,16 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
         else:
             groups[-1].append(b)
     reasons.append("")
+    if det is not None and len(t_v) and o.silent_span > 0:
+        for g in groups:
+            while g and _silent_sound(g[0], t_v, uv_v, width, o):
+                del g[0]
+            while g and _silent_sound(g[-1], t_v, uv_v, width, o):
+                del g[-1]
+        reasons = [r for g, r in zip(groups, reasons) if g]
+        groups = [g for g in groups if g]
+        if reasons:
+            reasons[-1] = ""
     rows = []
     for k, (g, r) in enumerate(zip(groups, reasons)):
         sides = [h.side for h in g]
