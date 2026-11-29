@@ -685,6 +685,9 @@ def segments_for_dir(out_dir: Path, o: SegmentOptions | None = None, progress: C
 # =============================================================================
 STATS_FILE = "drill_stats.json"
 DRILL_TYPES_FILE = Path(__file__).resolve().parents[1] / "agent" / "truth" / "drill_types.json"
+# 画面で選べる練習の種類（G6）。``other`` は合成の練習にない「そのほか」
+DRILL_KINDS: dict[str, str] = {"drive": "ドライブ", "push_receive": "プッシュとレシーブ", "smash": "スマッシュ",
+                               "smash_receive": "スマッシュレシーブ", "clear": "クリアの打ち合い", "other": "そのほか"}
 LONG_STREAK = 10          # 「長く続いた」とみなす本数
 TREND_BIN_S = 120.0       # 時間の中の変化をまとめる幅 [s]
 MIN_BIN_INTERVALS = 5     # 1 つの幅の中で、テンポを出すのに要る打球の間の数
@@ -1067,8 +1070,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--people-stride", type=int, default=3, help="人を検出するコマの間隔（既定 3）")
     ap.add_argument("--sides-only", action="store_true",
                     help="シャトルの検出はせず、出力先にある hits.csv から打った側だけ決め直す（people.csv がなければ人を検出する）")
-    ap.add_argument("--kind", default=None,
-                    help="練習の種類（drive・push_receive・smash・smash_receive・clear。既定は agent/truth/drill_types.json）")
+    ap.add_argument("--kind", default=None, choices=list(DRILL_KINDS),
+                    help="練習の種類（drive・push_receive・smash・smash_receive・clear・other。既定は agent/truth/drill_types.json）")
     ap.add_argument("--bench", action="store_true", help="動画のかわりに、合成の基礎打ちで打球の見つけ方を測る")
     ap.add_argument("--scenes", type=int, default=1)
     ap.add_argument("--config", type=Path, default=None)
