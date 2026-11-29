@@ -824,6 +824,12 @@ def run(kind: str):
             args += ["--capture-fps", str(st["capture_fps"])]
         if st.get("audio"):
             args += ["--audio", st["audio"]]
+        if b.get("people", True):      # 打った側（画像の上の 2 人）も決める（G3）
+            args.append("--people")
+        from smash_speed.drill import DRILL_KINDS
+
+        if b.get("kind") in DRILL_KINDS:
+            args += ["--kind", b["kind"]]
         t = start_task("基礎打ちの解析", [args])
     elif kind == "queue":
         from smash_speed import video_queue as vq
@@ -1262,6 +1268,117 @@ def report_history():
 
     p = _under_out_root(out_root() / HISTORY_HTML)
     if p is None:
+        abort(404)
+    return _page(p)
+
+
+# =============================================================================
+# 基礎打ちの解析（ROADMAP v2 の G6。コート合わせなし）
+# =============================================================================
+def _drill_out() -> Path | None:
+    from smash_speed import video_queue as vq
+
+    v = S.state.get("video")
+    return vq.drill_dir(out_root(), Path(v).stem) if v else None
+
+
+def _records(df: pd.DataFrame) -> list[dict[str, Any]]:
+    """表の行を JSON にできる形に（空の値は None）。"""
+    return df.astype(object).where(df.notna(), None).to_dict("records")
+
+
+@app.get("/api/drill")
+def drill_result():
+    """開いている動画の基礎打ちの解析の結果。前の解析が残っていれば、それをそのまま返す（解析し直さない）。
+
+    返すもの：選べる練習の種類（``kinds``）、まとめ（``stats``：G5 の ``drill_stats.json``）、続いた打ち合いの表
+    （``segments``：G4）、打った側の分け方（``sides``：G3）。古い解析で ``drill_stats.json`` がなければ、その場で書く。
+    """
+    from smash_speed import drill
+
+    kinds = [{"id": k, "label": v} for k, v in drill.DRILL_KINDS.items()]
+    d = _drill_out()
+    v = S.state.get("video")
+    default_kind = drill.load_drill_kind(Path(v).stem) if v else None
+    if d is None or not (d / drill.DETECT_INFO_FILE).exists() or not (d / drill.HITS_FILE).exists():
+        return ok(done=False, kinds=kinds, kind=default_kind)
+    if not (d / drill.STATS_FILE).exists() and _under_out_root(d / drill.HITS_FILE):
+        drill.summarize_dir(d, progress=lambda m: None)
+    try:
+        stats = json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8"))
+        info = json.loads((d / drill.DETECT_INFO_FILE).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return err("前の解析の結果が読めませんでした。「解析し直す」を押してください。")
+    seg = pd.read_csv(d / drill.SEGMENTS_FILE) if (d / drill.SEGMENTS_FILE).exists() else pd.DataFrame()
+    sides = {}
+    if (d / drill.SIDES_INFO_FILE).exists():
+        try:
+            sides = json.loads((d / drill.SIDES_INFO_FILE).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            sides = {}
+    return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
+              segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided")},
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"))
+
+
+@app.post("/api/drill/kind")
+def drill_kind():
+    """練習の種類だけを変えて、まとめとレポートを書き直す（シャトルの検出はし直さない。すぐ終わる）。"""
+    from smash_speed import drill
+
+    k = body().get("kind")
+    if k not in drill.DRILL_KINDS:
+        return err("練習の種類を選んでください")
+    d = _drill_out()
+    if d is None or not (d / drill.HITS_FILE).exists() or _under_out_root(d / drill.HITS_FILE) is None:
+        return err("先に「基礎打ちを解析する」を押してください。")
+    stats = drill.summarize_dir(d, kind=k, progress=lambda m: None)
+    return ok(kind=stats.get("kind"))
+
+
+@app.get("/api/drill_scene")
+def drill_scene():
+    """続いた打ち合い 1 回の場面（``i`` は ``drill_segments.csv`` の行）。
+
+    ショットの一覧の場面と同じ形の ``frames``（``[コマ, 時刻, x, y]``。見えないコマは x・y が None）を、
+    打ち合いの 0.8 秒前から 1 秒後まで返す。長い打ち合いは 1 秒に 30 コマほどに間引く。``hits`` は打った時刻と側。
+    """
+    from smash_speed import drill
+    from smash_speed.shot_list import DETECTIONS_FILE
+
+    d = _drill_out()
+    if d is None or not (d / drill.SEGMENTS_FILE).exists() or not (d / DETECTIONS_FILE).exists():
+        return err("続いた打ち合いの表がありません")
+    seg = pd.read_csv(d / drill.SEGMENTS_FILE)
+    k = int(request.args.get("i", -1))
+    if not 0 <= k < len(seg):
+        return err("その打ち合いはありません")
+    r = seg.iloc[k]
+    t0, t1 = float(r.t_start) - 0.8, float(r.t_end) + 1.0
+    df = pd.read_csv(d / DETECTIONS_FILE)
+    a = df[(df.timestamp >= t0) & (df.timestamp <= t1)]
+    if len(a) > 1:
+        fps = (len(a) - 1) / max(1e-6, float(a.timestamp.iloc[-1] - a.timestamp.iloc[0]))
+        a = a.iloc[::max(1, int(round(fps / 30)))]
+    frames = [[int(q.frame), round(float(q.timestamp), 4)]
+              + ([round(float(q.x_px), 1), round(float(q.y_px), 1)] if q.visible > 0 else [None, None])
+              for q in a.itertuples()]
+    hits = pd.read_csv(d / drill.HITS_FILE)
+    hits = hits[(hits.t >= float(r.t_start) - 0.05) & (hits.t <= float(r.t_end) + 0.05)]
+    side = hits["side"] if "side" in hits else pd.Series([""] * len(hits), index=hits.index)
+    return ok(i=k, t_start=float(r.t_start), t_end=float(r.t_end), n_hits=int(r.n_hits), frames=frames,
+              hits=[[round(float(t), 3), "" if pd.isna(sd) else str(sd)] for t, sd in zip(hits.t, side)],
+              image_size=[S.meta.width, S.meta.height] if S.meta is not None else None)
+
+
+@app.get("/report/drill")
+def report_drill():
+    """開いている動画の基礎打ちのレポート（G5 の ``report.html``）。"""
+    from smash_speed.rally_report import REPORT_FILE
+
+    d = _drill_out()
+    p = _under_out_root(d / REPORT_FILE) if d is not None else None
+    if p is None or not p.exists():
         abort(404)
     return _page(p)
 

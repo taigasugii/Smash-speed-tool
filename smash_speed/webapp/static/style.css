@@ -116,6 +116,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--line); padding: 8px 10px; position: sticky; top: 0; background: var(--panel); }
 .tbl td { border-bottom: 1px solid var(--line); padding: 8px 10px; }
 .tbl tr.click:hover td { background: #f6f8fb; cursor: pointer; }
+.tbl tr.sel td { background: #eaf1ff; }
+.drill-tbl td.r, .drill-tbl td:first-child { white-space: nowrap; }
 .tbl td.r, .tbl th.r { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------------- ホーム ---------------- */

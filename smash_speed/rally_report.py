@@ -329,11 +329,11 @@ DRILL_SIDE_NAMES = {"near_far": {"h": "手前の人", "o": "奥の人"}, "left_r
 
 
 def _drill_kind_label(kind: str | None) -> str:
-    from smash_speed.synth_drill import DRILLS
+    from smash_speed.drill import DRILL_KINDS
 
     if not kind:
         return "練習の種類：決めていない"
-    return f"練習の種類：{DRILLS[kind].label if kind in DRILLS else kind}"
+    return f"練習の種類：{DRILL_KINDS.get(kind, kind)}"
 
 
 def trend_svg(trend: list[dict[str, Any]], key: str, label: str, fmt: str = "{:.2f}") -> str:

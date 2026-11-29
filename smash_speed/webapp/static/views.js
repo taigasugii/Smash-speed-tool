@@ -28,7 +28,7 @@ App.views.home = {
     const nextText = { calib: "次にすること：コートを合わせる", shots: "次にすること：ショットの一覧を作る",
       view: "次にすること：結果を見る" }[next] || "";
     const drillDesc = D.done
-      ? `打った数 <b>${D.n_hits ?? "—"} 本</b>（1 分あたり ${fmt(D.hits_per_min, 1)} 本）。詳しい画面は準備中です。`
+      ? `打った数 <b>${D.n_hits ?? "—"} 本</b>（1 分あたり ${fmt(D.hits_per_min, 1)} 本）。テンポや続いた本数は「結果を見る」で。`
       : "打った数と時刻を数えます。コート合わせがなくてもできます（練習の動画はここから）。";
     const shotsDesc = S.done
       ? `ショット <b>${S.n_shots ?? "—"} 本</b>（ラリー ${S.n_rallies ?? "—"}）を、種類と初速つきで並べました。`
@@ -37,7 +37,8 @@ App.views.home = {
         <h2 style="margin:0;flex:1">この動画の進み具合</h2><span class="badge info">${esc(nextText)}</span></div>
       ${row("video", true, "動画を開く", esc(r.video), "")}
       ${row("drill", D.done, "基礎打ちの解析", drillDesc,
-        `${D.done ? `<button class="btn sm" id="hs-hl">見どころの動画を作る</button>` : ""}
+        `${D.done ? `<button class="btn sm primary" id="hs-dview">結果を見る</button>` : ""}
+         ${D.done ? `<button class="btn sm" id="hs-hl">見どころの動画を作る</button>` : ""}
          ${D.highlights ? `<button class="btn sm" id="hs-hlopen">見どころを開く</button>` : ""}
          <button class="btn sm ${!D.done && next === "calib" ? "" : "ghost"}" id="hs-drill">${D.done ? "解析し直す" : "基礎打ちを解析する"}</button>`)}
       ${row("calib", r.calibrated, "コートを合わせる", r.calibrated ? "このカメラ位置のコート合わせは済んでいます。" :
@@ -49,10 +50,9 @@ App.views.home = {
         `<button class="btn sm ${next === "view" ? "primary" : "ghost"}" id="hs-report" ${S.done ? "" : "disabled"}>レポートを開く</button>`)}
       </div>`);
     el.appendChild(card);
-    $("#hs-drill", card).onclick = () => Task.start("drill", {}, (okk) => {
-      toast(okk ? "基礎打ちの解析が終わりました" : "解析できませんでした（ログを見てください）", okk ? "ok" : "bad");
-      if (App.current === "home") go("home");
-    }, "基礎打ちの解析");
+    // 練習の種類を選んでから解析する（基礎打ちの解析の画面。ROADMAP v2 の G6）
+    $("#hs-drill", card).onclick = () => go("drill");
+    if ($("#hs-dview", card)) $("#hs-dview", card).onclick = () => go("drill");
     // 基礎打ちの見どころ：長く続いた打ち合いの上位 3 本（シャトルの通り道・打球の印・続いた本数を重ねる）
     if ($("#hs-hl", card)) $("#hs-hl", card).onclick = () => Task.start("drill_highlights", { n: 3 }, (okk) => {
       toast(okk ? "見どころを書き出しました" : "書き出せませんでした（ログを見てください）", okk ? "ok" : "bad");
