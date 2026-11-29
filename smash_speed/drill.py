@@ -574,6 +574,10 @@ class SegmentOptions:
     blank_gap_factor: float = 2.0  # 見えない間で区切るのは、打球の間も ``tempo`` のこの倍より長いときだけ（相手が画面の外で打つ間は見えない）
     same_side_factor: float = 1.0
     edge_frac: float = 0.03         # 画面の端とみなす幅（画像の幅・高さに対する割合）
+    # シャトルが床の近くまで落ちた所で区切る：打球の間の中でいちばん下に写った高さが、短い間（``tempo`` 以下。ほぼ打ち合いの中）の
+    # この割合の位置より下で、間が ``tempo`` の ``floor_gap_factor`` 倍より長いとき（0 なら使わない）
+    floor_gap_factor: float = 1.4
+    floor_quantile: float = 0.95
 
 
 def _longest_blank(vis_t: np.ndarray, t0: float, t1: float) -> float:
@@ -581,6 +585,12 @@ def _longest_blank(vis_t: np.ndarray, t0: float, t1: float) -> float:
     v = vis_t[(vis_t > t0) & (vis_t < t1)]
     edges = np.concatenate([[t0], v, [t1]])
     return float(np.max(np.diff(edges)))
+
+
+def _lowest_between(vis_t: np.ndarray, vis_y: np.ndarray, t0: float, t1: float, pad_s: float = 0.05) -> float | None:
+    """``t0``〜``t1`` の打球の間で、シャトルが画像のいちばん下に写った y [px]（打った瞬間の前後 ``pad_s`` は除く。見えなければ None）。"""
+    i, j = np.searchsorted(vis_t, [t0 + pad_s, t1 - pad_s])
+    return float(vis_y[i:j].max()) if j > i else None
 
 
 def end_kind(last_t: float, next_t: float, det: pd.DataFrame, width: int, height: int,
@@ -605,6 +615,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     - 間が ``max_gap_s`` より長く、その間シャトルがあまり見えていない（``gap``）
     - 間がふだんより長く、その間シャトルが ``blank_s`` より長く続けて見えない（``blank``。落ちて拾い、球を出し直した）
     - 同じ人が続けて打ったと出て（G3 の打った側）、間が ``same_side_gap_s`` より長い（``same_side``）
+    - 間がふだんより長く、その間シャトルがふだんより低い所（床の近く）まで落ちた（``floor``）
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
 
     Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""）。
@@ -622,9 +633,18 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     max_gap = max(o.max_gap_s, o.gap_factor * tempo)
     blank = max(o.blank_s, o.blank_factor * tempo)
     same_gap = max(o.same_side_gap_s, o.same_side_factor * tempo)
+    lows: list[float | None] = [None] * (len(hs) - 1)
+    floor_y = np.inf
+    if det is not None and tempo > 0 and o.floor_gap_factor > 0:
+        v = det[det.visible > 0].dropna(subset=["x_px", "y_px"]).sort_values("timestamp")
+        t_v, y_v = v.timestamp.to_numpy(float), v.y_px.to_numpy(float)
+        lows = [_lowest_between(t_v, y_v, a.t, b.t) for a, b in zip(hs[:-1], hs[1:])]
+        short = [y for y, a, b in zip(lows, hs[:-1], hs[1:]) if y is not None and b.t - a.t <= tempo]
+        if len(short) >= 5:
+            floor_y = float(np.quantile(short, o.floor_quantile))
     groups: list[list[Hit]] = [[hs[0]]]
     reasons: list[str] = []
-    for a, b in zip(hs[:-1], hs[1:]):
+    for a, b, low in zip(hs[:-1], hs[1:], lows):
         gap = b.t - a.t
         reason = ""
         if gap > o.hard_gap_s:
@@ -639,6 +659,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
             reason = "gap"
         if not reason and a.side and a.side == b.side and gap > same_gap:
             reason = "same_side"
+        if not reason and low is not None and low > floor_y and gap > o.floor_gap_factor * tempo:
+            reason = "floor"
         if reason:
             reasons.append(reason)
             groups.append([b])
@@ -687,6 +709,35 @@ def match_breaks(pred: pd.DataFrame, truth: pd.DataFrame) -> dict[str, Any]:
                 break
     return {"tp": tp, "fp": len(gp) - tp, "fn": len(gt) - tp,
             "recall": tp / len(gt) if gt else 1.0, "precision": tp / len(gp) if gp else 1.0}
+
+
+def truth_streaks(truth: pd.DataFrame, window: list[float]) -> pd.DataFrame:
+    """打球の正解（列 ``t_s, rally``）の、区間 ``window`` の中の打ち合い（``match_segments`` の形）。つなぎ（``rally`` が空）は入れない。"""
+    tr = truth[(truth.t_s >= window[0]) & (truth.t_s <= window[1]) & truth.rally.notna()]
+    g = tr.groupby("rally").t_s
+    return pd.DataFrame({"t_start": g.min(), "t_end": g.max(), "n_hits": g.size()}).reset_index(drop=True)
+
+
+def clip_streaks(hits: list[Hit], segments: pd.DataFrame, truth: pd.DataFrame, window: list[float],
+                 tol_s: float = 0.3) -> pd.DataFrame:
+    """見つけた打球の打ち合い ``segments`` を、正解の区間の中の打球だけに切り詰める。打球の比べ方と同じく、正解の「つなぎ」に当たる打球は
+    数えない（それだけの打ち合いは消える）。区間の端は ``tol_s`` だけはみ出してよい。"""
+    notes = truth.note.fillna("").astype(str)
+    skip = truth[notes.str.startswith(IGNORE_NOTE)].t_s.to_numpy(float)
+    main = truth[~notes.str.startswith(IGNORE_NOTE)].t_s.to_numpy(float)
+
+    def counted(t: float) -> bool:
+        if not window[0] - tol_s <= t <= window[1] + tol_s:
+            return False
+        near_skip = len(skip) and np.min(np.abs(skip - t)) <= tol_s
+        return not near_skip or bool(len(main) and np.min(np.abs(main - t)) <= tol_s)
+
+    rows = []
+    for s in segments.itertuples():
+        ts = [h.t for h in hits if s.t_start - 1e-3 <= h.t <= s.t_end + 1e-3 and counted(h.t)]
+        if ts:
+            rows.append((min(ts), max(ts), len(ts)))
+    return pd.DataFrame(rows, columns=["t_start", "t_end", "n_hits"])
 
 
 def segments_for_dir(out_dir: Path, o: SegmentOptions | None = None, progress: Callable[[str], None] = print
@@ -932,6 +983,30 @@ def score_drill_hits(hits: list[Hit], truth: pd.DataFrame, windows: list[list[fl
             "extra": [round(float(pred[i].t), 2) for i in extra]}
 
 
+def score_drill_segments(hits: list[Hit], det: pd.DataFrame, truth: pd.DataFrame, windows: list[list[float]],
+                         width: int, height: int, o: SegmentOptions | None = None) -> dict[str, dict[str, int]]:
+    """区間 ``windows`` の中の打ち合いの区切りを、打球の正解の ``rally`` の列と比べて数える（G4）。
+
+    打球は見つけたもの（``found``。``hits`` は動画全体、打った側があればそれも使う）と、正解の時刻と打った側（``truth_hits``。区切り方だけの
+    数字）の 2 通り。``segments`` は始まりと終わりが ±1 秒の打ち合い、``breaks`` はとぎれの位置が重なるか。区間の端で切れる打ち合いは、
+    正解も見つけた方も区間の中の打球だけで比べる。
+
+    Returns: ``{"found/segments": {"tp", "fp", "fn"}, "found/breaks": …, "truth_hits/segments": …, "truth_hits/breaks": …}``
+    """
+    out = {f"{m}/{w}": {"tp": 0, "fp": 0, "fn": 0} for m in ("found", "truth_hits") for w in ("segments", "breaks")}
+    seg = split_streaks(hits, det, width, height, o)
+    for w in windows:
+        ref = truth_streaks(truth, w)
+        tr = truth[(truth.t_s >= w[0]) & (truth.t_s <= w[1]) & truth.rally.notna()]
+        exact = [Hit(float(r.t_s), t_track=float(r.t_s), side=r.side) for r in tr.itertuples()]
+        for mode, pred in (("found", clip_streaks(hits, seg, truth, w)),
+                           ("truth_hits", split_streaks(exact, det, width, height, o))):
+            for what, m in (("segments", match_segments(pred, ref)), ("breaks", match_breaks(pred, ref))):
+                for c in ("tp", "fp", "fn"):
+                    out[f"{mode}/{what}"][c] += m[c]
+    return out
+
+
 def load_drill_truth(windows_file: Path = TRUTH_WINDOWS_FILE) -> dict[str, tuple[pd.DataFrame, list[list[float]]]]:
     """正解のある練習の動画ごとの（正解の表, 区間）。"""
     windows = json.loads(Path(windows_file).read_text(encoding="utf-8"))
@@ -939,8 +1014,10 @@ def load_drill_truth(windows_file: Path = TRUTH_WINDOWS_FILE) -> dict[str, tuple
 
 
 def print_scores(drills_dir: Path, tol_s: float = TRUTH_TOL_S) -> None:
-    """``<drills_dir>/<動画>/hits.csv`` を正解と比べて、区間ごとと合計の数字を出す。"""
+    """``<drills_dir>/<動画>/hits.csv`` を正解と比べて、区間ごとと合計の数字を出す。検出（``detections.csv``）もあれば、
+    続いた打ち合いの区切りの合計も出す。"""
     tot = {"n_true": 0, "n_found": 0, "tp": 0, "off_true": 0, "off_tp": 0}
+    seg_tot: dict[str, dict[str, int]] = {}
     for name, (truth, windows) in load_drill_truth().items():
         path = Path(drills_dir) / name / HITS_FILE
         if not path.exists():
@@ -957,11 +1034,28 @@ def print_scores(drills_dir: Path, tol_s: float = TRUTH_TOL_S) -> None:
                   f"{r['precision']:.3f}（{r['tp'] + r['off_tp']}/{r['n_found']}）・時刻のずれ 中央値 {r['dt_median_s']}"
                   f"（大きさ {r['dt_abs_median_s']}）秒{side}")
             print(f"  見落とし {r['missed']}\n  見つけすぎ {r['extra']}")
+        det_path = path.with_name(DETECTIONS_FILE)
+        if det_path.exists():
+            info_path = path.with_name(DETECT_INFO_FILE)
+            info = json.loads(info_path.read_text(encoding="utf-8")) if info_path.exists() else {}
+            size = info.get("frame_size") or (3840, 2160)    # 練習の動画は 4K
+            counts = score_drill_segments(hits, pd.read_csv(det_path), truth, windows, int(size[0]), int(size[1]))
+            for key, c in counts.items():
+                t = seg_tot.setdefault(key, dict.fromkeys(c, 0))
+                for k in c:
+                    t[k] += c[k]
     if tot["n_true"]:
         off = f"・画面の外 {tot['off_tp']}/{tot['off_true']}" if tot["off_true"] else ""
         ok = tot["tp"] + tot["off_tp"]
         print(f"合計：再現率 {tot['tp'] / tot['n_true']:.3f}（{tot['tp']}/{tot['n_true']}）{off}・適合率 "
               f"{ok / max(tot['n_found'], 1):.3f}（{ok}/{tot['n_found']}）")
+    names = {"found": "見つけた打球", "truth_hits": "正解の打球",
+             "segments": "打ち合い（始まりと終わりが ±1 秒）", "breaks": "とぎれの位置"}
+    for key, c in seg_tot.items():
+        mode, what = key.split("/")
+        r = _rp(c)
+        print(f"区切り・{names[mode]}・{names[what]}：再現率 {r['recall']:.3f}（{c['tp']}/{c['tp'] + c['fn']}）・"
+              f"適合率 {r['precision']:.3f}（{c['tp']}/{c['tp'] + c['fp']}）")
 
 
 # =============================================================================

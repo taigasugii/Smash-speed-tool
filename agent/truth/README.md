@@ -34,7 +34,8 @@ IMG_5288 スマッシュ・IMG_5289 スマッシュレシーブ）。
 1 対 1 に組にする。`drill.score_drill_hits`）。品質チェックは `agent/checks/check_drill_hits.py`（保存した検出から
 打球を見つけ直して基準と比べる。保存した検出がない PC では飛ばす）。打った側は `agent/checks/check_drill_sides.py`
 （保存した検出と人の枠 `people.csv` から側を決め直して比べる。G3。打った側の正解はシャトルの飛ぶ向きから読んだもので、
-打ち合いの中は交互になるように付けている）。
+打ち合いの中は交互になるように付けている）。続いた打ち合いの区切りは `agent/checks/check_drill_segments.py`
+（`rally` の列と比べる。G4）。
 
 ## スマッシュの正しい初速（`smash_points.json` → `agent/checks/real_videos_truth.json`）
 

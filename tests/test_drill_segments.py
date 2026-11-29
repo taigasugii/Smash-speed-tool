@@ -1,6 +1,8 @@
 """基礎打ちの続いた打ち合いの区切り（drill.py の G4）のテスト。"""
 
+import importlib.util
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -8,8 +10,9 @@ import pytest
 
 from smash_speed.config import load_config
 from smash_speed.drill import (DETECT_INFO_FILE, END_IN_VIEW, END_OUT_OF_VIEW, HITS_FILE, SEGMENT_COLUMNS,
-                               SEGMENTS_FILE, hits_table, match_breaks, match_segments, segments_for_dir,
-                               split_streaks, synthetic_segments_benchmark)
+                               SEGMENTS_FILE, SegmentOptions, clip_streaks, hits_table, match_breaks, match_segments,
+                               score_drill_segments, segments_for_dir, split_streaks, synthetic_segments_benchmark,
+                               truth_streaks)
 from smash_speed.hits import Hit
 from smash_speed.shot_list import DETECTIONS_FILE
 from smash_speed.synth_drill import DrillOptions
@@ -71,6 +74,70 @@ def test_end_kind_in_view_and_out_of_view():
     det.loc[last, ["x_px", "y_px"]] = (5.0, 400.0)   # 最後の点が画面の左の端
     out = split_streaks(_hits(t), det, W, H)
     assert in_view.end.iloc[0] == END_IN_VIEW and out.end.iloc[0] == END_OUT_OF_VIEW
+
+
+def test_shuttle_falling_to_the_floor_splits():
+    # 打球の間は高い所（y 500）を飛び、5 本目の後だけ床の近く（y 950）まで落ちて、ふだん（0.6 秒）より少し長く 1 秒空く
+    t = np.r_[1.0 + 0.6 * np.arange(5), 4.4 + 0.6 * np.arange(5)]
+    det = _det(t[-1] + 1, [(0.9, t[-1] + 0.5)])
+    det.loc[det.visible > 0, "y_px"] = 500.0
+    fallen = det.copy()
+    fallen.loc[(det.timestamp > t[4] + 0.4) & (det.timestamp < t[4] + 0.8), "y_px"] = 950.0
+    seg = split_streaks(_hits(t), fallen, W, H)
+    assert seg.n_hits.tolist() == [5, 5] and seg.reason.iloc[0] == "floor"
+    # 同じ間でも落ちなければ続き、決まりを切れば落ちても続き
+    assert len(split_streaks(_hits(t), det, W, H)) == 1
+    assert len(split_streaks(_hits(t), fallen, W, H, SegmentOptions(floor_gap_factor=0.0))) == 1
+
+
+def _truth_rows() -> pd.DataFrame:
+    rows = [(1.0 + 0.6 * k, "ho"[k % 2], 1, None) for k in range(5)]
+    rows.append((5.0, "o", None, "つなぎ（すくい上げる）"))
+    rows += [(10.0 + 0.6 * k, "ho"[k % 2], 2, None) for k in range(4)]
+    return pd.DataFrame(rows, columns=["t_s", "side", "rally", "note"])
+
+
+def test_truth_and_clipped_streaks():
+    truth = _truth_rows()
+    ref = truth_streaks(truth, [0.0, 11.3])
+    assert ref.n_hits.tolist() == [5, 3] and ref.t_end.iloc[1] == pytest.approx(11.2)
+    # つなぎに当たる打球と、区間の外の打球は数えない
+    hits = _hits([1.0, 1.6, 5.05, 10.0, 10.6, 12.5])
+    seg = pd.DataFrame({"t_start": [1.0, 5.05, 10.0], "t_end": [1.6, 5.05, 12.5]})
+    clipped = clip_streaks(hits, seg, truth, [0.0, 11.3])
+    assert clipped.t_start.tolist() == [1.0, 10.0] and clipped.t_end.tolist() == [1.6, 10.6]
+    assert clipped.n_hits.tolist() == [2, 2]
+
+
+def test_score_drill_segments_counts_both_kinds():
+    truth = _truth_rows()
+    hits = [Hit(float(r.t_s), side=r.side) for r in truth[truth.rally.notna()].itertuples()]
+    det = _det(14.0, [(0.9, 3.9), (9.9, 12.3)])
+    c = score_drill_segments(hits, det, truth, [[0.0, 14.0]], W, H)
+    for mode in ("found", "truth_hits"):
+        assert c[f"{mode}/segments"] == {"tp": 2, "fp": 0, "fn": 0}
+        assert c[f"{mode}/breaks"] == {"tp": 1, "fp": 0, "fn": 0}
+
+
+def test_drill_segments_check_compares_with_baseline_and_skips(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "agent" / "checks" / "check_drill_segments.py"
+    spec = importlib.util.spec_from_file_location("check_drill_segments", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "BASELINE", tmp_path / "baseline.json")
+    ctx = {"root": tmp_path, "config": {}}
+    assert mod.run(ctx)["skipped"]
+    d = tmp_path / "outputs" / "drills" / "IMG_5286"
+    d.mkdir(parents=True)
+    for name in ("detections.csv", "onsets.csv", "people.csv"):
+        (d / name).write_text(name, encoding="utf-8")
+    counts = {k: {"tp": 8, "fp": 2, "fn": 2} for k in mod.KEYS}
+    monkeypatch.setattr(mod, "analyze_video", lambda *a: counts)
+    assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    monkeypatch.setattr(mod, "analyze_video", lambda *a: {**counts, "found/breaks": {"tp": 7, "fp": 2, "fn": 3}})
+    assert not mod.run(ctx)["ok"]
+    (d / "people.csv").write_text("changed", encoding="utf-8")
+    assert mod.run(ctx)["skipped"]
 
 
 def test_match_segments_and_breaks():
