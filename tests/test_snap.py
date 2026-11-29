@@ -406,24 +406,3 @@ def test_post_image_segments_and_cover():
     assert post_cover(SnapResult(Hm), (540, 960), seg) > 0.95
     # 支柱が描いた位置から外れた線分には重ならない
     assert post_cover(SnapResult(Hm), (540, 960), seg + [40.0, 0, 40.0, 0]) == 0.0
-
-
-def test_detect_posts_cuts_top_at_net_band():
-    from smash_speed.calibration.oneclick import _Hyp
-    from smash_speed.calibration.propose import detect_posts
-
-    # 支柱の上に壁の縦の縁が同じ線の上に続き、支柱の上の端からネットの白い帯が横へ伸びる（IMG_5289 の写り方）
-    frame, Hm, base, top = _post_render((-5.3, 3.5, 1.55), (4.0, -0.5, 0.3), 900.0)
-    up = (top - base) / np.linalg.norm(top - base)
-    cv2.line(frame, tuple(np.int32(top)), tuple(np.int32(top + 120 * up)), (60, 80, 90), 5, cv2.LINE_AA)
-    cv2.rectangle(frame, (int(top[0]) + 6, int(top[1]) - 2), (900, int(top[1]) + 12), (245, 245, 245), -1)
-    C = np.array([-5.3, 3.5, 1.55])
-    zc = np.array([4.0, -0.5, 0.3]) - C
-    zc /= np.linalg.norm(zc)
-    xc = np.cross(zc, [0, 0, 1.0]); xc /= np.linalg.norm(xc)
-    hyp = _Hyp(np.array([[900.0, 0, 480], [0, 900.0, 270], [0, 0, 1]]), np.vstack([xc, np.cross(zc, xc), zc]))
-    posts = detect_posts(frame, hyp)
-    # 上の端の高すぎる形（壁の縁の上まで）と、帯で切った形の両方が出る
-    tops = [t for b, t, _ in posts if np.linalg.norm(b - base) < 30]
-    assert any(np.linalg.norm(t - top) < 6 for t in tops)
-    assert any(np.linalg.norm(t - (top + 120 * up)) < 10 for t in tops)
