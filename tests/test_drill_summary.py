@@ -78,3 +78,21 @@ def test_summarize_dir_writes_stats_and_report(tmp_path):
     assert saved["n_hits"] == st["n_hits"] == 50
     assert saved["kind"] == load_drill_kind("IMG_5286") == "drive"
     assert (tmp_path / REPORT_FILE).read_text(encoding="utf-8").startswith("<!doctype html>")
+
+
+def test_alternating_drill_uses_mean_as_headline():
+    # 打った後は短く（0.5 秒）、レシーブの後は長い（1.5 秒）間が交互：側ごとの中央値が 3 倍違う
+    t, rows = 0.0, []
+    for j in range(400):
+        rows.append((t, "ho"[j % 2]))
+        t += 0.5 if j % 2 == 0 else 1.5
+    hits = pd.DataFrame(rows, columns=["t", "side"])
+    seg = pd.DataFrame([(0, 0.0, rows[-1][0], 400, 200, 200, "", "gap")],
+                       columns=["segment", "t_start", "t_end", "n_hits", "n_h", "n_o", "end", "reason"])
+    st = summarize(hits, seg, t, kind="smash")
+    assert st["tempo"]["alternating"] is True
+    html = build_drill_report(st, title="test")
+    assert "交互なので平均" in html and "打つ間隔の平均" in html
+    # ふつうの練習は中央値のまま
+    hits2, seg2, dur2 = _session([0.6])
+    assert summarize(hits2, seg2, dur2)["tempo"]["alternating"] is False

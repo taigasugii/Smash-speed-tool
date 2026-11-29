@@ -72,7 +72,8 @@ App.views.drill = {
         <h2 style="margin:0;flex:1">まとめ（${esc(kindLabel)}）</h2>
         <button class="btn sm" id="report">レポートを開く</button></div>
       <div class="kpis">
-        ${kpi("打つ間隔（テンポ）", fmt(tp.median_s, 2), "秒", `まん中の値。平均 ${fmt(tp.mean_s, 2)} 秒`, true)}
+        ${kpi("打つ間隔（テンポ）", fmt(tp.alternating ? tp.mean_s : tp.median_s, 2), "秒",
+          tp.alternating ? "短い間と長い間が交互なので平均" : `まん中の値。平均 ${fmt(tp.mean_s, 2)} 秒`, true)}
         ${kpi("打った数", st.n_hits ?? "—", "本", `1 分あたり ${fmt(st.hits_per_min, 1)} 本`)}
         ${kpi("続いた打ち合い", st.n_streaks ?? "—", "回", `まん中 ${sh.median ?? "—"} 本・最長 ${sh.max ?? "—"} 本`)}
         ${kpi("打ち合っていた時間", fmt((st.active_share || 0) * 100, 0), "%", `${fmt((st.active_s || 0) / 60, 1)} 分 / ${fmt((st.duration_s || 0) / 60, 1)} 分`)}

@@ -382,12 +382,14 @@ def drill_section(stats: dict[str, Any]) -> str:
     """「基礎打ち」の節（まとめの数字・テンポ・続いた本数・とぎれ方）と「時間の中の変化」の節。"""
     names = DRILL_SIDE_NAMES.get(stats.get("sides_split") or "", {"h": "h の側", "o": "o の側"})
     t, sh = stats["tempo"], stats["streak_hits"]
+    alt = bool(t.get("alternating"))
     active_min = None if stats.get("active_s") is None else stats["active_s"] / 60.0
     share = None if stats.get("active_share") is None else 100 * stats["active_share"]
     tiles = [("打球", f"{stats['n_hits']}", f"1 分あたり {_f(stats.get('hits_per_min'))} 本"),
              ("打ち合っていた時間", f"{_f(active_min, '{:.1f}')} 分", f"全体の {_f(share)}%"),
              ("続いた打ち合い", f"{stats['n_streaks']} 回", f"本数の中央値 {_f(sh['median'], '{:g}')}・最長 {_f(sh['max'])}"),
-             ("打つ間隔（テンポ）", f"{_f(t['median_s'], '{:.2f}')} 秒", f"平均 {_f(t['mean_s'], '{:.2f}')} 秒")]
+             ("打つ間隔（テンポ）", f"{_f(t['mean_s' if alt else 'median_s'], '{:.2f}')} 秒",
+              "短い間と長い間が交互なので平均" if alt else f"平均 {_f(t['mean_s'], '{:.2f}')} 秒")]
     tiles_html = "".join(f'<div class="tile"><div class="k">{escape(k)}</div><div class="v">{escape(v)}</div>'
                          f'<div class="s">{escape(s)}</div></div>' for k, v, s in tiles)
     long_share = sh.get("share_10_plus")
@@ -401,7 +403,7 @@ def drill_section(stats: dict[str, Any]) -> str:
             rows.append([f"{names[s]}が打ってから相手が打つまで（中央値）", f"{_f(v['median_s'], '{:.2f}')} 秒（{v['n']} 回）"])
     ends = "、".join(f"{k} {v['n']} 回（{100 * v['share']:.0f}%）" for k, v in stats.get("ends", {}).items())
     words = stats.get("trend_words") or []
-    charts = (trend_svg(stats["trend"], "tempo_s", "2 分ごとの打つ間隔の中央値（秒。上ほどゆっくり）")
+    charts = (trend_svg(stats["trend"], "tempo_s", f"2 分ごとの打つ間隔の{'平均' if alt else '中央値'}（秒。上ほどゆっくり）")
               + trend_svg(stats["trend"], "streak_hits_median", "2 分ごとの続いた本数の中央値", "{:.0f}")
               + trend_svg(stats["trend"], "break_rate", "2 分ごとのとぎれる割合（打球 1 本あたり）"))
     return ('<section><h2>基礎打ち</h2>'

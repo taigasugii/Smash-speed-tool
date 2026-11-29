@@ -842,6 +842,16 @@ def _streak_intervals(hits: pd.DataFrame, segments: pd.DataFrame) -> pd.DataFram
     return pd.DataFrame(rows, columns=["t", "dt", "side"])
 
 
+ALTERNATING_RATIO = 1.4    # 打った側ごとの間の中央値がこの倍以上違えば、短い間と長い間が交互の練習（スマッシュなど）とみなす
+ALTERNATING_MIN_N = 5      # 側ごとにこの数以上の間があるときだけ見分ける
+
+
+def _is_alternating(by_side: dict[str, dict[str, Any]]) -> bool:
+    """打った側ごとの間が大きく違う（打った後は短く、レシーブの後は長い）練習か。中央値が片方の山に寄るので平均を使う目安にする。"""
+    m = [v["median_s"] for v in by_side.values() if v["n"] >= ALTERNATING_MIN_N and v["median_s"]]
+    return len(m) == 2 and max(m) >= ALTERNATING_RATIO * min(m)
+
+
 def _tempo(dt: np.ndarray) -> dict[str, Any]:
     """打球の間の並びのテンポ（中央値・平均）とばらつき（四分位の幅・変動係数）。"""
     if not len(dt):
@@ -869,7 +879,8 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
 
     ``hits`` は ``hits.csv``（列 ``t, side``）、``segments`` は ``drill_segments.csv``（G4）。
     テンポは続いた打ち合いの中の打球の間（秒。小さいほど速い）の中央値。スマッシュのように短い間と長い間が交互になる練習は、
-    中央値が片方の山に寄るので平均も出す。``bin_s`` ごとの変化（``trend``）と、はじめと終わりの比べの言葉（``trend_words``）も入れる。
+    中央値が片方の山に寄るので平均も出し、打った側ごとの間が大きく違うとき（``tempo.alternating``）は、レポートの代表値と
+    ``trend`` のテンポを平均にする。``bin_s`` ごとの変化（``trend``）と、はじめと終わりの比べの言葉（``trend_words``）も入れる。
     """
     hits = hits.sort_values("t").reset_index(drop=True)
     seg = segments.sort_values("t_start").reset_index(drop=True)
@@ -881,6 +892,7 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
     active = float(((seg.t_end - seg.t_start) + typical).sum()) if len(seg) else 0.0
     n = seg.n_hits.to_numpy(int) if len(seg) else np.zeros(0, int)
     by_side = {s: _tempo(iv.dt[iv.side == s].to_numpy(float)) for s in ("h", "o")}
+    alternating = _is_alternating(by_side)
     ends = (seg.end.astype(object).where(seg.end.notna(), "").astype(str).replace("", "分からない").value_counts()
             if len(seg) else pd.Series(dtype=int))
     stats: dict[str, Any] = {
@@ -892,7 +904,7 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
         "streak_hits": {"median": float(np.median(n)) if len(n) else None, "max": int(n.max()) if len(n) else None,
                         "mean": round(float(np.mean(n)), 2) if len(n) else None,
                         f"share_{LONG_STREAK}_plus": round(float(np.mean(n >= LONG_STREAK)), 3) if len(n) else None},
-        "tempo": _tempo(iv.dt.to_numpy(float)),
+        "tempo": {**_tempo(iv.dt.to_numpy(float)), "alternating": alternating},
         "tempo_by_side": by_side,
         "ends": {k: {"n": int(v), "share": round(float(v / len(seg)), 3)} for k, v in ends.items()},
     }
@@ -905,7 +917,8 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
             sg = seg[(seg.t_start >= a) & (seg.t_start < b)]
             trend.append({"t_start": round(float(a - t0), 1), "t_end": round(float(min(b, t0 + dur) - t0), 1),
                           "n_hits": int(((hits.t >= a) & (hits.t < b)).sum()),
-                          "tempo_s": round(float(np.median(dt)), 3) if len(dt) >= MIN_BIN_INTERVALS else None,
+                          "tempo_s": (round(float(np.mean(dt) if alternating else np.median(dt)), 3)
+                                      if len(dt) >= MIN_BIN_INTERVALS else None),
                           "n_streaks": int(len(sg)),
                           "streak_hits_median": float(np.median(sg.n_hits)) if len(sg) else None,
                           # とぎれる割合：打球 1 本あたりのとぎれの数（続いた打ち合いの数 / 打球の数）
@@ -1310,8 +1323,10 @@ def synthetic_summary_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: 
                 def pct(key: str) -> float:
                     return round(100.0 * (st["tempo"][key] - ref["tempo"][key]) / ref["tempo"][key], 2)
 
+                # レポートの代表値（打った側ごとの間が大きく違うときは平均、ふつうは中央値）の差
+                head = "mean_s" if st["tempo"]["alternating"] else "median_s"
                 rows.append({"kind": kind, "scene": i, "mode": mode, "tempo_median_pct": pct("median_s"),
-                             "tempo_mean_pct": pct("mean_s"),
+                             "tempo_mean_pct": pct("mean_s"), "tempo_headline_pct": pct(head),
                              "streak_median_diff": st["streak_hits"]["median"] - ref["streak_hits"]["median"],
                              "n_streaks": st["n_streaks"], "n_streaks_truth": ref["n_streaks"]})
     df = pd.DataFrame(rows)
@@ -1319,6 +1334,7 @@ def synthetic_summary_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: 
     for mode, g in df.groupby("mode"):
         out[mode] = {"tempo_median_within_3pct": round(float((g.tempo_median_pct.abs() <= 3).mean()), 3),
                      "tempo_mean_within_3pct": round(float((g.tempo_mean_pct.abs() <= 3).mean()), 3),
+                     "tempo_headline_within_3pct": round(float((g.tempo_headline_pct.abs() <= 3).mean()), 3),
                      "streak_median_within_1": round(float((g.streak_median_diff.abs() <= 1).mean()), 3),
                      "max_abs_tempo_median_pct": float(g.tempo_median_pct.abs().max()),
                      "max_abs_streak_median_diff": float(g.streak_median_diff.abs().max())}
