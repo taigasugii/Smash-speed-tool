@@ -324,3 +324,85 @@ def test_vanishing_candidates_without_camera_position():
     errs = [min(float(np.median(np.linalg.norm(_apply_h(H @ s, W[m]) - ref[m], axis=1)))
                 for s in (np.eye(3), np.diag([-1.0, -1, 1]))) for H, _ in cands]
     assert min(errs) < 5.0
+
+
+def _post_render(C, target, f, size=(540, 960), hide=None):
+    """``_floor_render`` に、ネットの支柱（(0, 3.05) の床から 1.55 m、青い太い縦の線）を描き、``hide`` = (上, 左)（画像の
+    高さ・幅に対する割合）より右下を人に隠れたとして灰色で塗った画像と、床のホモグラフィ・支柱の根元と上の端の画像の点。"""
+    frame, Hm = _floor_render(C, target, f, size=size)
+    C, T = np.asarray(C, float), np.asarray(target, float)
+    zc = (T - C) / np.linalg.norm(T - C)
+    xc = np.cross(zc, [0, 0, 1.0]); xc /= np.linalg.norm(xc)
+    R = np.vstack([xc, np.cross(zc, xc), zc])
+    h, w = size
+    K = np.array([[f, 0, w / 2], [0, f, h / 2], [0, 0, 1]])
+    q = (np.array([[0, 3.05, 0.0], [0, 3.05, 1.55]]) - C) @ R.T @ K.T
+    uv = q[:, :2] / q[:, 2:]
+    cv2.line(frame, tuple(np.int32(np.round(uv[0]))), tuple(np.int32(np.round(uv[1]))), (160, 60, 20), 7, cv2.LINE_AA)
+    if hide is not None:
+        frame[int(h * hide[0]):, int(w * hide[1]):] = (90, 90, 90)
+    return frame, Hm, uv[0], uv[1]
+
+
+def test_camera_from_post_recovers_camera():
+    from smash_speed.calibration.oneclick import _Hyp
+    from smash_speed.calibration.propose import camera_from_post
+
+    C = np.array([-5.3, 3.5, 1.55])
+    zc = np.array([9.0, -4.5, -0.3]); zc /= np.linalg.norm(zc)
+    xc = np.cross(zc, [0, 0, 1.0]); xc /= np.linalg.norm(xc)
+    R = np.vstack([xc, np.cross(zc, xc), zc])
+    K = np.array([[900.0, 0, 480], [0, 900.0, 270], [0, 0, 1]])
+    q = (np.array([[0, 3.05, 0.0], [0, 3.05, 1.55]]) - C) @ R.T @ K.T
+    uv = q[:, :2] / q[:, 2:]
+    Cr, err = camera_from_post(_Hyp(K, R), uv[0], uv[1], 3.05)
+    np.testing.assert_allclose(Cr, C, atol=1e-6)
+    assert err < 1e-6
+    # 支柱を取り違える（反対側の y = −3.05 m）と、別の位置になる
+    assert np.linalg.norm(camera_from_post(_Hyp(K, R), uv[0], uv[1], -3.05)[0] - C) > 1.0
+
+
+def test_post_candidates_when_near_floor_is_hidden(monkeypatch):
+    from smash_speed.calibration import propose as pr
+
+    table = landmark_table(load_config())
+    # 練習の動画の撮り方（ネットの近くの横・高さ 1.55 m からネットの向こうへ）。手前の床の右側は人に隠れ、
+    # 支柱の根元と上の端が写る（IMG_5287 の撮り方）。手順 ① の位置はない
+    frame, Hm, base, top = _post_render((-5.3, 3.5, 1.55), (4.0, -0.5, 0.3), 900.0, hide=(0.5, 0.3))
+    W = np.array([v[:2] for v in table.values() if abs(v[2]) < 1e-6])
+    ref = _apply_h(Hm, W)
+    q = np.c_[W, np.ones(len(W))] @ Hm.T
+    m = (q[:, 2] > 0) & (ref[:, 0] >= 0) & (ref[:, 0] < 960) & (ref[:, 1] >= 0) & (ref[:, 1] < 540)
+
+    def err(H):
+        return min(float(np.median(np.linalg.norm(_apply_h(H @ s, W[m]) - ref[m], axis=1)))
+                   for s in (np.eye(3), np.diag([-1.0, -1, 1])))
+
+    # 画像から支柱を探す：支柱からの候補に正しいカメラが入る
+    cands = pr.vanishing_candidates(frame, None)
+    assert cands and min(err(H) for H, _ in cands) < 8.0
+    # 支柱の点を人が読んで渡しても同じ
+    cands = pr.vanishing_candidates(frame, None, posts_uv=[(base, top)])
+    assert cands and min(err(H) for H, _ in cands) < 8.0
+    # 吸い付けて並べると 1 番目が正しいコート（床が少ししか写らないので 15 px 以内）。描いた支柱が画像の縦の線に重なる
+    props = pr.propose_calibrations(frame, table, n=3)
+    assert props and err(props[0].result.homography) < 15.0 and props[0].post_cover > 0.5
+    # 支柱を使わないと、見えるラインを取り違えたコートが 1 番目になる
+    monkeypatch.setattr(pr, "POST_CANDIDATES", 0)
+    props = pr.propose_calibrations(frame, table, n=3)
+    assert props and err(props[0].result.homography) > 100.0
+
+
+def test_post_image_segments_and_cover():
+    from smash_speed.calibration.propose import post_cover, post_image_segments
+    from smash_speed.calibration.snap import SnapResult
+
+    frame, Hm, base, top = _post_render((-5.3, 3.5, 1.55), (4.0, -0.5, 0.3), 900.0)
+    # 床のホモグラフィだけから、支柱 (0, 3.05) の根元と上の端の画像の点が出る（倍率・符号によらない）
+    for H in (Hm, -2.0 * Hm):
+        segs = post_image_segments(H, (540, 960))
+        assert min(np.linalg.norm(b - base) + np.linalg.norm(t - top) for b, t in segs) < 1.0
+    seg = np.array([np.r_[base, top]])
+    assert post_cover(SnapResult(Hm), (540, 960), seg) > 0.95
+    # 支柱が描いた位置から外れた線分には重ならない
+    assert post_cover(SnapResult(Hm), (540, 960), seg + [40.0, 0, 40.0, 0]) == 0.0
