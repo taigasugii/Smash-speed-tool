@@ -9,6 +9,10 @@
   全体の最高の初速とその種類・ラリーの平均の長さ・種類ごとの割合）
 - ``history.html``：スマッシュの初速の推移（最高・平均の折れ線）、種類の割合の変化（日ごとの積み上げの棒）、表
 
+基礎打ちの解析の出力先（``drill_stats.json`` がある所。ROADMAP v2 の G7）も集め、練習の種類ごとに
+テンポ（打つ間隔）・続いた本数・ばらつきの推移と、月ごとのまとめ（練習の回数・時間・種類ごとの数字・前の月との差）を
+同じページに足す。表は ``drill_history.csv``（1 行 1 回の練習）と ``drill_monthly.csv``（1 行 1 か月 × 種類。``all`` は全部）。
+
 ``python -m smash_speed.history <出力の場所>`` で書き出す（出力の場所の直下に書く）。
 """
 
@@ -121,6 +125,95 @@ def write_history_csv(path: str | Path, rows: list[dict[str, Any]]) -> Path:
 
 
 # =============================================================================
+# 基礎打ちの記録（練習の種類ごと・月ごと。ROADMAP v2 の G7）
+# =============================================================================
+DRILL_HISTORY_CSV = "drill_history.csv"
+DRILL_MONTHLY_CSV = "drill_monthly.csv"
+DRILL_STATS_FILE = "drill_stats.json"     # drill.STATS_FILE と同じ
+DRILL_INFO_FILE = "drill_detect.json"     # drill.DETECT_INFO_FILE と同じ
+
+
+@dataclass
+class DrillSession:
+    """基礎打ちの解析の出力先 1 つ（練習の動画 1 本）。"""
+
+    path: Path
+    date: str                            # 撮った日 YYYY-MM-DD
+    date_source: str
+    video: str
+    kind: str                            # 練習の種類（決めていなければ ""）
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+def find_drill_sessions(root: str | Path) -> list[DrillSession]:
+    """``root`` の下の基礎打ちの解析の出力先を、日付の順に読む。
+
+    撮った日は ``drill_detect.json`` の ``recorded_at``（なければ動画のファイル・``drill_stats.json`` の更新日時）。
+    """
+    out = []
+    for stats_path in sorted(Path(root).rglob(DRILL_STATS_FILE)):
+        d = stats_path.parent
+        try:
+            stats = json.loads(stats_path.read_text(encoding="utf-8"))
+            info = json.loads((d / DRILL_INFO_FILE).read_text(encoding="utf-8")) if (d / DRILL_INFO_FILE).exists() else {}
+        except (OSError, json.JSONDecodeError):
+            continue
+        info = {"video": stats.get("video"), **info}
+        date, src = _date_of(info, stats_path)
+        out.append(DrillSession(d, date, src, Path(info.get("video") or d.name).name, stats.get("kind") or "", stats))
+    return sorted(out, key=lambda s: (s.date, s.video))
+
+
+def drill_row(s: DrillSession) -> dict[str, Any]:
+    """1 回の練習の数字（テンポは打つ間隔の中央値、ばらつきは間隔の変動係数）。"""
+    st, tp, sh = s.stats, s.stats.get("tempo") or {}, s.stats.get("streak_hits") or {}
+    return {"date": s.date, "month": s.date[:7], "kind": s.kind, "video": s.video,
+            "minutes": _round((st.get("duration_s") or 0) / 60.0, 1),
+            "active_minutes": _round((st.get("active_s") or 0) / 60.0, 1),
+            "n_hits": st.get("n_hits"), "n_streaks": st.get("n_streaks"), "tempo_s": tp.get("median_s"),
+            "tempo_cv": tp.get("cv"), "streak_median": sh.get("median"), "streak_max": sh.get("max"),
+            "share_10_plus": sh.get("share_10_plus")}
+
+
+def drill_history_rows(sessions: list[DrillSession]) -> list[dict[str, Any]]:
+    return [drill_row(s) for s in sessions]
+
+
+def _mean(vals: list[Any], n: int = 3) -> float | None:
+    v = [float(x) for x in vals if x is not None]
+    return round(float(np.mean(v)), n) if v else None
+
+
+def drill_monthly_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """月ごと × 練習の種類（``all`` は全部）のまとめと、同じ種類の前の月（練習のあった月）との差。
+
+    テンポ・続いた本数（中央値）・ばらつきは、その月の練習ごとの値の平均（練習 1 回を同じ重さにする）。
+    """
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault((r["month"], "all"), []).append(r)
+        groups.setdefault((r["month"], r["kind"] or "unknown"), []).append(r)
+    out, prev = [], {}
+    for month, kind in sorted(groups, key=lambda k: (k[0], k[1] != "all", k[1])):
+        g = groups[(month, kind)]
+        m = {"month": month, "kind": kind, "n_sessions": len(g),
+             "minutes": round(sum(r["minutes"] or 0 for r in g), 1),
+             "active_minutes": round(sum(r["active_minutes"] or 0 for r in g), 1),
+             "n_hits": int(sum(r["n_hits"] or 0 for r in g)),
+             "tempo_s": _mean([r["tempo_s"] for r in g]), "streak_median": _mean([r["streak_median"] for r in g], 1),
+             "tempo_cv": _mean([r["tempo_cv"] for r in g]),
+             "streak_max": max((r["streak_max"] or 0 for r in g), default=0)}
+        p = prev.get(kind)
+        for k in ("n_sessions", "minutes", "tempo_s", "streak_median", "tempo_cv"):
+            m[f"d_{k}"] = (None if p is None or m[k] is None or p[k] is None
+                           else round(m[k] - p[k], 3 if k in ("tempo_s", "tempo_cv") else 1))
+        m["prev_month"] = p["month"] if p else None
+        prev[kind] = m
+        out.append(m)
+    return out
+
+
+# =============================================================================
 # ページ（HTML）
 # =============================================================================
 # 種類の色（分類の色。いつも同じ順。明るい画面・暗い画面）
@@ -172,6 +265,9 @@ table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
 th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th { color: var(--ink2); font-weight: 600; }
 td.n { text-align: right; font-variant-numeric: tabular-nums; }
+h3 { font-size: 0.9rem; margin: 10px 0 4px; color: var(--ink2); }
+td .d { color: var(--muted); font-size: 0.8em; margin-left: 2px; }
+tr.all td { font-weight: 600; }
 .narrow { display: none; }
 @media (max-width: 560px) { .wide { display: none; } .narrow { display: block; } }
 @media print { body { background: #fff; } section { break-inside: avoid; } .wide { display: block; } .narrow { display: none; } }
@@ -244,11 +340,95 @@ def share_bars(rows: list[dict[str, Any]]) -> str:
     return f'<div class="legend">{legend}</div><div class="stack">{"".join(lines)}</div>'
 
 
+def _kind_label(kind: str) -> str:
+    from smash_speed.drill import DRILL_KINDS
+
+    return {"all": "すべて", "unknown": "種類を決めていない", "": "種類を決めていない"}.get(kind, DRILL_KINDS.get(kind, kind))
+
+
+def drill_chart(rows: list[dict[str, Any]], key: str, label: str, fmt: str = "{:.2f}", width: int = 820,
+                height: int = 200) -> str:
+    """1 つの練習の種類の、練習ごとの値の推移（1 本の折れ線。練習は等間隔）。値が 2 つ未満なら書かない。"""
+    pts = [(i, r[key]) for i, r in enumerate(rows) if r.get(key) is not None]
+    if len(pts) < 2:
+        return ""
+    vals = [v for _, v in pts]
+    pad = (max(vals) - min(vals)) * 0.15 or abs(max(vals)) * 0.1 or 1.0
+    lo, hi = min(vals) - pad, max(vals) + pad
+    left, right, top, bottom = 52, 16, 12, 30
+    pw, ph = width - left - right, height - top - bottom
+    n = len(rows)
+    X = lambda i: left + pw * i / max(1, n - 1)  # noqa: E731
+    Y = lambda v: top + ph * (1 - (v - lo) / (hi - lo))  # noqa: E731
+    out = [f'<svg class="chart" viewBox="0 0 {width} {height}" role="img" aria-label="{escape(label)}">']
+    for v in np.linspace(lo + pad, hi - pad, 3):
+        out.append(f'<line class="grid" x1="{left}" x2="{width - right}" y1="{Y(v):.1f}" y2="{Y(v):.1f}"/>'
+                   f'<text x="{left - 6}" y="{Y(v) + 4:.1f}" text-anchor="end">{fmt.format(v)}</text>')
+    out.append(f'<line class="axis" x1="{left}" x2="{width - right}" y1="{top + ph}" y2="{top + ph}"/>')
+    every = max(1, int(np.ceil(n / max(2, width // 90))))
+    for i, r in enumerate(rows):
+        if i % every == 0 or i == n - 1:
+            out.append(f'<text x="{X(i):.1f}" y="{height - 10}" text-anchor="middle">{escape(r["date"][5:])}</text>')
+    d = " ".join(f'{"M" if j == 0 else "L"}{X(i):.1f},{Y(v):.1f}' for j, (i, v) in enumerate(pts))
+    out.append(f'<path class="ln l1" d="{d}"/>')
+    for i, v in pts:
+        out.append(f'<g class="day"><title>{escape(rows[i]["date"])}：{escape(label)} {fmt.format(v)}</title>'
+                   f'<circle class="pt p1" cx="{X(i):.1f}" cy="{Y(v):.1f}" r="4"/></g>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _diff(v: Any, unit: str, fmt: str = "{:+.2f}") -> str:
+    return "" if v is None else f'<span class="d">（{fmt.format(v)}{unit}）</span>'
+
+
+def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> str:
+    """基礎打ちの記録の節：月ごとのまとめの表と、練習の種類ごとの推移の図（テンポ・続いた本数・ばらつき）。"""
+    if not drows:
+        return ""
+    head = ["月", "練習の種類", "回数", "時間", "打ち合い", "テンポ", "続いた本数", "ばらつき"]
+    body = []
+    # 新しい月から。同じ月の中は「すべて」を先に
+    for m in sorted(mrows, key=lambda m: (m["month"], m["kind"] == "all"), reverse=True):
+        cells = [m["month"], escape(_kind_label(m["kind"])),
+                 f'{m["n_sessions"]} 回{_diff(m["d_n_sessions"], " 回", "{:+.0f}")}',
+                 f'{_f(m["minutes"])} 分{_diff(m["d_minutes"], " 分", "{:+.0f}")}', f'{_f(m["active_minutes"])} 分',
+                 f'{_f(m["tempo_s"], "{:.2f}")} 秒{_diff(m["d_tempo_s"], " 秒")}',
+                 f'{_f(m["streak_median"], "{:.1f}")} 本{_diff(m["d_streak_median"], " 本", "{:+.1f}")}',
+                 f'{_f(m["tempo_cv"], "{:.2f}")}{_diff(m["d_tempo_cv"], "")}']
+        cls = ' class="all"' if m["kind"] == "all" else ""
+        body.append(f"<tr{cls}>" + "".join(f"<td{' class=n' if j >= 2 else ''}>{c}</td>" for j, c in enumerate(cells))
+                    + "</tr>")
+    table = (f'<div class="scroll"><table class="monthly"><thead><tr>{"".join(f"<th>{h}</th>" for h in head)}</tr>'
+             f'</thead><tbody>{"".join(body)}</tbody></table></div>')
+    parts = [f'<section><h2>基礎打ち：月ごとのまとめ</h2>{table}'
+             '<p class="note">（ ）は同じ練習の種類の前の月（練習のあった月）との差。テンポは打つ間隔の中央値で、短いほど速い。'
+             '続いた本数は打ち合い 1 回の本数の中央値、ばらつきは打つ間隔の変動係数（小さいほどそろっている）。'
+             'テンポ・続いた本数・ばらつきは練習ごとの値の平均。時間は動画の長さ、打ち合いは打ち合っていた時間。</p></section>']
+    for k in sorted({r["kind"] for r in drows}, key=lambda k: (k == "", k)):
+        rows = [r for r in drows if r["kind"] == k]
+        charts = []
+        for key, label, fmt in (("tempo_s", "テンポ（秒）", "{:.2f}"), ("streak_median", "続いた本数（中央値）", "{:.0f}"),
+                                ("tempo_cv", "ばらつき", "{:.2f}")):
+            c = drill_chart(rows, key, label, fmt)
+            if c:
+                charts.append(f'<h3>{label}</h3><div class="wide">{c}</div>'
+                              f'<div class="narrow">{drill_chart(rows, key, label, fmt, 400, 200)}</div>')
+        last = rows[-1]
+        note = (f'{len(rows)} 回の練習（{rows[0]["date"]}〜{last["date"]}）。いちばん新しい練習：'
+                f'テンポ {_f(last["tempo_s"], "{:.2f}")} 秒・続いた本数 {_f(last["streak_median"], "{:.1f}")} 本・'
+                f'ばらつき {_f(last["tempo_cv"], "{:.2f}")}。')
+        parts.append(f'<section><h2>基礎打ちの推移：{escape(_kind_label(k))}</h2><p class="note">{note}</p>'
+                     f'{"".join(charts) or "<p class=note>練習が 2 回になると推移の図が出ます。</p>"}</section>')
+    return "".join(parts)
+
+
 def _f(v: Any, fmt: str = "{:.0f}") -> str:
     return "—" if v is None else fmt.format(v)
 
 
-def build_history_page(rows: list[dict[str, Any]], title: str = "記録の推移") -> str:
+def build_history_page(rows: list[dict[str, Any]], title: str = "記録の推移",
+                       drill_rows: list[dict[str, Any]] | None = None) -> str:
     # 横に広い画面用と、スマホ用（文字が小さくなりすぎないように、狭い図を別に作る）
     chart = speed_chart(rows)
     if chart:
@@ -266,7 +446,10 @@ def build_history_page(rows: list[dict[str, Any]], title: str = "記録の推移
              f'<tbody>{body}</tbody></table></div>')
     legend = ('<div class="legend"><span><i style="background:var(--s1)"></i>最高</span>'
               '<span><i style="background:var(--s2)"></i>平均</span></div>')
-    parts = [f'<header><h1>{escape(title)}</h1><p class="note">{len(rows)} 日分・作成 '
+    drill_rows = drill_rows or []
+    counts = "・".join(x for x in (f"{len(rows)} 日分" if rows or not drill_rows else "",
+                                   f"基礎打ち {len(drill_rows)} 回" if drill_rows else "") if x)
+    parts = [f'<header><h1>{escape(title)}</h1><p class="note">{counts}・作成 '
              f'{datetime.now().strftime("%Y-%m-%d %H:%M")}</p></header>']
     if chart:
         parts.append(f'<section><h2>{SHOT_TYPE_LABELS[SPEED_TYPE]}の初速の推移（km/h）</h2>{legend}{chart}'
@@ -274,7 +457,9 @@ def build_history_page(rows: list[dict[str, Any]], title: str = "記録の推移
     if shares:
         parts.append(f'<section><h2>ショットの種類の割合</h2>{shares}'
                      '<p class="note">種類の分かったショットの中の割合。種類は軌道から決まりで決めた目安です。</p></section>')
-    parts.append(f'<section><h2>日ごとの数字</h2>{table}</section>')
+    if rows or not drill_rows:
+        parts.append(f'<section><h2>日ごとの数字</h2>{table}</section>')
+    parts.append(drill_section(drill_rows, drill_monthly_rows(drill_rows)))
     return ('<!doctype html><html lang="ja"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{escape(title)}</title><style>{_css()}</style></head><body><main>{"".join(parts)}</main>'
@@ -287,8 +472,12 @@ def write_history(root: str | Path, out_dir: str | Path | None = None) -> tuple[
     out.mkdir(parents=True, exist_ok=True)
     rows = history_rows(find_sessions(root))
     csv_path = write_history_csv(out / HISTORY_CSV, rows)
+    drows = drill_history_rows(find_drill_sessions(root))
+    if drows:   # 基礎打ちの記録（G7）。なければ書かない
+        write_history_csv(out / DRILL_HISTORY_CSV, drows)
+        write_history_csv(out / DRILL_MONTHLY_CSV, drill_monthly_rows(drows))
     html_path = out / HISTORY_HTML
-    html_path.write_text(build_history_page(rows), encoding="utf-8")
+    html_path.write_text(build_history_page(rows, drill_rows=drows), encoding="utf-8")
     return rows, csv_path, html_path
 
 
@@ -301,6 +490,9 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     rows, csv_path, html_path = write_history(a.root, a.out)
     print(f"{len(rows)} 日分を {csv_path}・{html_path} に書き出しました")
+    drows = drill_history_rows(find_drill_sessions(a.root))
+    if drows:
+        print(f"基礎打ち {len(drows)} 回（{len({r['month'] for r in drows})} か月）も足しました")
     for r in rows[-5:]:
         print(f"  {r['date']}：ショット {r['n_shots']} 本、{SHOT_TYPE_LABELS[SPEED_TYPE]} 最高 {_f(r[f'{SPEED_TYPE}_max_kmh'])}"
               f"・平均 {_f(r[f'{SPEED_TYPE}_mean_kmh'])} km/h")

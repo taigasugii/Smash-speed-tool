@@ -1,11 +1,12 @@
 """基礎打ちの解析（コート合わせなし）。
 
 コート合わせがなくても、画像の上のシャトルの検出・打球音・（あれば）人の枠だけで、打球の時刻は出せる。
-このモジュールは、動画 1 本の全コマの検出と打球（G2a）。続く課題で、打った側（G3）・続いた打ち合いの区切り（G4）・
-まとめ（G5）を足す。
+このモジュールは、動画 1 本の全コマの検出と打球（G2a）、画像の上の 2 人での打った側（G3）、続いた打ち合いの区切り（G4）。
+続く課題で、まとめ（G5）を足す。
 
 出力（``<出力先>/``）：``detections.csv``（1 コマ 1 点に絞った検出）・``onsets.csv``（打球音の候補）・``hits.csv``（打球）・
-``drill_detect.json``（件数と所要時間）。
+``drill_detect.json``（件数と所要時間）。``--people`` のとき ``people.csv``（人の枠）と ``drill_sides.json``（打った側。G3）。
+``drill_segments.csv``（続いた打ち合いの区切り。G4）。
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import pandas as pd
 from smash_speed.errors import AnalysisError
 from smash_speed.hits import Hit, find_hits, match_hits
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, ShotListOptions, TrackFilter, choose_tracknet,
-                                   detect_all, hit_onsets, load_detections, one_per_frame, select_tracks,
+                                   detect_all, hit_onsets, load_detections, one_per_frame, recorded_at, select_tracks,
                                    tracknet_detections, tracknet_hint)
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import probe
@@ -177,7 +178,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     lap("hits")
     t_lo = float(det.timestamp.min())
     minutes = max((float(det.timestamp.max()) - t_lo) / 60.0, 1e-9)
-    info = {"video": str(o.video), "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
+    info = {"video": str(o.video), "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
             "n_visible": n_vis, "n_tracks": int(tab.selected.sum()), "n_onsets": None if onsets is None else len(onsets),
             "n_hits": len(hits), "hits_per_min": round(len(hits) / minutes, 2),
             "detector": "tracknet" if tracknet is not None else ("detections" if det_path is not None else "baseline"),
@@ -185,6 +186,658 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     (out / DETECT_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     progress(f"[進行] 打球 {len(hits)} 本（1 分あたり {info['hits_per_min']}）")
     return info
+
+
+# =============================================================================
+# 打った側（G3。画像の上の 2 人）
+# =============================================================================
+DRILL_PEOPLE_FILE = "people.csv"     # 検出したすべての人の枠（``players.detect_people`` の形。コートの位置はない）
+SIDES_INFO_FILE = "drill_sides.json"
+
+
+def detect_video_people(video: Path, out_dir: Path, cfg: dict[str, Any], stride: int = 3,
+                        start_s: float | None = None, end_s: float | None = None, capture_fps: float | None = None,
+                        progress: Callable[[str], None] = print) -> pd.DataFrame:
+    """動画の ``stride`` コマごとに人を検出して ``<出力先>/people.csv`` に書く（コート合わせなし。``players.detect_people``）。"""
+    from smash_speed.batch import stream_bgr
+    from smash_speed.players import PersonDetector, PlayerOptions, _with_progress, detect_people, ensure_model
+
+    po = PlayerOptions()
+    meta = probe(video, capture_fps, cfg)
+    detector = PersonDetector(ensure_model(po.model, progress=progress), po.min_score, po.nms_iou)
+    scale = min(1.0, po.process_width / meta.width)
+    ts = meta.timestamps
+    lo = 0.0 if start_s is None else start_s
+    hi = float(ts[-1]) if end_s is None else end_s
+    n_total = max(1, int(np.sum((ts >= lo) & (ts <= hi))) // max(stride, 1))
+    frames = ((i, t, img) for i, t, img in stream_bgr(meta, int(round(meta.width * scale)), cfg, start_s, end_s)
+              if lo <= t <= hi and i % max(stride, 1) == 0)
+    people = detect_people(_with_progress(frames, n_total, progress), detector, scale)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    people.to_csv(out / DRILL_PEOPLE_FILE, index=False, float_format="%.2f")
+    return people
+
+
+@dataclass
+class SideOptions:
+    """打った側（画像の上の 2 人）の決め方。"""
+
+    min_score: float = 0.3          # 人の枠のスコアの下限
+    min_height: float = 0.04        # 枠の高さの下限（画像の高さに対する割合。遠くの隣のコートの人・誤検出を落とす）
+    n_groups: int = 5               # 枠の位置で分ける塊の数（この中から 2 人を組み立てる）
+    reach_window_s: float = 0.1     # 打った時刻の前後、シャトルの点を見る幅 [s]
+    box_window_s: float = 0.2       # 打った時刻に近い枠を探す幅 [s]
+    reach_scale: float = 0.3        # 枠までの距離（枠の高さが単位）を票にする幅
+    reach_at: float = 0.8           # 枠までの距離がこれより近ければ「打った」、遠ければ「打っていない」の票
+    move_scale: float = 0.1         # 打った後のシャトルの動き（画像の幅が単位）を票にする幅
+    p_alternate: float = 0.7        # 続いた打ち合いの中で、打つ人が交互になる確率（0.9 だと見落とし・見つけすぎの打球の前後で側がずれる。合成で 0.898 → 0.942）
+    streak_gap_s: float = 3.0       # これより打球の間が空けば、別の続いた打ち合い（交互の決まりをそこで切る）
+    min_hits: int = 3               # 人 2 とみなすのに要る、打った人らしさの回数の下限
+    min_share: float = 0.2          # 人 2 の打った人らしさが、人 1 のこの割合に届かなければ、人 2 は画面の外とする
+    min_together: float = 0.5       # 2 人が同じコマに写っている割合の下限（少ない方の人のコマに対して）
+    edge_px: float = 4.0            # 画面の下の端に付いた枠（手前の人の足元が切れている）とみなす幅 [px]
+
+
+def _box_features(people: pd.DataFrame, width: int, height: int) -> np.ndarray:
+    """枠の位置の特徴（横の中心・縦の中心・高さの対数。画像の大きさで割る）。手前の人は下の端で切れても、横の位置と上の辺で分かれる。"""
+    u = (people.x0 + people.x1).to_numpy(float) / 2 / width
+    top = people.y0.to_numpy(float) / height
+    h = np.log(np.maximum((people.y1 - people.y0).to_numpy(float), 1.0) / height)
+    return np.column_stack([u, top, 0.25 * h])
+
+
+def _kmeans(x: np.ndarray, k: int, seed: int = 0, n_iter: int = 50) -> np.ndarray:
+    """小さな k-means（k-means++ の初期値。決まった乱数で再現できる）。各点の塊の番号を返す。"""
+    rng = np.random.default_rng(seed)
+    k = max(1, min(k, len(x)))
+    sub = x if len(x) <= 20000 else x[rng.choice(len(x), 20000, replace=False)]
+    cent = [sub[rng.integers(len(sub))]]
+    for _ in range(1, k):
+        d = np.min(((sub[:, None, :] - np.array(cent)[None]) ** 2).sum(-1), axis=1)
+        cent.append(sub[rng.choice(len(sub), p=d / d.sum())] if d.sum() > 0 else sub[rng.integers(len(sub))])
+    c = np.array(cent)
+    for _ in range(n_iter):
+        lab = np.argmin(((sub[:, None, :] - c[None]) ** 2).sum(-1), axis=1)
+        new = np.array([sub[lab == j].mean(0) if (lab == j).any() else c[j] for j in range(k)])
+        if np.allclose(new, c):
+            break
+        c = new
+    return np.argmin(((x[:, None, :] - c[None]) ** 2).sum(-1), axis=1)
+
+
+def _reach(p: np.ndarray, box: Any, hh: float) -> float:
+    """シャトルの点 ``p``（(n, 2)）から枠までの、画像の上のいちばん近い距離（``hh`` が単位。枠の中なら 0）。"""
+    du = np.maximum(0.0, np.maximum(box.x0 - p[:, 0], p[:, 0] - box.x1))
+    dv = np.maximum(0.0, np.maximum(box.y0 - p[:, 1], p[:, 1] - box.y1))
+    return float(np.min(np.hypot(du, dv))) / max(hh, 1.0)
+
+
+def group_people(people: pd.DataFrame, hits: list[Hit], det: pd.DataFrame, width: int, height: int,
+                 o: SideOptions | None = None) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """人の枠を画像の上で 2 人（``person`` 列 "h"・"o"。それ以外は ""）にまとめる。
+
+    1. 枠の位置（``_box_features``）で ``n_groups`` の塊に分ける（1 人が動き回ると、いくつかの塊にまたがる）。
+    2. 打った瞬間のシャトルに届く所（``reach_at``）にあった、いちばん近い枠の塊を数える（打った人らしさ）。
+    3. 塊を「人 1・人 2・外す」に振り分ける組み合わせのうち、打った人らしさの合計から、同じ人の中で同じコマに 2 つの枠が出る割合
+       （別の人をまとめた印）の罰と、打った人らしさのない塊を入れる小さな罰を引いたものが最も大きいものを選ぶ。
+       球出しを待つ人・隣のコートの人・見ているだけの人は、打った瞬間にシャトルの近くにいないので外れる。
+       人 2 は空でもよい（手前の人がほとんど画面の外にいるとき）。
+    4. 1 コマに同じ人の枠が 2 つあれば、スコアの高い方を残す。
+    5. 2 人とも写っていれば、枠の高さの中央値が大きい方（手前）を "h" にする。高さが同じくらい（比 1.3 未満）なら左の人を "h" にする。
+       1 人しか写っていなければ、その人の枠がよく画面の端に付くなら手前（"h"）、付かなければ奥（"o"）とする。
+    """
+    o = o or SideOptions()
+    p = people.copy()
+    p["person"] = ""
+    ok = (p.score >= o.min_score) & ((p.y1 - p.y0) >= o.min_height * height)
+    info: dict[str, Any] = {"n_boxes": int(len(p)), "n_used": int(ok.sum())}
+    if ok.sum() < 2:
+        return p, {**info, "split": None}
+    idx = np.flatnonzero(ok.to_numpy())
+    lab = np.full(len(p), -1)
+    lab[idx] = _kmeans(_box_features(p.iloc[idx], width, height), o.n_groups)
+    k = int(lab.max()) + 1
+    t, uv = det.timestamp.to_numpy(float), det[["x_px", "y_px"]].to_numpy(float)
+    vis = (det.visible > 0).to_numpy() & np.isfinite(uv).all(1)
+    t, uv = t[vis], uv[vis]
+    pt = p.t.to_numpy(float)
+    near_count = np.zeros(k)
+    for h in hits:
+        tc = h.t if h.t_track is None else h.t_track
+        m = np.abs(t - tc) <= o.reach_window_s
+        if not m.any():
+            continue
+        cand = np.flatnonzero((np.abs(pt - tc) <= o.box_window_s) & (lab >= 0))
+        if not len(cand):
+            continue
+        d = np.array([_reach(uv[m], p.iloc[j], float(p.y1.iat[j] - p.y0.iat[j])) for j in cand])
+        if d.min() <= o.reach_at:   # 届く所に誰もいなければ（打った人が画面の外）、どの塊にも数えない
+            near_count[lab[cand[int(np.argmin(d))]]] += 1
+    # 同じコマに出る塊の組（同じ人なら 1 コマに 1 つ）。割合は、少ない方の塊のコマの数で割る
+    # （手前の人はよく画面の外に出て枠の出るコマが少ないので、全体のコマの数で割ると、別の人とまとめても罰が小さくなる）
+    fr = p.frame.to_numpy()
+    co = np.zeros((k, k))
+    sub = pd.DataFrame({"f": fr[idx], "g": lab[idx]}).drop_duplicates()
+    for _, g in sub.groupby("f"):
+        gs = g.g.to_numpy()
+        if len(gs) > 1:
+            co[np.ix_(gs, gs)] += 1
+    nf = np.array([sub.f[sub.g == j].nunique() for j in range(k)], float)
+    total = max(near_count.sum(), 1.0)
+    frames_by = [set(sub.f[sub.g == j]) for j in range(k)]
+
+    def frames_of(mask: np.ndarray) -> set:
+        return set().union(*(frames_by[j] for j in np.flatnonzero(mask)))
+
+    best, best_score = None, -np.inf
+    for assign in np.ndindex(*([3] * k)):
+        a = np.array(assign)
+        if not (a == 1).any() or ((a == 2).any() and not (a == 1).any()):
+            continue
+        if not (a == 2).any() and (a == 0).all():
+            continue
+        c1, c2 = near_count[a == 1].sum(), near_count[a == 2].sum()
+        # 1 対 1 の練習では 2 人がほぼ同じだけ打つ。打った人らしさが相手の 2 割に届かない人 2 は、たまたまシャトルの近くにいた人
+        if (a == 2).any():
+            if min(c1, c2) < max(o.min_hits, o.min_share * max(c1, c2)):
+                continue
+            # 別の 2 人なら、少ない方の人が写っているコマの多くで、もう 1 人も写っている（同じ人を 2 つに分けると、同じコマに出ない）
+            both = frames_of(a == 1) & frames_of(a == 2)
+            if len(both) < o.min_together * min(len(frames_of(a == 1)), len(frames_of(a == 2))):
+                continue
+        score = c1 + c2 - 0.05 * total * float(np.sum((a > 0) & (near_count == 0)))
+        for g in (1, 2):
+            gi = np.flatnonzero(a == g)
+            rate = sum(co[x, y] / max(min(nf[x], nf[y]), 1.0) for x in gi for y in gi if x < y)
+            score -= rate * total
+        if score > best_score + 1e-9:
+            best, best_score = a, score
+    if best is None or near_count[best > 0].sum() == 0:
+        return p, {**info, "split": None}
+    person = np.where(lab >= 0, best[np.maximum(lab, 0)], 0)
+    p["_g"] = person
+    keep = p[p._g > 0].sort_values("score", ascending=False).drop_duplicates(["frame", "_g"]).index
+    p.loc[keep, "person"] = p.loc[keep, "_g"].map({1: "a", 2: "b"})
+    present = [q for q in ("a", "b") if (p.person == q).any()]
+    hgt = {q: float(np.median((p.y1 - p.y0)[p.person == q])) for q in present}
+    cx = {q: float(np.median(((p.x0 + p.x1) / 2)[p.person == q])) for q in present}
+    if len(present) == 2:
+        ratio = max(hgt.values()) / max(min(hgt.values()), 1.0)
+        if ratio >= 1.3:
+            first, split = max(hgt, key=hgt.get), "near_far"
+        else:
+            first, split = min(cx, key=cx.get), "left_right"
+        other = "b" if first == "a" else "a"
+        mapping = {first: "h", other: "o"}
+    else:
+        q = present[0]
+        g = p[p.person == q]
+        ep = o.edge_px
+        edge = float(((g.x0 <= ep) | (g.x1 >= width - ep) | (g.y1 >= height - ep)).mean())
+        ratio = None
+        split = "one_near" if edge >= 0.3 else "one_far"
+        mapping = {q: "h" if split == "one_near" else "o"}
+    p["person"] = p.person.map(mapping).fillna("")
+    info.update({"split": split, "height_ratio": None if ratio is None else round(ratio, 3), "groups": int(k),
+                 "near_counts": near_count.astype(int).tolist(), "assign": best.tolist(),
+                 "median_height_px": {mapping[q]: round(v, 1) for q, v in hgt.items()},
+                 "median_x_px": {mapping[q]: round(v, 1) for q, v in cx.items()}})
+    return p.drop(columns=["_g"]), info
+
+
+def side_evidence(hits: list[Hit], det: pd.DataFrame, people: pd.DataFrame, width: int, height: int,
+                  o: SideOptions | None = None) -> pd.DataFrame:
+    """打球ごとの「h の人が打った」票（+）・「o の人が打った」票（−）。``group_people`` の後の ``people``（``person`` 列）を使う。
+
+    - 近さ（``reach``）：打った時刻の前後のシャトルの点から、それぞれの人の枠までの距離（``reach_at`` より近いか）。片方の人しか
+      写っていなくても票になる。距離の単位はその人の枠の高さで、
+      画面の下の端で切れた手前の人の枠は、その人のふだんの高さを使う（切れた枠の高さで割ると、遠くに出る）。
+    - 動き（``move``）：打った後のシャトルが、打った人から相手の人の向きへ動いたか（打球から次の打球まで）。
+    列は ``reach_h, reach_o, reach_vote, move_vote, vote``。
+    """
+    o = o or SideOptions()
+    t, uv = det.timestamp.to_numpy(float), det[["x_px", "y_px"]].to_numpy(float)
+    vis = (det.visible > 0).to_numpy() & np.isfinite(uv).all(1)
+    t, uv = t[vis], uv[vis]
+    groups = {q: g.sort_values("t") for q, g in people[people.person.isin(["h", "o"])].groupby("person")}
+    typical = {}
+    for q, g in groups.items():
+        free = g[g.y1 < height - o.edge_px]
+        typical[q] = float(np.median((free if len(free) >= 10 else g).eval("y1 - y0")))
+    center = {q: np.array([float(np.median((g.x0 + g.x1) / 2)), float(np.median((g.y0 + g.y1) / 2))])
+              for q, g in groups.items()}
+    rows = []
+    for i, h in enumerate(hits):
+        tc = h.t if h.t_track is None else h.t_track
+        boxes = {}
+        for q, g in groups.items():
+            gt = g.t.to_numpy(float)
+            j = int(np.argmin(np.abs(gt - tc))) if len(gt) else -1
+            if j >= 0 and abs(gt[j] - tc) <= o.box_window_s:
+                boxes[q] = g.iloc[j]
+        r: dict[str, float] = {}
+        m = np.abs(t - tc) <= o.reach_window_s
+        if m.any():
+            for q, b in boxes.items():
+                hh = float(b.y1 - b.y0)
+                if b.y1 >= height - o.edge_px:
+                    hh = max(hh, typical[q])
+                r[q] = _reach(uv[m], b, hh)
+        # 片方の人しか写っていなくても（手前の人はよく画面の外に出る）、その人がシャトルに届く・届かないで票にする
+        near = {q: -float(np.tanh((d - o.reach_at) / o.reach_scale)) for q, d in r.items()}
+        reach_vote = 0.5 * (near.get("h", 0.0) - near.get("o", 0.0)) * (2.0 if len(near) == 1 else 1.0)
+        # 打った後のシャトルが、それぞれの人から離れていくか（離れていく方が打った。写っていない人は、ふだんの位置も分からないので使わない）
+        move_vote = 0.0
+        t_next = hits[i + 1].t if i + 1 < len(hits) else tc + 1.5
+        mm = (t > tc + 0.01) & (t < t_next - 0.01)
+        if mm.sum() >= 2 and groups:
+            a0, a1 = uv[mm][0], uv[mm][-1]
+            away = {}
+            for q in groups:
+                b = boxes.get(q)
+                c = np.array([(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2]) if b is not None else center[q]
+                away[q] = float(np.tanh((np.linalg.norm(a1 - c) - np.linalg.norm(a0 - c)) / (o.move_scale * width)))
+            move_vote = 0.5 * (away.get("h", 0.0) - away.get("o", 0.0)) * (2.0 if len(away) == 1 else 1.0)
+        rows.append({"reach_h": r.get("h", np.nan), "reach_o": r.get("o", np.nan), "reach_vote": reach_vote,
+                     "move_vote": move_vote, "vote": float(np.clip(reach_vote + move_vote, -1.0, 1.0))})
+    return pd.DataFrame(rows, columns=["reach_h", "reach_o", "reach_vote", "move_vote", "vote"])
+
+
+def assign_drill_sides(hits: list[Hit], det: pd.DataFrame, people: pd.DataFrame, width: int, height: int,
+                       o: SideOptions | None = None) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    """打球の打った側（"h"・"o"）を、画像の上の 2 人（``group_people``）と票（``side_evidence``）と、
+    続いた打ち合いの中では交互に打つ決まり（``hits._most_likely_sides`` のビタビ）で決め、``Hit.side`` に入れる。
+
+    Returns: 人の枠（``person`` 列つき）、打球ごとの票、まとめ（2 人の分け方・票の一致など）。
+    """
+    from smash_speed.hits import _most_likely_sides
+
+    o = o or SideOptions()
+    grouped, info = group_people(people, hits, det, width, height, o)
+    if info.get("split") is None:
+        for h in hits:
+            h.side = ""
+        return grouped, pd.DataFrame(), {**info, "n_hits": len(hits), "n_sided": 0}
+    ev = side_evidence(hits, det, grouped, width, height, o)
+    votes = ev.vote.tolist()
+    start = 0
+    for i in range(1, len(hits) + 1):
+        if i < len(hits) and hits[i].t - hits[i - 1].t <= o.streak_gap_s:
+            continue
+        for k, side in zip(range(start, i), _most_likely_sides(votes[start:i], o.p_alternate)):
+            hits[k].side = side
+        start = i
+    sides = [h.side for h in hits]
+    pairs = [(a, b) for a, b, ha, hb in zip(sides[:-1], sides[1:], hits[:-1], hits[1:])
+             if a and b and hb.t - ha.t <= o.streak_gap_s]
+    both = (ev.reach_vote != 0) & (ev.move_vote != 0)
+    info.update({
+        "n_hits": len(hits), "n_sided": int(sum(bool(s) for s in sides)),
+        "by_side": {s: int(sides.count(s)) for s in ("h", "o")},
+        "alternate_rate": round(float(np.mean([a != b for a, b in pairs])), 4) if pairs else None,
+        "with_reach": round(float((ev.reach_vote != 0).mean()), 4) if len(ev) else 0.0,
+        "with_move": round(float((ev.move_vote != 0).mean()), 4) if len(ev) else 0.0,
+        # 近さと動きの票の向きが合う割合（正解がないときの確かさの目安）
+        "reach_move_agree": round(float((np.sign(ev.reach_vote[both]) == np.sign(ev.move_vote[both])).mean()), 4)
+        if both.any() else None,
+        "vote_agrees_with_side": round(float(np.mean([(v > 0) == (s == "h") for v, s in zip(votes, sides)
+                                                      if v != 0 and s])), 4) if any(votes) else None,
+    })
+    return grouped, ev, info
+
+
+def sides_for_dir(out_dir: Path, o: SideOptions | None = None, progress: Callable[[str], None] = print
+                  ) -> dict[str, Any]:
+    """``drill.detect`` の出力先（``detections.csv``・``hits.csv``・``people.csv``）から打った側を決め、
+    ``hits.csv`` の ``side`` に書き戻し、``drill_sides.json`` にまとめを書く。"""
+    out = Path(out_dir)
+    det = pd.read_csv(out / DETECTIONS_FILE)
+    hits = [Hit(**{k: (None if pd.isna(v) else v) for k, v in r.items() if k in Hit.__dataclass_fields__})
+            for r in pd.read_csv(out / HITS_FILE).to_dict("records")]
+    for h in hits:
+        h.side = h.side or ""
+    people = pd.read_csv(out / DRILL_PEOPLE_FILE)
+    info = json.loads((out / DETECT_INFO_FILE).read_text(encoding="utf-8")) if (out / DETECT_INFO_FILE).exists() else {}
+    size = info.get("frame_size") or _frame_size(info.get("video"))
+    _, ev, s_info = assign_drill_sides(hits, det, people, int(size[0]), int(size[1]), o)
+    hits_table(hits).to_csv(out / HITS_FILE, index=False)
+    s_info["frame_size"] = list(size)
+    (out / SIDES_INFO_FILE).write_text(json.dumps(s_info, ensure_ascii=False, indent=2), encoding="utf-8")
+    progress(f"[進行] 打った側 {s_info['n_sided']} / {s_info['n_hits']} 本（分け方 {s_info.get('split')}、"
+             f"交互 {s_info.get('alternate_rate')}）")
+    return s_info
+
+
+def _frame_size(video: str | None) -> tuple[int, int]:
+    import cv2
+
+    cap = cv2.VideoCapture(str(video))
+    try:
+        w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    finally:
+        cap.release()
+    if w <= 0 or h <= 0:
+        raise AnalysisError("動画の大きさが分かりませんでした。", [f"動画の場所を確かめてください：{video}"])
+    return w, h
+
+
+# =============================================================================
+# 続いた打ち合いの区切り（G4）
+# =============================================================================
+SEGMENTS_FILE = "drill_segments.csv"
+SEGMENT_COLUMNS = ["segment", "t_start", "t_end", "n_hits", "n_h", "n_o", "end", "reason"]
+# とぎれ方（画像の上だけで分かる所）
+END_IN_VIEW = "落ちた（画面の中）"    # 最後の打球の後、シャトルが画面の中で止まった・見えなくなった
+END_OUT_OF_VIEW = "画面の外へ"        # 最後の打球の後、シャトルが画面の端から出ていった
+END_UNKNOWN = ""                      # 最後の打球の後、シャトルが見えていない
+
+
+@dataclass
+class SegmentOptions:
+    """続いた打ち合いの区切り方（``split_streaks``）。時間は秒。"""
+
+    hard_gap_s: float = 6.0         # 打球の間がこれより空けば、シャトルが見えていても区切る
+    max_gap_s: float = 2.2          # これより空き、その間シャトルがあまり見えていなければ（``flying_frac`` 未満）区切る
+    flying_frac: float = 0.4
+    blank_s: float = 1.5            # 打球の間で、シャトルが続けてこれより長く見えなければ区切る（落ちて拾い、球を出し直した）
+    same_side_gap_s: float = 1.2    # 同じ人が続けて打ったと出て、間がこれより長ければ区切る（落ちた球を出し直した）
+    # 練習ごとのテンポに合わせる：打球の間（``hard_gap_s`` 未満）の 75% 点を ``tempo`` として、``max_gap_s``・``blank_s``・
+    # ``same_side_gap_s`` を、それぞれ ``tempo`` のこの倍より短くしない（クリアは 1 本の間が 2 秒ほどあり、高く上がって画面の外に出る）。
+    # 合成（G1）の 4 種類 × 3 場面で選んだ（正解の打球の時刻で区切りの再現率・適合率 1.000。JOURNAL 2026-11-29）
+    gap_factor: float = 2.2
+    blank_factor: float = 1.3
+    blank_gap_factor: float = 2.0  # 見えない間で区切るのは、打球の間も ``tempo`` のこの倍より長いときだけ（相手が画面の外で打つ間は見えない）
+    same_side_factor: float = 1.0
+    edge_frac: float = 0.03         # 画面の端とみなす幅（画像の幅・高さに対する割合）
+
+
+def _longest_blank(vis_t: np.ndarray, t0: float, t1: float) -> float:
+    """``t0``〜``t1`` の間で、シャトルが続けて見えなかったいちばん長い時間 [s]。"""
+    v = vis_t[(vis_t > t0) & (vis_t < t1)]
+    edges = np.concatenate([[t0], v, [t1]])
+    return float(np.max(np.diff(edges)))
+
+
+def end_kind(last_t: float, next_t: float, det: pd.DataFrame, width: int, height: int,
+             o: SegmentOptions | None = None) -> str:
+    """続いた打ち合いの最後の打球（``last_t``）の後のシャトルの見え方から、とぎれ方を画像の上だけで決める。"""
+    o = o or SegmentOptions()
+    d = det[(det.visible > 0) & (det.timestamp > last_t + 0.02) & (det.timestamp < min(next_t, last_t + 3.0))]
+    d = d.dropna(subset=["x_px", "y_px"])
+    if len(d) < 2:
+        return END_UNKNOWN
+    x, y = float(d.x_px.iloc[-1]), float(d.y_px.iloc[-1])
+    mx, my = o.edge_frac * width, o.edge_frac * height
+    return END_OUT_OF_VIEW if (x < mx or x > width - mx or y < my) else END_IN_VIEW
+
+
+def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height: int,
+                  o: SegmentOptions | None = None) -> pd.DataFrame:
+    """打球の並びを「続いた打ち合い」（球出し〜とぎれ）に区切る（``rallies.judge_gap`` の考え方を、コート合わせなしで）。
+
+    となり合う 2 本の打球の間で、次のどれかなら区切る：
+    - 間が ``hard_gap_s`` より長い（``gap``）
+    - 間が ``max_gap_s`` より長く、その間シャトルがあまり見えていない（``gap``）
+    - 間がふだんより長く、その間シャトルが ``blank_s`` より長く続けて見えない（``blank``。落ちて拾い、球を出し直した）
+    - 同じ人が続けて打ったと出て（G3 の打った側）、間が ``same_side_gap_s`` より長い（``same_side``）
+    試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
+
+    Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""）。
+    """
+    from smash_speed.rallies import _frame_dt, _visible_times, visible_fraction
+
+    o = o or SegmentOptions()
+    if not hits:
+        return pd.DataFrame(columns=SEGMENT_COLUMNS)
+    vis_t, dt = _visible_times(det), _frame_dt(det)
+    hs = sorted(hits, key=lambda h: h.t)
+    gaps = np.diff([h.t for h in hs])
+    gaps = gaps[gaps < o.hard_gap_s]
+    tempo = float(np.percentile(gaps, 75)) if len(gaps) >= 5 else 0.0
+    max_gap = max(o.max_gap_s, o.gap_factor * tempo)
+    blank = max(o.blank_s, o.blank_factor * tempo)
+    same_gap = max(o.same_side_gap_s, o.same_side_factor * tempo)
+    groups: list[list[Hit]] = [[hs[0]]]
+    reasons: list[str] = []
+    for a, b in zip(hs[:-1], hs[1:]):
+        gap = b.t - a.t
+        reason = ""
+        if gap > o.hard_gap_s:
+            reason = "gap"
+        elif det is not None and len(vis_t):
+            frac = visible_fraction(vis_t, dt, a.t, b.t)
+            if gap > max_gap and (frac is None or frac < o.flying_frac):
+                reason = "gap"
+            elif gap > o.blank_gap_factor * tempo and _longest_blank(vis_t, a.t, b.t) > blank:
+                reason = "blank"
+        elif gap > max_gap:
+            reason = "gap"
+        if not reason and a.side and a.side == b.side and gap > same_gap:
+            reason = "same_side"
+        if reason:
+            reasons.append(reason)
+            groups.append([b])
+        else:
+            groups[-1].append(b)
+    reasons.append("")
+    rows = []
+    for k, (g, r) in enumerate(zip(groups, reasons)):
+        sides = [h.side for h in g]
+        nxt = groups[k + 1][0].t if k + 1 < len(groups) else np.inf
+        end = end_kind(g[-1].t, nxt, det, width, height, o) if det is not None else END_UNKNOWN
+        rows.append((k, round(g[0].t, 3), round(g[-1].t, 3), len(g), sides.count("h"), sides.count("o"), end, r))
+    return pd.DataFrame(rows, columns=SEGMENT_COLUMNS)
+
+
+def match_segments(pred: pd.DataFrame, truth: pd.DataFrame, tol_s: float = 1.0) -> dict[str, Any]:
+    """区切りの正しさ。始まりと終わりがどちらも ``tol_s`` 以内の打ち合いを 1 対 1 に組んで数える
+    （``truth`` は列 ``t_start, t_end``。1 本だけの打ち合いも含む）。"""
+    used: set[int] = set()
+    tp = 0
+    for _, p in pred.iterrows():
+        cand = [(abs(p.t_start - t.t_start) + abs(p.t_end - t.t_end), j) for j, t in truth.iterrows()
+                if j not in used and abs(p.t_start - t.t_start) <= tol_s and abs(p.t_end - t.t_end) <= tol_s]
+        if cand:
+            used.add(min(cand)[1])
+            tp += 1
+    return {"tp": tp, "fp": len(pred) - tp, "fn": len(truth) - tp,
+            "recall": tp / len(truth) if len(truth) else 1.0, "precision": tp / len(pred) if len(pred) else 1.0}
+
+
+def match_breaks(pred: pd.DataFrame, truth: pd.DataFrame) -> dict[str, Any]:
+    """とぎれの位置の正しさ。となり合う打ち合いの間（前の終わり〜次の始まり）を「とぎれ」とし、見つけたとぎれと正解のとぎれが
+    時間で重なれば組む。打ち合いの最初・最後の打球の見落とし（始まり・終わりの時刻のずれ）に左右されない。"""
+    def gaps(df: pd.DataFrame) -> list[tuple[float, float]]:
+        d = df.sort_values("t_start")
+        return list(zip(d.t_end.to_numpy(float)[:-1], d.t_start.to_numpy(float)[1:]))
+
+    gp, gt = gaps(pred), gaps(truth)
+    used: set[int] = set()
+    tp = 0
+    for a, b in gp:
+        for j, (c, d) in enumerate(gt):
+            if j not in used and a < d and c < b:
+                used.add(j)
+                tp += 1
+                break
+    return {"tp": tp, "fp": len(gp) - tp, "fn": len(gt) - tp,
+            "recall": tp / len(gt) if gt else 1.0, "precision": tp / len(gp) if gp else 1.0}
+
+
+def segments_for_dir(out_dir: Path, o: SegmentOptions | None = None, progress: Callable[[str], None] = print
+                     ) -> pd.DataFrame:
+    """出力先の ``hits.csv``（打った側があればそれも）と ``detections.csv`` から ``drill_segments.csv`` を書く。"""
+    out = Path(out_dir)
+    det = pd.read_csv(out / DETECTIONS_FILE)
+    hits = _read_hits(out / HITS_FILE)
+    info = json.loads((out / DETECT_INFO_FILE).read_text(encoding="utf-8")) if (out / DETECT_INFO_FILE).exists() else {}
+    size = info.get("frame_size") or _frame_size(info.get("video"))
+    seg = split_streaks(hits, det, int(size[0]), int(size[1]), o)
+    seg.to_csv(out / SEGMENTS_FILE, index=False)
+    if len(seg):
+        progress(f"[進行] 続いた打ち合い {len(seg)} 回（本数の中央値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）")
+    return seg
+
+
+# =============================================================================
+# 練習のまとめと時間の中の変化（G5）
+# =============================================================================
+STATS_FILE = "drill_stats.json"
+DRILL_TYPES_FILE = Path(__file__).resolve().parents[1] / "agent" / "truth" / "drill_types.json"
+# 画面で選べる練習の種類（G6）。``other`` は合成の練習にない「そのほか」
+DRILL_KINDS: dict[str, str] = {"drive": "ドライブ", "push_receive": "プッシュとレシーブ", "smash": "スマッシュ",
+                               "smash_receive": "スマッシュレシーブ", "clear": "クリアの打ち合い", "other": "そのほか"}
+LONG_STREAK = 10          # 「長く続いた」とみなす本数
+TREND_BIN_S = 120.0       # 時間の中の変化をまとめる幅 [s]
+MIN_BIN_INTERVALS = 5     # 1 つの幅の中で、テンポを出すのに要る打球の間の数
+
+
+def _streak_intervals(hits: pd.DataFrame, segments: pd.DataFrame) -> pd.DataFrame:
+    """続いた打ち合いの中の打球の間（とぎれをまたがない）。列 ``t``（前の打球の時刻）・``dt``・``side``（前の打球を打った側）。"""
+    rows = []
+    t_all, s_all = hits.t.to_numpy(float), hits.side.fillna("").astype(str).to_numpy()
+    for _, g in segments.iterrows():
+        m = (t_all >= g.t_start - 1e-6) & (t_all <= g.t_end + 1e-6)
+        t, s = t_all[m], s_all[m]
+        for k in range(len(t) - 1):
+            rows.append((t[k], t[k + 1] - t[k], s[k]))
+    return pd.DataFrame(rows, columns=["t", "dt", "side"])
+
+
+def _tempo(dt: np.ndarray) -> dict[str, Any]:
+    """打球の間の並びのテンポ（中央値・平均）とばらつき（四分位の幅・変動係数）。"""
+    if not len(dt):
+        return {"n": 0, "median_s": None, "mean_s": None, "iqr_s": None, "cv": None}
+    q1, q3 = np.percentile(dt, [25, 75])
+    mean = float(np.mean(dt))
+    return {"n": int(len(dt)), "median_s": round(float(np.median(dt)), 3), "mean_s": round(mean, 3),
+            "iqr_s": round(float(q3 - q1), 3), "cv": round(float(np.std(dt) / mean), 3) if mean > 0 else None}
+
+
+def _change_words(name: str, first: float | None, last: float | None, unit_up: str, unit_down: str,
+                  min_pct: float = 3.0) -> str | None:
+    """はじめと終わりの比べを 1 行の言葉にする（変わりが ``min_pct`` % 未満なら「あまり変わらない」）。"""
+    if first is None or last is None or first == 0:
+        return None
+    pct = 100.0 * (last - first) / abs(first)
+    if abs(pct) < min_pct:
+        return f"{name}は、はじめと終わりであまり変わらない（{pct:+.0f}%）"
+    return f"後半は{name}が {abs(pct):.0f}% {unit_up if pct > 0 else unit_down}"
+
+
+def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | None = None, kind: str | None = None,
+              bin_s: float = TREND_BIN_S) -> dict[str, Any]:
+    """動画 1 本の練習のまとめ（``drill_stats.json`` の中身）。
+
+    ``hits`` は ``hits.csv``（列 ``t, side``）、``segments`` は ``drill_segments.csv``（G4）。
+    テンポは続いた打ち合いの中の打球の間（秒。小さいほど速い）の中央値。スマッシュのように短い間と長い間が交互になる練習は、
+    中央値が片方の山に寄るので平均も出す。``bin_s`` ごとの変化（``trend``）と、はじめと終わりの比べの言葉（``trend_words``）も入れる。
+    """
+    hits = hits.sort_values("t").reset_index(drop=True)
+    seg = segments.sort_values("t_start").reset_index(drop=True)
+    iv = _streak_intervals(hits, seg)
+    t0 = float(hits.t.min()) if len(hits) else 0.0
+    dur = float(duration_s) if duration_s else (float(hits.t.max()) - t0 if len(hits) else 0.0)
+    # 打ち合っていた時間：続いた打ち合いの最初の打球から最後の打球の後、ふつうの間 1 つ分まで
+    typical = float(np.median(iv.dt)) if len(iv) else 0.0
+    active = float(((seg.t_end - seg.t_start) + typical).sum()) if len(seg) else 0.0
+    n = seg.n_hits.to_numpy(int) if len(seg) else np.zeros(0, int)
+    by_side = {s: _tempo(iv.dt[iv.side == s].to_numpy(float)) for s in ("h", "o")}
+    ends = (seg.end.astype(object).where(seg.end.notna(), "").astype(str).replace("", "分からない").value_counts()
+            if len(seg) else pd.Series(dtype=int))
+    stats: dict[str, Any] = {
+        "kind": kind, "duration_s": round(dur, 1), "n_hits": int(len(hits)),
+        "hits_per_min": round(len(hits) / (dur / 60.0), 2) if dur > 0 else None,
+        "active_s": round(min(active, dur) if dur > 0 else active, 1),
+        "active_share": round(min(active / dur, 1.0), 3) if dur > 0 else None,
+        "n_streaks": int(len(seg)),
+        "streak_hits": {"median": float(np.median(n)) if len(n) else None, "max": int(n.max()) if len(n) else None,
+                        "mean": round(float(np.mean(n)), 2) if len(n) else None,
+                        f"share_{LONG_STREAK}_plus": round(float(np.mean(n >= LONG_STREAK)), 3) if len(n) else None},
+        "tempo": _tempo(iv.dt.to_numpy(float)),
+        "tempo_by_side": by_side,
+        "ends": {k: {"n": int(v), "share": round(float(v / len(seg)), 3)} for k, v in ends.items()},
+    }
+    # 時間の中の変化（bin_s ごと）
+    trend = []
+    if len(hits) and dur > 0:
+        edges = np.arange(t0, t0 + dur + bin_s, bin_s)
+        for a, b in zip(edges[:-1], edges[1:]):
+            dt = iv.dt[(iv.t >= a) & (iv.t < b)].to_numpy(float)
+            sg = seg[(seg.t_start >= a) & (seg.t_start < b)]
+            trend.append({"t_start": round(float(a - t0), 1), "t_end": round(float(min(b, t0 + dur) - t0), 1),
+                          "n_hits": int(((hits.t >= a) & (hits.t < b)).sum()),
+                          "tempo_s": round(float(np.median(dt)), 3) if len(dt) >= MIN_BIN_INTERVALS else None,
+                          "n_streaks": int(len(sg)),
+                          "streak_hits_median": float(np.median(sg.n_hits)) if len(sg) else None,
+                          # とぎれる割合：打球 1 本あたりのとぎれの数（続いた打ち合いの数 / 打球の数）
+                          "break_rate": round(len(sg) / max(int(((hits.t >= a) & (hits.t < b)).sum()), 1), 3)
+                          if len(sg) else None})
+    stats["trend"] = trend
+    stats["trend_words"] = _trend_words(trend)
+    return stats
+
+
+def _trend_words(trend: list[dict[str, Any]]) -> list[str]:
+    """はじめと終わりの 3 分の 1 ずつの比べ（テンポ・続いた本数・とぎれる割合）を言葉にする。"""
+    def part(key: str, lo: int, hi: int) -> float | None:
+        v = [b[key] for b in trend[lo:hi] if b[key] is not None]
+        return float(np.median(v)) if v else None
+
+    k = len(trend)
+    if k < 2:
+        return []
+    m = max(1, k // 3)
+    words = [_change_words("打つ間隔", part("tempo_s", 0, m), part("tempo_s", k - m, k), "長くなった（テンポが落ちた）",
+                           "短くなった（テンポが上がった）"),
+             _change_words("続いた本数", part("streak_hits_median", 0, m), part("streak_hits_median", k - m, k),
+                           "増えた", "減った", min_pct=10.0),
+             _change_words("とぎれる割合", part("break_rate", 0, m), part("break_rate", k - m, k), "増えた", "減った",
+                           min_pct=10.0)]
+    return [w for w in words if w]
+
+
+def load_drill_kind(video_stem: str, path: Path = DRILL_TYPES_FILE) -> str | None:
+    """練習の種類の弱いラベル（``agent/truth/drill_types.json``）。なければ None。"""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8")).get(video_stem)
+    except (OSError, ValueError):
+        return None
+
+
+def summarize_dir(out_dir: Path, kind: str | None = None, progress: Callable[[str], None] = print) -> dict[str, Any]:
+    """出力先の ``hits.csv``・``drill_segments.csv``（なければ作る）から ``drill_stats.json`` と ``report.html`` を書く。"""
+    from smash_speed.rally_report import write_drill_report
+
+    out = Path(out_dir)
+    if not (out / SEGMENTS_FILE).exists():
+        segments_for_dir(out, progress=progress)
+    hits = pd.read_csv(out / HITS_FILE)
+    seg = pd.read_csv(out / SEGMENTS_FILE)
+    info = json.loads((out / DETECT_INFO_FILE).read_text(encoding="utf-8")) if (out / DETECT_INFO_FILE).exists() else {}
+    if kind is None and info.get("video"):
+        kind = load_drill_kind(Path(info["video"]).stem)
+    stats = summarize(hits, seg, info.get("duration_s"), kind)
+    stats["video"] = info.get("video")
+    sides_path = out / SIDES_INFO_FILE
+    if sides_path.exists():
+        s_info = json.loads(sides_path.read_text(encoding="utf-8"))
+        stats["sides_split"] = s_info.get("split")
+    (out / STATS_FILE).write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_drill_report(out, stats)
+    progress(f"[進行] 練習のまとめ：打球 {stats['n_hits']} 本・続いた打ち合い {stats['n_streaks']} 回・"
+             f"テンポ {stats['tempo']['median_s']} 秒")
+    return stats
+
+
+def _read_hits(path: Path) -> list[Hit]:
+    hits = [Hit(**{k: (None if pd.isna(v) else v) for k, v in r.items() if k in Hit.__dataclass_fields__})
+            for r in pd.read_csv(path).to_dict("records")]
+    for h in hits:
+        h.side = h.side or ""
+        h.method = h.method or ""
+    return hits
 
 
 # =============================================================================
@@ -237,6 +890,166 @@ def synthetic_hits_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: int
     return out
 
 
+# 合成の打つ 2 人のほかの人（``synthetic_people``）。止まっている人の足元 [m]
+EXTRA_STILL_AT = {"off_court": (7.5, -4.2),   # 奥のコートの角の外で待っている人
+                  "net": (0.5, 3.6)}          # ネットの支柱の横（シャトルの通り道に重なる。画面の外の人の打球を取りやすい）
+
+
+def synthetic_people(ob: Any, camera: Any, rng: np.random.Generator, extra: str | None = "off_court") -> pd.DataFrame:
+    """合成の観測（``synth_drill.observe_drill``）の人の枠から、側の分からない ``people.csv`` の形を作る。
+
+    ``extra``（``EXTRA_STILL_AT`` のキー）なら、打つ 2 人のほかに、その場所で止まっている人と、隣のコートで動く人を足す。
+    """
+    from smash_speed.synth_drill import clip_boxes
+    from smash_speed.synth_players import observe_players
+
+    cols = ["frame", "t", "x0", "y0", "x1", "y1", "score"]
+    out = [ob.players[cols]]
+    if extra:
+        t = ob.frames.timestamp.to_numpy()
+        n = len(t)
+        walk = np.cumsum(rng.normal(0, 0.01, (n, 2)), axis=0)
+        feet = {"h": np.array(EXTRA_STILL_AT[extra]) + 0.1 * np.tanh(walk),
+                "o": np.array([4.0, 8.5]) + np.column_stack([2.0 * np.sin(t / 3.0), 0.5 * np.cos(t / 2.0)])}  # 隣のコート
+        extra_p = clip_boxes(observe_players(t, feet, camera, rng), camera.width, camera.height)
+        extra_p["score"] = 0.8
+        out.append(extra_p[cols])
+    return pd.concat(out, ignore_index=True).sort_values(["frame"]).reset_index(drop=True)
+
+
+def synthetic_sides_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: int = 1, fps: float = 30.0,
+                              camera_name: str = "oblique", seed: int = 0, extra_people: str | None = "off_court",
+                              use_audio: bool = True, opts: DrillOptions | None = None,
+                              cfg: dict[str, Any] | None = None, side_opts: SideOptions | None = None
+                              ) -> dict[str, Any]:
+    """合成の基礎打ちで、打った側（G3）の正しさを測る。打球は ``drill_hits`` で見つけたもの（正解の時刻と 0.05 秒以内で組んだもの）を
+    数える。``truth_hits`` は、正解の打球の時刻をそのまま使ったときの正しさ（打球の見つけ方の誤りを除いた、側の決め方だけの数字）。"""
+    from smash_speed.config import load_config
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_drill import MAIN_DRILLS, make_drill_scene, observe_drill
+    from smash_speed.synth_rally import named_rally_camera
+
+    cfg = cfg or load_config()
+    phys = PhysicsParams.from_config(cfg)
+    cam = named_rally_camera(camera_name, cfg)
+    opts = opts or DrillOptions(n_streaks=3, streak_hits=(4, 14), pause_s=(3.0, 6.0))
+    tot = {"found": [0, 0], "truth_hits": [0, 0]}
+    per: dict[str, Any] = {}
+    for kind in kinds or MAIN_DRILLS:
+        k_tot = {"found": [0, 0], "truth_hits": [0, 0]}
+        for i in range(n_scenes):
+            rng = np.random.default_rng([seed, len(kind), i])
+            ob = observe_drill(make_drill_scene(rng, phys, kind, opts), cam, fps, np.random.default_rng([seed, 5, i]),
+                               opts)
+            people = synthetic_people(ob, cam, np.random.default_rng([seed, 7, i]), extra_people)
+            det, _ = drill_tracks(ob.det.drop(columns=["source"], errors="ignore"), cam.width)
+            true_t, true_side = ob.truth.hits.t.to_numpy(), ob.truth.hits.side.tolist()
+            found = drill_hits(det, fps, ob.onsets if use_audio else None, (cam.width, cam.height))
+            exact = [Hit(float(tt), t_track=float(tt)) for tt in true_t]
+            for name, hs in (("found", found), ("truth_hits", exact)):
+                assign_drill_sides(hs, det, people, cam.width, cam.height, side_opts)
+                m = match_hits(hs, true_t, true_side)
+                for acc in (k_tot[name], tot[name]):
+                    acc[0] += m["side_correct"]
+                    acc[1] += m["tp"]
+        per[kind] = {n: round(c / max(t, 1), 4) for n, (c, t) in k_tot.items()}
+    return {"camera": camera_name, "fps": fps, "extra_people": extra_people,
+            **{n: round(c / max(t, 1), 4) for n, (c, t) in tot.items()},
+            "n_found": tot["found"][1], "n_truth": tot["truth_hits"][1], "by_kind": per}
+
+
+def synthetic_segments_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: int = 2, fps: float = 30.0,
+                                 camera_name: str = "oblique", seed: int = 1, opts: DrillOptions | None = None,
+                                 cfg: dict[str, Any] | None = None, seg_opts: SegmentOptions | None = None
+                                 ) -> dict[str, Any]:
+    """合成の基礎打ちで、続いた打ち合いの区切り（G4）を測る。打球は正解の時刻（``truth_hits``。区切り方だけの数字）と、
+    ``drill_hits`` で見つけたもの（``found``。打球の見落とし・見つけすぎも入る）の 2 通り。打った側は G3 で決めたもの。
+    ``segments`` は始まりと終わりが ±1 秒（完了の条件）、``breaks`` はとぎれの位置が正解のとぎれと重なるか（``match_breaks``）。"""
+    from smash_speed.config import load_config
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_drill import MAIN_DRILLS, make_drill_scene, observe_drill
+    from smash_speed.synth_rally import named_rally_camera
+
+    cfg = cfg or load_config()
+    phys = PhysicsParams.from_config(cfg)
+    cam = named_rally_camera(camera_name, cfg)
+    opts = opts or DrillOptions(n_streaks=4, streak_hits=(3, 14), pause_s=(3.0, 8.0))
+    keys = [(m, w) for m in ("truth_hits", "found") for w in ("segments", "breaks")]
+    tot = {k: {"tp": 0, "fp": 0, "fn": 0} for k in keys}
+    per: dict[str, Any] = {}
+    for kind in kinds or MAIN_DRILLS:
+        k_tot = {k: {"tp": 0, "fp": 0, "fn": 0} for k in keys}
+        for i in range(n_scenes):
+            ob = observe_drill(make_drill_scene(np.random.default_rng([seed, len(kind), i]), phys, kind, opts), cam, fps,
+                               np.random.default_rng([seed, 5, i]), opts)
+            det, _ = drill_tracks(ob.det.drop(columns=["source"], errors="ignore"), cam.width)
+            people = synthetic_people(ob, cam, np.random.default_rng([seed, 7, i]))
+            for mode in ("truth_hits", "found"):
+                hs = ([Hit(float(t), t_track=float(t)) for t in ob.truth.hits.t] if mode == "truth_hits"
+                      else drill_hits(det, fps, ob.onsets, (cam.width, cam.height)))
+                assign_drill_sides(hs, det, people, cam.width, cam.height)
+                seg = split_streaks(hs, det, cam.width, cam.height, seg_opts)
+                for w, m in (("segments", match_segments(seg, ob.truth.streaks)),
+                             ("breaks", match_breaks(seg, ob.truth.streaks))):
+                    for c in ("tp", "fp", "fn"):
+                        k_tot[(mode, w)][c] += m[c]
+                        tot[(mode, w)][c] += m[c]
+        per[kind] = {f"{m}/{w}": _rp(v) for (m, w), v in k_tot.items()}
+    return {"camera": camera_name, "fps": fps, **{f"{m}/{w}": _rp(v) for (m, w), v in tot.items()}, "by_kind": per}
+
+
+def synthetic_summary_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: int = 2, fps: float = 30.0,
+                                camera_name: str = "oblique", seed: int = 2, opts: DrillOptions | None = None,
+                                cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """合成の基礎打ちで、まとめ（G5）を正解から出したまとめと比べる。場面ごとに、テンポ（打つ間隔の中央値・平均）の差 [%] と、
+    続いた本数の中央値の差 [本]。``truth_hits`` は正解の打球の時刻から（打った側は G3、区切りは G4）、``found`` は ``drill_hits`` から。"""
+    from smash_speed.config import load_config
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_drill import MAIN_DRILLS, make_drill_scene, observe_drill
+    from smash_speed.synth_rally import named_rally_camera
+
+    cfg = cfg or load_config()
+    phys = PhysicsParams.from_config(cfg)
+    cam = named_rally_camera(camera_name, cfg)
+    opts = opts or DrillOptions(n_streaks=6, streak_hits=(3, 20), pause_s=(3.0, 8.0))
+    rows = []
+    for kind in kinds or MAIN_DRILLS:
+        for i in range(n_scenes):
+            ob = observe_drill(make_drill_scene(np.random.default_rng([seed, len(kind), i]), phys, kind, opts), cam, fps,
+                               np.random.default_rng([seed, 5, i]), opts)
+            det, _ = drill_tracks(ob.det.drop(columns=["source"], errors="ignore"), cam.width)
+            people = synthetic_people(ob, cam, np.random.default_rng([seed, 7, i]))
+            ref = summarize(ob.truth.hits, ob.truth.streaks)
+            for mode in ("truth_hits", "found"):
+                hs = ([Hit(float(t), t_track=float(t)) for t in ob.truth.hits.t] if mode == "truth_hits"
+                      else drill_hits(det, fps, ob.onsets, (cam.width, cam.height)))
+                assign_drill_sides(hs, det, people, cam.width, cam.height)
+                seg = split_streaks(hs, det, cam.width, cam.height)
+                st = summarize(hits_table(hs), seg)
+
+                def pct(key: str) -> float:
+                    return round(100.0 * (st["tempo"][key] - ref["tempo"][key]) / ref["tempo"][key], 2)
+
+                rows.append({"kind": kind, "scene": i, "mode": mode, "tempo_median_pct": pct("median_s"),
+                             "tempo_mean_pct": pct("mean_s"),
+                             "streak_median_diff": st["streak_hits"]["median"] - ref["streak_hits"]["median"],
+                             "n_streaks": st["n_streaks"], "n_streaks_truth": ref["n_streaks"]})
+    df = pd.DataFrame(rows)
+    out: dict[str, Any] = {"camera": camera_name, "rows": rows}
+    for mode, g in df.groupby("mode"):
+        out[mode] = {"tempo_median_within_3pct": round(float((g.tempo_median_pct.abs() <= 3).mean()), 3),
+                     "tempo_mean_within_3pct": round(float((g.tempo_mean_pct.abs() <= 3).mean()), 3),
+                     "streak_median_within_1": round(float((g.streak_median_diff.abs() <= 1).mean()), 3),
+                     "max_abs_tempo_median_pct": float(g.tempo_median_pct.abs().max()),
+                     "max_abs_streak_median_diff": float(g.streak_median_diff.abs().max())}
+    return out
+
+
+def _rp(c: dict[str, int]) -> dict[str, Any]:
+    return {**c, "recall": round(c["tp"] / max(c["tp"] + c["fn"], 1), 4),
+            "precision": round(c["tp"] / max(c["tp"] + c["fp"], 1), 4)}
+
+
 def main(argv: list[str] | None = None) -> None:
     from smash_speed.config import load_config
 
@@ -252,6 +1065,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--tracknet", type=Path, default=None, help="学習したモデル（model.pt）で全コマを検出して使う")
     ap.add_argument("--tracknet-threshold", type=float, default=TRACKNET_THRESHOLD)
     ap.add_argument("--baseline-detector", action="store_true", help="学習したモデルを使わず、今の検出で探す")
+    ap.add_argument("--people", action="store_true",
+                    help="人も検出して、打った側（画像の上の 2 人）を決める（hits.csv の side・drill_sides.json）")
+    ap.add_argument("--people-stride", type=int, default=3, help="人を検出するコマの間隔（既定 3）")
+    ap.add_argument("--sides-only", action="store_true",
+                    help="シャトルの検出はせず、出力先にある hits.csv から打った側だけ決め直す（people.csv がなければ人を検出する）")
+    ap.add_argument("--kind", default=None, choices=list(DRILL_KINDS),
+                    help="練習の種類（drive・push_receive・smash・smash_receive・clear・other。既定は agent/truth/drill_types.json）")
     ap.add_argument("--bench", action="store_true", help="動画のかわりに、合成の基礎打ちで打球の見つけ方を測る")
     ap.add_argument("--scenes", type=int, default=1)
     ap.add_argument("--config", type=Path, default=None)
@@ -264,11 +1084,23 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.video is None:
         ap.error("動画か --bench を指定してください")
-    tracknet, fallback = choose_tracknet(a.tracknet, a.detections, a.baseline_detector, cfg)
     out = a.out or Path("outputs") / "drills" / a.video.stem
-    info = detect(DrillDetectOptions(a.video, out, a.capture_fps, a.start, a.end, a.audio, not a.no_audio,
-                                     tracknet, a.detections, a.tracknet_threshold, fallback), cfg)
-    print(f"打球 {info['n_hits']} 本（1 分あたり {info['hits_per_min']}）、{info['elapsed_s']:.0f} 秒")
+    if not a.sides_only:
+        tracknet, fallback = choose_tracknet(a.tracknet, a.detections, a.baseline_detector, cfg)
+        info = detect(DrillDetectOptions(a.video, out, a.capture_fps, a.start, a.end, a.audio, not a.no_audio,
+                                         tracknet, a.detections, a.tracknet_threshold, fallback), cfg)
+        print(f"打球 {info['n_hits']} 本（1 分あたり {info['hits_per_min']}）、{info['elapsed_s']:.0f} 秒")
+    if a.people or a.sides_only:
+        if a.people or not (out / DRILL_PEOPLE_FILE).exists():
+            detect_video_people(a.video, out, cfg, a.people_stride, a.start, a.end, a.capture_fps)
+        s_info = sides_for_dir(out)
+        print(f"打った側 {s_info['n_sided']} / {s_info['n_hits']} 本（手前・左 {s_info.get('by_side', {}).get('h', 0)}・"
+              f"奥・右 {s_info.get('by_side', {}).get('o', 0)}）")
+    seg = segments_for_dir(out)
+    print(f"続いた打ち合い {len(seg)} 回" + (f"（本数の中央値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）" if len(seg) else ""))
+    stats = summarize_dir(out, a.kind, progress=lambda m: None)
+    print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（テンポ {stats['tempo']['median_s']} 秒）"
+          + ("。" + "。".join(stats["trend_words"]) if stats["trend_words"] else ""))
 
 
 if __name__ == "__main__":

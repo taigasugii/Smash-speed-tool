@@ -1,0 +1,116 @@
+"""GUI の「基礎打ちの解析」（/api/drill・/api/drill/kind・/api/drill_scene・/report/drill。ROADMAP v2 の G6）のテスト。"""
+
+import json
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from smash_speed import drill
+from smash_speed import video_queue as vq
+from smash_speed.shot_list import DETECTIONS_FILE
+
+FPS = 30.0
+
+
+@pytest.fixture()
+def web(tmp_path, monkeypatch):
+    """合成の動画を開いた GUI（コート合わせはしない）。"""
+    from smash_speed.config import load_config
+    from smash_speed.validate import make_synthetic_session
+    from smash_speed.webapp import server
+
+    cfg = load_config()
+    cfg["synthetic"]["camera"].update(width=640, height=360, f_px=500.0)
+    d = tmp_path / "web"
+    make_synthetic_session(cfg, d, speed=60.0, fps=60.0)
+    monkeypatch.setattr(server, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(server, "S", server.Session())
+    out = tmp_path / "out"
+    server.S.state = {"out_root": str(out)}
+    server.TASKS.clear()
+    client = server.app.test_client()
+    assert client.post("/api/video", json={"path": str(d / "synthetic.mp4")}).get_json()["ok"]
+    return client, vq.drill_dir(out, "synthetic")
+
+
+def _fake_drill(dd):
+    """基礎打ちの解析の出力（2 回の打ち合い：0.6 秒ごとに 8 本、6 秒あけて 6 本）。まとめはまだ書かない。"""
+    dd.mkdir(parents=True, exist_ok=True)
+    a = 1.0 + 0.6 * np.arange(8)
+    b = a[-1] + 6.0 + 0.6 * np.arange(6)
+    t_hit = np.r_[a, b]
+    pd.DataFrame({"t": t_hit, "side": ["ho"[k % 2] for k in range(len(t_hit))]}).to_csv(dd / drill.HITS_FILE, index=False)
+    t = np.arange(int((b[-1] + 2) * FPS)) / FPS
+    vis = ((t >= a[0]) & (t <= a[-1] + 0.5)) | ((t >= b[0]) & (t <= b[-1] + 0.5))
+    pd.DataFrame({"frame": np.arange(len(t)), "timestamp": t, "x_px": np.where(vis, 300 + 50 * np.cos(t), np.nan),
+                  "y_px": np.where(vis, 200 + 50 * np.sin(t), np.nan), "visible": vis.astype(int), "confidence": 1.0,
+                  "track_id": 0}).to_csv(dd / DETECTIONS_FILE, index=False)
+    (dd / drill.DETECT_INFO_FILE).write_text(json.dumps({"video": "synthetic.mp4", "duration_s": float(t[-1]),
+                                                         "n_hits": len(t_hit), "frame_size": [640, 360]}),
+                                             encoding="utf-8")
+    return t_hit
+
+
+def test_drill_before_analysis_lists_kinds(web):
+    client, _ = web
+    r = client.get("/api/drill").get_json()
+    assert r["ok"] and not r["done"]
+    ids = [k["id"] for k in r["kinds"]]
+    assert ids == ["drive", "push_receive", "smash", "smash_receive", "clear", "other"]
+    assert client.get("/report/drill").status_code == 404
+    assert not client.post("/api/drill/kind", json={"kind": "drive"}).get_json()["ok"]
+
+
+def test_drill_opens_previous_analysis_and_changes_kind(web):
+    client, dd = web
+    _fake_drill(dd)
+    # まとめのない古い解析でも、その場でまとめとレポートを書いて開く
+    r = client.get("/api/drill").get_json()
+    assert r["done"] and r["stats"]["n_hits"] == 14 and r["stats"]["n_streaks"] == 2
+    assert [s["n_hits"] for s in r["segments"]] == [8, 6]
+    assert r["segments"][0]["end"] in (None, drill.END_IN_VIEW, drill.END_OUT_OF_VIEW)
+    assert abs(r["stats"]["tempo"]["median_s"] - 0.6) < 0.01
+    page = client.get("/report/drill")
+    assert page.status_code == 200 and "<h2>基礎打ち</h2>" in page.get_data(as_text=True)
+    # 練習の種類だけ変える（検出はし直さない）
+    assert not client.post("/api/drill/kind", json={"kind": "tennis"}).get_json()["ok"]
+    assert client.post("/api/drill/kind", json={"kind": "other"}).get_json()["kind"] == "other"
+    r = client.get("/api/drill").get_json()
+    assert r["kind"] == "other" and "練習の種類：そのほか" in client.get("/report/drill").get_data(as_text=True)
+
+
+def test_drill_scene_returns_frames_and_hits(web):
+    client, dd = web
+    t_hit = _fake_drill(dd)
+    client.get("/api/drill")
+    v = client.get("/api/drill_scene?i=1").get_json()
+    assert v["ok"] and v["n_hits"] == 6 and v["image_size"] == [640, 360]
+    assert [h[0] for h in v["hits"]] == pytest.approx(t_hit[8:].tolist(), abs=1e-3)
+    assert [h[1] for h in v["hits"]][:2] == ["h", "o"]
+    ts = [f[1] for f in v["frames"]]
+    assert ts[0] <= v["t_start"] - 0.7 and ts[-1] >= v["t_end"] + 0.9
+    assert any(f[2] is None for f in v["frames"]) and any(f[2] is not None for f in v["frames"])
+    assert not client.get("/api/drill_scene?i=5").get_json()["ok"]
+
+
+def test_run_drill_passes_kind_and_people(web, monkeypatch, tmp_path):
+    client, dd = web
+    seen = tmp_path / "argv.json"
+    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None: [[
+        sys.executable, "-c", f"import json, sys; open({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))"]])
+    tid = client.post("/api/run/drill", json={"kind": "smash", "people": True}).get_json()["task"]
+    t0 = time.time()
+    while client.get(f"/api/task/{tid}?since=0").get_json()["status"] == "running":
+        assert time.time() - t0 < 60
+        time.sleep(0.2)
+    argv = json.loads(seen.read_text())
+    assert "--people" in argv and argv[argv.index("--kind") + 1] == "smash"
+    # 知らない種類は渡さない・人を分けないときは --people なし
+    tid = client.post("/api/run/drill", json={"kind": "tennis", "people": False}).get_json()["task"]
+    while client.get(f"/api/task/{tid}?since=0").get_json()["status"] == "running":
+        time.sleep(0.2)
+    argv = json.loads(seen.read_text())
+    assert "--people" not in argv and "--kind" not in argv
