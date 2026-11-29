@@ -1254,11 +1254,14 @@ def report_shots():
 
 @app.post("/api/history")
 def history_make():
-    """出力の場所の下のショットの一覧をすべて集めて、``history.html``・``history.csv`` を書き直す。"""
-    from smash_speed.history import write_history
+    """出力の場所の下のショットの一覧と基礎打ちの解析をすべて集めて、``history.html``・``history.csv`` を書き直す
+    （基礎打ちは練習の種類ごと・月ごと。ROADMAP v2 の G7）。"""
+    from smash_speed.history import drill_history_rows, find_drill_sessions, write_history
 
     rows, csv_path, _ = write_history(out_root())
-    return ok(n_days=len(rows), n_videos=sum(r.get("n_videos") or 0 for r in rows), csv=str(csv_path))
+    drows = drill_history_rows(find_drill_sessions(out_root()))
+    return ok(n_days=len(rows), n_videos=sum(r.get("n_videos") or 0 for r in rows), csv=str(csv_path),
+              n_drills=len(drows), n_drill_months=len({r["month"] for r in drows}))
 
 
 @app.get("/report/history")
