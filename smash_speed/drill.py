@@ -871,6 +871,7 @@ TRUTH_DIR = Path(__file__).resolve().parents[1] / "agent" / "truth"
 TRUTH_WINDOWS_FILE = TRUTH_DIR / "drill_windows.json"   # 正解を付けた区間 {動画の名前: [[始まり, 終わり], ...]} [s]
 TRUTH_TOL_S = 0.3              # 正解と組にする時刻の差 [s]（``agent/truth/README.md``）
 IGNORE_NOTE = "つなぎ"         # 正解の ``note`` がこれで始まる打球は、見つけても見つけなくても数えない
+OFFSCREEN_NOTE = "画面の外"    # 正解の ``note`` にこれがある打球（打つ所が画面に写らない）は、再現率を分けて数える
 
 
 def score_drill_hits(hits: list[Hit], truth: pd.DataFrame, windows: list[list[float]],
@@ -880,15 +881,20 @@ def score_drill_hits(hits: list[Hit], truth: pd.DataFrame, windows: list[list[fl
     時刻の差 ``tol_s`` 以内で近い順に 1 対 1 に組む。``IGNORE_NOTE`` の打球（拾った球をすくい上げるなど、打ち合いではない当たり）は
     正解に数えず、組めずに残った打球がその近くにあれば、見つけすぎにも数えない。区間の外にはみ出した打球は、組めたものだけ数える。
 
-    Returns: ``n_true, n_found, tp, recall, precision, dt_median_s``（見つけた時刻 − 正解の中央値）``, dt_abs_median_s,
-    side_n, side_correct``（両方に打った側がある組の数と合った数）``, ignored, missed``（見つからなかった正解の時刻）``,
-    extra``（組めなかった打球の時刻）。
+    ``OFFSCREEN_NOTE`` の打球（打つ所が画面の外。IMG_5289 の手前の人）は、``n_true``・``tp``・``recall``・``missed`` に入れず、
+    ``off_true``・``off_tp`` に数える。組めた打球は正しいので、適合率には入れる（``precision`` = (``tp`` + ``off_tp``) / ``n_found``）。
+
+    Returns: ``n_true, n_found, tp, off_true, off_tp, recall, precision, dt_median_s``（見つけた時刻 − 正解の中央値）``,
+    dt_abs_median_s, side_n, side_correct``（両方に打った側がある組の数と合った数）``, ignored,
+    missed``（見つからなかった正解の時刻）``, extra``（組めなかった打球の時刻）。
     """
     def inside(t: float, pad: float = 0.0) -> bool:
         return any(a - pad <= t <= b + pad for a, b in windows)
 
     tr = truth[truth.t_s.map(inside)].reset_index(drop=True)
-    skip = tr.note.fillna("").astype(str).str.startswith(IGNORE_NOTE) if "note" in tr else pd.Series(False, tr.index)
+    notes = tr.note.fillna("").astype(str) if "note" in tr else pd.Series("", tr.index)
+    skip = notes.str.startswith(IGNORE_NOTE)
+    off = notes[~skip].str.contains(OFFSCREEN_NOTE, regex=False).to_numpy(bool)
     main_t, extra_t = tr[~skip].reset_index(drop=True), tr[skip].t_s.to_numpy(float)
     pred = sorted((h for h in hits if inside(h.t, tol_s)), key=lambda h: h.t)
 
@@ -914,13 +920,15 @@ def score_drill_hits(hits: list[Hit], truth: pd.DataFrame, windows: list[list[fl
     sides = main_t.side.fillna("").astype(str).to_numpy()
     both = [(pred[i].side, sides[j]) for i, j in matched if pred[i].side and sides[j]]
     hit_j = {j for _, j in matched}
-    tp, n_found = len(matched), len(matched) + len(extra)
-    return {"n_true": len(t_main), "n_found": n_found, "tp": tp,
-            "recall": tp / len(t_main) if len(t_main) else 1.0, "precision": tp / n_found if n_found else 1.0,
-            "dt_median_s": round(float(np.median(dts)), 3) if tp else None,
-            "dt_abs_median_s": round(float(np.median(np.abs(dts))), 3) if tp else None,
+    n_matched, n_found = len(matched), len(matched) + len(extra)
+    off_tp = sum(bool(off[j]) for _, j in matched)
+    n_true, tp = int((~off).sum()), n_matched - off_tp
+    return {"n_true": n_true, "n_found": n_found, "tp": tp, "off_true": int(off.sum()), "off_tp": off_tp,
+            "recall": tp / n_true if n_true else 1.0, "precision": n_matched / n_found if n_found else 1.0,
+            "dt_median_s": round(float(np.median(dts)), 3) if n_matched else None,
+            "dt_abs_median_s": round(float(np.median(np.abs(dts))), 3) if n_matched else None,
             "side_n": len(both), "side_correct": sum(a == b for a, b in both), "ignored": len(ignored),
-            "missed": [float(t) for j, t in enumerate(t_main) if j not in hit_j],
+            "missed": [float(t) for j, t in enumerate(t_main) if j not in hit_j and not off[j]],
             "extra": [round(float(pred[i].t), 2) for i in extra]}
 
 
@@ -932,7 +940,7 @@ def load_drill_truth(windows_file: Path = TRUTH_WINDOWS_FILE) -> dict[str, tuple
 
 def print_scores(drills_dir: Path, tol_s: float = TRUTH_TOL_S) -> None:
     """``<drills_dir>/<動画>/hits.csv`` を正解と比べて、区間ごとと合計の数字を出す。"""
-    tot = {"n_true": 0, "n_found": 0, "tp": 0}
+    tot = {"n_true": 0, "n_found": 0, "tp": 0, "off_true": 0, "off_tp": 0}
     for name, (truth, windows) in load_drill_truth().items():
         path = Path(drills_dir) / name / HITS_FILE
         if not path.exists():
@@ -944,13 +952,16 @@ def print_scores(drills_dir: Path, tol_s: float = TRUTH_TOL_S) -> None:
             for k in tot:
                 tot[k] += r[k]
             side = f"・打った側 {r['side_correct']}/{r['side_n']}" if r["side_n"] else ""
-            print(f"{name} {w[0]:.0f}〜{w[1]:.0f} 秒：再現率 {r['recall']:.3f}（{r['tp']}/{r['n_true']}）・適合率 "
-                  f"{r['precision']:.3f}（{r['tp']}/{r['n_found']}）・時刻のずれ 中央値 {r['dt_median_s']}"
+            off = f"・画面の外 {r['off_tp']}/{r['off_true']}" if r["off_true"] else ""
+            print(f"{name} {w[0]:.0f}〜{w[1]:.0f} 秒：再現率 {r['recall']:.3f}（{r['tp']}/{r['n_true']}）{off}・適合率 "
+                  f"{r['precision']:.3f}（{r['tp'] + r['off_tp']}/{r['n_found']}）・時刻のずれ 中央値 {r['dt_median_s']}"
                   f"（大きさ {r['dt_abs_median_s']}）秒{side}")
             print(f"  見落とし {r['missed']}\n  見つけすぎ {r['extra']}")
     if tot["n_true"]:
-        print(f"合計：再現率 {tot['tp'] / tot['n_true']:.3f}（{tot['tp']}/{tot['n_true']}）・適合率 "
-              f"{tot['tp'] / max(tot['n_found'], 1):.3f}（{tot['tp']}/{tot['n_found']}）")
+        off = f"・画面の外 {tot['off_tp']}/{tot['off_true']}" if tot["off_true"] else ""
+        ok = tot["tp"] + tot["off_tp"]
+        print(f"合計：再現率 {tot['tp'] / tot['n_true']:.3f}（{tot['tp']}/{tot['n_true']}）{off}・適合率 "
+              f"{ok / max(tot['n_found'], 1):.3f}（{ok}/{tot['n_found']}）")
 
 
 # =============================================================================
