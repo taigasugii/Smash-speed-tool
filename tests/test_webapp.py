@@ -49,6 +49,7 @@ def test_calibration_solve_save_and_floor(client, session, tmp_path):
     assert not client.post("/api/calib/solve", json={"points": few}).get_json()["ok"]  # 4 点未満
     r = client.post("/api/calib/solve", json={"points": pts}).get_json()
     assert r["ok"] and r["rmse"] < 1.5 and r["overlay"] and set(pts) <= set(r["predicted"])
+    assert r["band_names"] == [n for n in pts if n == "net_top_center"] and len(r["net_top"]) > 10
     path = tmp_path / "calib.json"
     s = client.post("/api/calib/save", json={"points": pts, "path": str(path), "view": {"theta": 0}}).get_json()
     assert s["ok"] and path.exists() and s["calib"]["view"] == {"theta": 0}

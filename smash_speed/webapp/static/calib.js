@@ -4,6 +4,18 @@
 // ずれの評価の目安は横幅 1920 px 基準。4K なら 2 倍の px まで同じ評価にする
 const rmseScale = () => Math.max(1, ((App.meta && App.meta.width) || 1920) / 1920);
 
+// 折れ線の上で (u, v) にいちばん近い点（線がなければ null）
+function nearestOnLine(pts, u, v) {
+  let best = null, bd = Infinity;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, ay] = pts[i], dx = pts[i + 1][0] - ax, dy = pts[i + 1][1] - ay;
+    const t = Math.max(0, Math.min(1, ((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy || 1)));
+    const q = [ax + t * dx, ay + t * dy], d = Math.hypot(u - q[0], v - q[1]);
+    if (d < bd) { bd = d; best = q; }
+  }
+  return best;
+}
+
 App.views.calib = {
   title: "手順 2　コートを合わせる",
   crumb: () => App.meta ? App.meta.name : "",
@@ -278,7 +290,7 @@ App.views.calib = {
           <div class="name">${esc(d.title)}</div>
           <div class="what">${esc(d.what)}</div>
           <div class="muted small" style="margin-top:4px">映っていない・隠れているときは「とばす」。右下の図の点を押せば、どの点からでも始められます。</div>
-          <div class="hint">${Court.hintSvg(d.hint)}<div class="small"><b>${esc(d.where)}・${esc(d.side)}</b><br>${{ posttop: "支柱の<b>いちばん上の先端</b>を狙ってください。<b>床に立っている根元ではありません</b>（ネットの白帯と同じくらいの高さ）。", postbase: "支柱の<b>中心が床に接する所</b>を狙ってください。", net: "ネットの白帯の<b>上の縁</b>の、左右の真ん中です。", teec: "センターラインの<b>中心</b>と、横線の<b>外側の縁</b>が交わる所です。", cross: "2 本の線が交わる所の、<b>外側の縁</b>どうしの角です。" }[d.hint] || "線の太さの中ではなく、<b>線の外側の縁</b>（コートの外向き）が交わる所を狙ってください。"}<br>${this.solved && this.solved.predicted[lm.name] ? "動画の上の<b>青い点線の丸</b>が予想位置です。" : ""}</div></div>`;
+          <div class="hint">${Court.hintSvg(d.hint)}<div class="small"><b>${esc(d.where)}・${esc(d.side)}</b><br>${{ posttop: "支柱の<b>いちばん上の先端</b>を狙ってください。<b>床に立っている根元ではありません</b>（ネットの白帯と同じくらいの高さ）。", postbase: "支柱の<b>中心が床に接する所</b>を狙ってください。", net: "ネットの白帯の<b>上の縁</b>の、左右の真ん中あたりです。<b>上の縁にぴったり</b>合わせれば、左右は少しずれてもかまいません。", teec: "センターラインの<b>中心</b>と、横線の<b>外側の縁</b>が交わる所です。", cross: "2 本の線が交わる所の、<b>外側の縁</b>どうしの角です。" }[d.hint] || "線の太さの中ではなく、<b>線の外側の縁</b>（コートの外向き）が交わる所を狙ってください。"}<br>${this.solved && this.solved.predicted[lm.name] ? "動画の上の<b>青い点線の丸</b>が予想位置です。" : ""}</div></div>`;
         fv.setTip(`「${d.title}」をクリック`);
       } else {
         target.innerHTML = `<div class="step">すべての点が終わりました</div><div class="name">確認へ進んでください</div><div class="what">クリックした点は動画の上で直せます（一覧から選んで矢印キーで微調整）。</div>`;
@@ -454,11 +466,13 @@ App.views.calib = {
         return { name, pred: pt || null, msg: `クリックした位置が、ネットポストの根元とほぼ同じ高さです（${fmt(base[1] - v, 0)} px 上${expect ? `。予想では約 ${fmt(expect, 0)} px 上` : ""}）。上端は支柱のいちばん上の先です。` };
     }
     if (!this.solved || Object.keys(this.points).filter((n) => n !== name).length < 6) return null;
-    const pred = this.solved.predicted[name];
+    // ネットの中央の上端は左右の位置を使わないので、ネットの上の端の線からの離れ方で確かめる
+    const onNet = name === "net_top_center";
+    const pred = onNet ? nearestOnLine(this.solved.net_top || [], u, v) : this.solved.predicted[name];
     if (!pred) return null;
     const d = Math.hypot(u - pred[0], v - pred[1]);
     const tol = Math.max(40 * k, 6 * (this.solved.rmse || 0));
-    return d > tol ? { name, pred, msg: `予想位置から ${fmt(d, 0)} px 離れています（ほかの点のずれは平均 ${fmt(this.solved.rmse, 1)} px）。` } : null;
+    return d > tol ? { name, pred, msg: `${onNet ? "ネットの上の端と予想される線" : "予想位置"}から ${fmt(d, 0)} px 離れています（ほかの点のずれは平均 ${fmt(this.solved.rmse, 1)} px）。` } : null;
   },
 
   skipCur(refresh) {
@@ -508,7 +522,7 @@ App.views.calib = {
     const list = h(`<div class="card" style="padding:12px"><b>点ごとのずれ</b><div class="pointlist"></div></div>`);
     for (const [n, e] of Object.entries(r.errors).sort((a, b) => b[1] - a[1])) {
       const d = Court.describe(lmByName[n], this.view ? this.view.theta : 0);
-      const row = h(`<div class="p"><span class="badge ${ex.has(n) ? "" : e > r.warn_px ? "bad" : e > r.warn_px / 2 ? "warn" : "ok"}">${ex.has(n) ? "除外" : `${fmt(e, 1)} px`}</span><span style="flex:1">${esc(d.title)}${ex.has(n) ? `<span class="muted small">（${fmt(e, 0)} px ずれ）</span>` : ""}</span><span class="muted small">直す ›</span></div>`);
+      const row = h(`<div class="p"><span class="badge ${ex.has(n) ? "" : e > r.warn_px ? "bad" : e > r.warn_px / 2 ? "warn" : "ok"}">${ex.has(n) ? "除外" : `${fmt(e, 1)} px`}</span><span style="flex:1">${esc(d.title)}${(r.band_names || []).includes(n) ? `<span class="muted small">（上の縁の高さだけを使う）</span>` : ""}${ex.has(n) ? `<span class="muted small">（${fmt(e, 0)} px ずれ）</span>` : ""}</span><span class="muted small">直す ›</span></div>`);
       row.onclick = () => { this.cur = n; this.sel = n; this.step("points"); };
       $(".pointlist", list).appendChild(row);
     }

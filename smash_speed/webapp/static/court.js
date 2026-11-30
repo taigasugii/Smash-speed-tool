@@ -36,7 +36,7 @@ const Court = {
     short_service_center: { title: "ショートサービスラインの中央", what: "ショートサービスラインとセンターラインの T 字の交点", hint: "teec" },
     post_base: { title: "ネットポストの根元", what: "ネットを張る支柱が床に立っている所", hint: "postbase" },
     post_top: { title: "ネットポストの上端", what: "ネットを張る支柱のいちばん上（高さ 1.55 m）", hint: "posttop" },
-    net_top_center: { title: "ネットの中央の上端", what: "ネットの白帯の上の縁の、左右の真ん中（高さ 1.524 m）", hint: "net" },
+    net_top_center: { title: "ネットの中央の上端", what: "ネットの白帯の上の縁の、左右の真ん中あたり（高さ 1.524 m。使うのは高さだけ）", hint: "net" },
   },
   EXTRA: ["long_service_singles", "long_service_center", "short_service_singles", "back_center"],
 

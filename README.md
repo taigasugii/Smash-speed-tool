@@ -250,8 +250,9 @@ smash-speed calibrate --video smash01.mp4 --time 12.0 --out calib.json
   カメラの位置の候補を作り、描いた支柱が画像の縦の線に重なる候補を上にする。支柱が自動で見つからないときは、
   `--post u0,v0,u1,v1`（根元と上の端の画像の点 [px]）で渡せる。
 - 床の点だけだと高さの向き（焦点距離・カメラの傾き）の誤差が残ることがある。ネットの上の白い帯の上の点を、横方向の位置が
-  分からないまま高さの手がかりに足せる（`smash_speed.calibration.solve.calibrate(..., net_band=画像の点)`。帯の高さは支柱で
-  1.55 m・中央で 1.524 m。GUI で置けるようにするのは今後）。
+  分からないまま高さの手がかりに足せる。「ネットの中央の上端」（`net_top_center`）は左右の真ん中に目印がないので、この扱いにして
+  いる（帯の上の端の線との距離だけを使う）。ほかの帯の上の点は `smash_speed.calibration.solve.calibrate(..., net_band=画像の点)`
+  で足せる（帯の高さは支柱で 1.55 m・中央で 1.524 m）。
 - レンズの歪みが大きい（超広角など）場合は `--k1`、またはチェッカーボードで内部パラメータを求めて `--intrinsics` で渡す
   （`smash_speed.calibration.solve.intrinsics_from_checkerboard`）。
 

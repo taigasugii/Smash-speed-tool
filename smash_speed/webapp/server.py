@@ -25,6 +25,7 @@ import pandas as pd
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 from smash_speed.calibration import calibrate, landmark_table, load_calibration, save_calibration
+from smash_speed.calibration.solve import net_top_curve
 from smash_speed.camera import Camera
 from smash_speed.config import PROJECT_ROOT, load_config
 from smash_speed.court import court_segments
@@ -494,7 +495,10 @@ def calib_solve():
         uv = res.camera.project(X[None])[0]
         if np.isfinite(uv).all():
             pred[n] = [round(float(uv[0]), 1), round(float(uv[1]), 1)]
+    top = res.camera.project(net_top_curve())     # ネットの上の端（左右の位置を使わない点の確かめ用）
     return ok(rmse=res.rmse_px, errors={n: float(e) for n, e in zip(res.names, res.errors_px)},
+              band_names=res.band_names, net_top=[[round(float(u), 1), round(float(v), 1)] for u, v in top
+                                                  if np.isfinite(u) and np.isfinite(v)],
               excluded=res.excluded, warnings=res.warnings, overlay=project_court(res.camera, cfg), predicted=pred,
               camera_center=res.camera.center.round(2).tolist(), f=res.camera.f,
               warn_px=cfg["calibration"]["reproj_warn_px"])
