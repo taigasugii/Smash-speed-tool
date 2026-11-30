@@ -31,6 +31,7 @@ from smash_speed.calibration.auto_court_calibrator import (COURT_WIDTH_M, NET_X_
 from smash_speed.calibration.oneclick import (_COLORS, OneClickCalibrator, _court_score_colors, _homography,
                                               rotation_hypotheses)
 from smash_speed.calibration.snap import HALF_L, HALF_W, LINES, CourtSnapper, SnapResult, distort_points
+from smash_speed.video_io import VideoReader
 
 # 解析の座標 → 全自動の座標（角が原点）
 _TO_AUTO = np.array([[1.0, 0, NET_X_M], [0, 1.0, COURT_WIDTH_M / 2], [0, 0, 1.0]])
@@ -79,6 +80,15 @@ POST_CAM_HEIGHTS_M = (0.5, 3.0)
 # 写らないと、見えるラインを別のラインと取り違えたコートの方がラインらしさが高いことがあり（合成の手前の床が隠れる撮り方）、
 # 支柱の位置で見分ける
 POST_BONUS = 10.0
+# 人を消した画像（``background_frame``）。1 コマだけだと、選手がラインを隠すコマで長さの向きが決まらず外れることがある
+# （IMG_5109_1 の 6 秒。J3）。順に、重ねるコマの数、コマを取る範囲の長さ [s]（指定のコマの前後。長い動画は三脚が
+# ゆっくり動き、全体から重ねると奥の細いラインがぼける：練習の動画 IMG_5288 は 17 分で 4K の約 7 px）、画の動きを
+# 測る画像の幅 [px]、同じ位置とみなす動きの上限（その幅で）[px]、重ねるのに要るコマの数
+BG_FRAMES = 15
+BG_WINDOW_S = 60.0
+BG_CHECK_WIDTH = 960
+BG_MAX_SHIFT_PX = 0.5
+BG_MIN_FRAMES = 5
 
 
 @dataclass
@@ -778,6 +788,54 @@ def _orient_by_camera(Hm: np.ndarray, shape: tuple[int, int], cam_xy: tuple[floa
     return Hm @ _ROT180 if d[1] < d[0] else Hm
 
 
+def _view_shifts_px(a: np.ndarray, b: np.ndarray) -> list[float]:
+    """2 枚の灰色の画像を 4 つに分け、それぞれの画の動き [px]（位相相関）。"""
+    h, w = a.shape[0] // 2, a.shape[1] // 2
+    win = cv2.createHanningWindow((w, h), cv2.CV_32F)
+    out = []
+    for y in (0, h):
+        for x in (0, w):
+            (dx, dy), _ = cv2.phaseCorrelate(a[y:y + h, x:x + w], b[y:y + h, x:x + w], win)
+            out.append(float(np.hypot(dx, dy)))
+    return out
+
+
+def background_frame(reader: VideoReader, index: int, n: int = BG_FRAMES) -> tuple[np.ndarray, int]:
+    """番号 ``index`` のコマの前後のコマの中央値を取った、人やシャトルの消えた画像を作る（カメラを固定して撮った動画向け）。
+
+    番号 ``index`` のコマと画の位置が同じコマ（4 つに分けた所のうち 3 つ以上で動きが ``BG_MAX_SHIFT_PX`` 以内）だけを使う。
+    そろうコマが ``BG_MIN_FRAMES`` 枚に足りないとき（手持ち・途中でカメラを動かした）は、番号 ``index`` のコマをそのまま返す。
+
+    Returns:
+        (画像, 重ねたコマの数。1 なら番号 ``index`` のコマそのまま)
+    """
+    ref = reader.read_frame(index)
+    h, w = ref.shape[:2]
+    size = (BG_CHECK_WIDTH, max(2, round(h * BG_CHECK_WIDTH / w)))
+
+    def small(f: np.ndarray) -> np.ndarray:
+        return cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), size, interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    ref_small = small(ref)
+    frames = []
+    # 範囲は番号 ``index`` のコマを中ほどにした ``BG_WINDOW_S`` 秒（動画の端では内側にずらす）。範囲の両端の
+    # コマは使わない（動画の始めと終わりは、カメラを置く・止める動きが入りやすい）
+    ts = reader.meta.timestamps
+    lo = max(ts[0], min(ts[index] - BG_WINDOW_S / 2, ts[-1] - BG_WINDOW_S))
+    i0 = int(np.searchsorted(ts, lo))
+    i1 = int(np.searchsorted(ts, lo + BG_WINDOW_S, side="right")) - 1
+    for i in np.unique(np.linspace(i0, i1, n + 2)[1:-1].round().astype(int)):
+        try:
+            f = reader.read_frame(int(i))
+        except IndexError:
+            continue
+        if sum(s <= BG_MAX_SHIFT_PX for s in _view_shifts_px(ref_small, small(f))) >= 3:
+            frames.append(f)
+    if len(frames) < BG_MIN_FRAMES:
+        return ref, 1
+    return np.median(np.stack(frames), axis=0).astype(np.uint8), len(frames)
+
+
 def propose_calibrations(frame: np.ndarray, table: dict[str, np.ndarray], n: int = 3,
                          cam_xy: tuple[float, float] | None = None,
                          max_candidates: int = 6, max_cam_dist_m: float = 6.0,
@@ -791,7 +849,7 @@ def propose_calibrations(frame: np.ndarray, table: dict[str, np.ndarray], n: int
             どちらの端を打つ人の側にするかと、消失点からの候補（``vanishing_candidates``）に使う
         max_candidates: ラインに吸い付けて詰める候補の数（全自動・消失点からの候補それぞれ）
         max_cam_dist_m: ``cam_xy`` があるとき、カメラの位置がこれより離れる候補は除く [m]
-        progress: 進み具合（0〜1, 説明）を受け取る関数（1 コマ 1〜1.5 分かかるので、画面に出す）
+        progress: 進み具合（0〜1, 説明）を受け取る関数（1 コマ 1〜2 分かかるので、画面に出す）
         posts_uv: ネットの支柱の (根元, 上の端) の画像の点 [px] の一覧（人が読んだもの）。なければ画像から探す
     """
     last = [-1.0, ""]

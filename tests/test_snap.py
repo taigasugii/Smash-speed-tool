@@ -1,5 +1,7 @@
 """半自動キャリブレーション（おおよその 4 点 → コートのラインに吸着）のテスト。"""
 
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
@@ -161,6 +163,85 @@ def test_propose_returns_nothing_for_blank_frame():
     from smash_speed.calibration.propose import propose_calibrations
 
     assert propose_calibrations(np.zeros((360, 640, 3), np.uint8), landmark_table(load_config())) == []
+
+
+class _FrameList:
+    """``background_frame`` が使う分だけの、画像の一覧から読む ``VideoReader`` の代わり。"""
+
+    def __init__(self, frames, fps=2.0):
+        self.frames = frames
+        self.meta = SimpleNamespace(timestamps=np.arange(len(frames)) / fps)
+
+    def read_frame(self, i):
+        return self.frames[i]
+
+
+def _walking_frames(court: np.ndarray, n: int = 60) -> list[np.ndarray]:
+    """止まったコートの前を、人（暗い四角）が左から右へ歩く画像の一覧。"""
+    out = []
+    for i in range(n):
+        f = court.copy()
+        x = 100 + i * (court.shape[1] - 400) // n
+        cv2.rectangle(f, (x, 400), (x + 200, 950), (40, 30, 60), -1)
+        out.append(f)
+    return out
+
+
+def test_background_frame_removes_walking_player():
+    from smash_speed.calibration.propose import BG_FRAMES, background_frame
+
+    court = _court_image(_side_view_h())
+    frames = _walking_frames(court)
+    bg, n = background_frame(_FrameList(frames), 30)
+    assert n == BG_FRAMES
+    assert np.abs(frames[30].astype(int) - court).mean() > 3.0     # 1 コマには人が写る
+    assert np.abs(bg.astype(int) - court).mean() < 0.1
+
+
+def test_background_frame_skips_frames_after_the_camera_moved():
+    from smash_speed.calibration.propose import BG_FRAMES, background_frame
+
+    court = _court_image(_side_view_h())
+    frames = _walking_frames(court)
+    frames[36:] = [np.roll(f, (12, 20), axis=(0, 1)) for f in frames[36:]]     # 途中でカメラが動いた
+    bg, n = background_frame(_FrameList(frames), 10)
+    assert 5 <= n < BG_FRAMES
+    assert np.abs(bg.astype(int) - court).mean() < 0.5
+    # 指定のコマが動いた後なら、動いた後のコマだけを重ねる
+    bg, n = background_frame(_FrameList(frames), 50)
+    assert 5 <= n < BG_FRAMES
+    assert np.abs(bg.astype(int) - np.roll(court, (12, 20), axis=(0, 1))).mean() < 2.0
+
+
+def test_background_frame_uses_frames_around_the_given_one():
+    from smash_speed.calibration.propose import BG_WINDOW_S, background_frame
+
+    read = []
+
+    class Recording(_FrameList):
+        def read_frame(self, i):
+            read.append(i)
+            return super().read_frame(i)
+
+    court = _court_image(_side_view_h())
+    # 600 秒の動画：指定のコマ（300 秒）の前後だけから重ねる。端のコマを指定したら範囲を内側にずらす
+    for index in (600, 0, 1199):
+        read.clear()
+        background_frame(Recording([court] * 1200), index)
+        assert max(read) - min(read) <= BG_WINDOW_S * 2
+        assert min(read) >= 0 and max(read) <= 1199
+
+
+def test_background_frame_keeps_single_frame_for_moving_camera():
+    from smash_speed.calibration.propose import background_frame
+
+    court = _court_image(_side_view_h())
+    frames = [np.roll(court, (3 * i, 7 * i), axis=(0, 1)) for i in range(40)]    # 手持ちでずっと動く
+    bg, n = background_frame(_FrameList(frames), 20)
+    assert n == 1 and np.array_equal(bg, frames[20])
+    # コマが少なすぎる動画も、指定のコマのまま
+    bg, n = background_frame(_FrameList([court] * 3), 1)
+    assert n == 1 and np.array_equal(bg, court)
 
 
 def _median_err(Hm: np.ndarray, Ht: np.ndarray, table) -> float:

@@ -321,7 +321,7 @@ App.views.calib = {
     tl.seek(this.proposals && this.propTime != null ? this.propTime : App.state.start != null ? +App.state.start : 0);
   },
 
-  /** クリックなしで候補を出す（1 コマ 1〜1.5 分。進み具合は下の処理の欄に出る）。 */
+  /** クリックなしで候補を出す（1〜2 分。進み具合は下の処理の欄に出る）。 */
   async propose(refresh) {
     const frame = this.frameIdx ?? nearestFrame(App.state.start ?? 0);
     const started = await Task.start("propose_calib", { frame, view: this.view }, async (okk) => {
@@ -400,8 +400,8 @@ App.views.calib = {
     if (!nAuto) {
       const hasCam = !!(this.view && this.view.camXY);
       const pb = h(`<div style="margin-top:8px"><button class="btn ${btn ? "ghost" : ""} block" id="propose" ${hasCam && !this.proposing ? "" : "disabled"}>${
-        this.proposing ? "候補を探しています…（下の欄に進み具合）" : "クリックなしで候補を出す（1〜1.5 分）"}</button>
-        <p class="muted small" style="margin:4px 0 0">${hasCam ? "今のコマの映像と、手順 ① のカメラの位置から、コートの合わせ方の候補を出します。選手でラインが隠れていないコマで押してください。"
+        this.proposing ? "候補を探しています…（下の欄に進み具合）" : "クリックなしで候補を出す（1〜2 分）"}</button>
+        <p class="muted small" style="margin:4px 0 0">${hasCam ? "今のコマの前後を重ねて動く人を消した映像と、手順 ① のカメラの位置から、コートの合わせ方の候補を出します。カメラが動いている所では今のコマだけを使うので、そのときは選手でラインが隠れていないコマで押してください。"
           : "使うには、手順 ① でカメラを置いた場所をクリックしてください。"}</p></div>`);
       $("#propose", pb).onclick = () => this.propose(refresh);
       card.appendChild(pb);

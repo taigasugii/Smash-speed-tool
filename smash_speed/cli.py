@@ -72,12 +72,19 @@ def cmd_calibrate(a: argparse.Namespace, cfg: dict) -> int:
 def cmd_propose_calib(a: argparse.Namespace, cfg: dict) -> int:
     """クリックなしでキャリブレーションの候補を出し、JSON に保存する（GUI の手順 2 が読む）。"""
     from smash_speed.calibration import landmark_table
-    from smash_speed.calibration.propose import propose_calibrations
+    from smash_speed.calibration.propose import background_frame, propose_calibrations
     from smash_speed.video_io import VideoReader, probe
 
     meta = probe(a.video, a.capture_fps, cfg)
+    i = meta.frame_at(a.time)
     with VideoReader(meta) as r:
-        i, frame = r.read_at(a.time)
+        if a.single_frame:
+            frame, n_bg = r.read_frame(i), 1
+        else:
+            print("  0%  動画のコマを重ねて、人を消した画像を作っています", flush=True)
+            frame, n_bg = background_frame(r, i)
+            print(f"  0%  {n_bg} コマを重ねました" if n_bg > 1 else
+                  "  0%  画の位置がそろわないので、指定のコマだけを使います", flush=True)
     cam = _xy(a.cam) if a.cam else None
     posts = None
     if a.post:
@@ -88,6 +95,7 @@ def cmd_propose_calib(a: argparse.Namespace, cfg: dict) -> int:
     props = propose_calibrations(frame, landmark_table(cfg), n=a.n, cam_xy=cam,
                                  progress=lambda f, msg: print(f"{100 * f:3.0f}%  {msg}", flush=True), posts_uv=posts)
     out = {"video": str(a.video), "frame": i, "time": float(meta.timestamps[i]), "cam_xy": cam,
+           "n_frames_used": n_bg,
            "proposals": [{"points": {n: [float(u), float(v)] for n, (u, v) in p.result.points.items()},
                           "status": p.result.status, "score": p.score, "n_snapped": p.n_snapped,
                           "line_rms_px": None if not np.isfinite(p.result.line_rms_px) else p.result.line_rms_px}
@@ -493,6 +501,8 @@ def build_parser() -> argparse.ArgumentParser:
     video_args(p, time=True)
     p.add_argument("--cam", help="カメラのおおよその位置 x,y [m]（解析の座標、上から見た位置）")
     p.add_argument("--n", type=int, default=3, help="候補の数")
+    p.add_argument("--single-frame", action="store_true",
+                   help="--time の 1 コマだけを使う（既定は、その前後のコマを重ねて人を消した画像）")
     p.add_argument("--post", action="append", default=None,
                    help="ネットの支柱の根元と上の端の画像の点 u0,v0,u1,v1 [px]（手前の床が隠れるとき。くり返し指定できる）")
     p.add_argument("--out", required=True, help="候補の保存先 JSON")
