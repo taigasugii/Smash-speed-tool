@@ -1,0 +1,50 @@
+{
+ "IMG_5286": {
+  "files": "4a0e84aa35fc54217dcfaac94bfc028fcd4a82d8",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "n_true": 80,
+   "side_n": 80,
+   "side_correct": 80
+  }
+ },
+ "IMG_5287": {
+  "files": "ed252355c006a7145ff02c02b3b2da6b2d9d7895",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "n_true": 58,
+   "side_n": 55,
+   "side_correct": 54
+  }
+ },
+ "IMG_5288": {
+  "files": "5c33e3b0a681d72b085b0bd89bd0c5fc21acf773",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "n_true": 55,
+   "side_n": 53,
+   "side_correct": 50
+  }
+ },
+ "IMG_5289": {
+  "files": "ba26aff8a0b80fc471498540d50e78058382a55d",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "n_true": 57,
+   "side_n": 48,
+   "side_correct": 45
+  }
+ }
+}

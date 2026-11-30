@@ -25,6 +25,7 @@ import pandas as pd
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 from smash_speed.calibration import calibrate, landmark_table, load_calibration, save_calibration
+from smash_speed.calibration.solve import net_top_curve
 from smash_speed.camera import Camera
 from smash_speed.config import PROJECT_ROOT, load_config
 from smash_speed.court import court_segments
@@ -85,10 +86,11 @@ S = Session()
 # 裏で動かすコマンド
 # =============================================================================
 class Task:
-    def __init__(self, title: str, commands: list[list[str]]):
+    def __init__(self, title: str, commands: list[list[str]], keep_going: bool = False):
         self.id = uuid.uuid4().hex[:10]
         self.title = title
         self.commands = commands
+        self.keep_going = keep_going   # 真なら、失敗したコマンドがあっても次へ進む（まとめて解析。最後は failed）
         self.lines: list[str] = []
         self.status = "running"   # running | done | failed | cancelled
         self.proc: subprocess.Popen | None = None
@@ -98,10 +100,14 @@ class Task:
     def _run(self) -> None:
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        failed = False
         for cmd in self.commands:
             if self.cancelled:
                 break
-            self.lines.append("$ smash-speed " + " ".join(cmd[3:]))
+            if cmd[1:3] == ["-m", "smash_speed.cli"]:
+                self.lines.append("$ smash-speed " + " ".join(cmd[3:]))
+            elif cmd[1:2] == ["-m"]:
+                self.lines.append("$ python -m " + " ".join(cmd[2:]))
             try:
                 self.proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                              env=env, creationflags=flags, text=True, encoding="utf-8", errors="replace")
@@ -112,9 +118,13 @@ class Task:
             for line in self.proc.stdout:
                 self.lines.append(line.rstrip("\n"))
             if self.proc.wait() != 0:
+                if self.keep_going and not self.cancelled:
+                    failed = True
+                    self.lines.append("（失敗しました。次へ進みます）")
+                    continue
                 self.status = "cancelled" if self.cancelled else "failed"
                 return
-        self.status = "cancelled" if self.cancelled else "done"
+        self.status = "cancelled" if self.cancelled else ("failed" if failed else "done")
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -140,8 +150,8 @@ def cli(*args: Any) -> list[str]:
     return cmd + [str(a) for a in args]
 
 
-def start_task(title: str, commands: list[list[str]]) -> Task:
-    t = Task(title, commands)
+def start_task(title: str, commands: list[list[str]], keep_going: bool = False) -> Task:
+    t = Task(title, commands, keep_going)
     TASKS[t.id] = t
     return t
 
@@ -485,7 +495,10 @@ def calib_solve():
         uv = res.camera.project(X[None])[0]
         if np.isfinite(uv).all():
             pred[n] = [round(float(uv[0]), 1), round(float(uv[1]), 1)]
+    top = res.camera.project(net_top_curve())     # ネットの上の端（左右の位置を使わない点の確かめ用）
     return ok(rmse=res.rmse_px, errors={n: float(e) for n, e in zip(res.names, res.errors_px)},
+              band_names=res.band_names, net_top=[[round(float(u), 1), round(float(v), 1)] for u, v in top
+                                                  if np.isfinite(u) and np.isfinite(v)],
               excluded=res.excluded, warnings=res.warnings, overlay=project_court(res.camera, cfg), predicted=pred,
               camera_center=res.camera.center.round(2).tolist(), f=res.camera.f,
               warn_px=cfg["calibration"]["reproj_warn_px"])
@@ -791,6 +804,50 @@ def run(kind: str):
                 args += ["--start", f"{float(b['start']):.3f}", "--end", f"{float(b['end']):.3f}"]
             title = "速さを重ねた動画を書き出す"
         t = start_task(title, [cli(*args)])
+    elif kind == "drill_highlights":
+        # 基礎打ちの見どころ：長く続いた打ち合いの上位を書き出す（コート合わせなし。ROADMAP v2 の K2）
+        from smash_speed import video_queue as vq
+
+        if not st.get("video"):
+            return err("先に動画を開いてください。")
+        dd = vq.drill_dir(root, Path(st["video"]).stem)
+        if not (dd / vq.DRILL_DONE).exists():
+            return err("先に「基礎打ちを解析する」を押してください。")
+        t = start_task("基礎打ちの見どころを書き出す",
+                       [cli("overlay", dd, "--highlights", "--streaks", int(b.get("n", 3)))])
+    elif kind == "drill":
+        # 開いている動画の基礎打ちの解析（コート合わせはいらない。ホームの「基礎打ちを解析する」）
+        from smash_speed import video_queue as vq
+
+        if not st.get("video") or not Path(st["video"]).exists():
+            return err("先に動画を開いてください。")
+        item = vq.item_for(Path(st["video"]), root)
+        item.todo = ["drill"]          # 済んでいても、押したら解析し直す
+        args = vq.commands(item, root, cli, model=bool(b.get("model")), python=python_exe())[0]
+        if st.get("capture_fps"):
+            args += ["--capture-fps", str(st["capture_fps"])]
+        if st.get("audio"):
+            args += ["--audio", st["audio"]]
+        if b.get("people", True):      # 打った側（画像の上の 2 人）も決める（G3）
+            args.append("--people")
+        from smash_speed.drill import DRILL_KINDS
+
+        if b.get("kind") in DRILL_KINDS:
+            args += ["--kind", b["kind"]]
+        t = start_task("基礎打ちの解析", [args])
+    elif kind == "queue":
+        from smash_speed import video_queue as vq
+
+        paths = [str(x) for x in (b.get("paths") or [])]
+        items = [vq.item_for(Path(x), root) for x in paths if Path(x).is_file()]
+        items = [it for it in items if not it.done]
+        if not items:
+            return err("解析する動画がありません（選んだ動画はどれも解析済みです）。")
+        cmds = []
+        for it in items:
+            cmds.append([python_exe(), "-c", f"print({('▶ ' + it.name)!r}, flush=True)"])
+            cmds += vq.commands(it, root, cli, model=bool(b.get("model")), python=python_exe())
+        t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
     elif kind == "propose_calib":
         if S.meta is None:
             return err("動画を開いてください")
@@ -833,6 +890,85 @@ def run(kind: str):
     else:
         return err("不明な処理です")
     return ok(task=t.id)
+
+
+def videos_dir() -> str:
+    """まとめて解析する動画のフォルダ（画面で選んだもの。なければ ``.agent/config.json`` の ``videos_dir``）。"""
+    if S.state.get("videos_dir"):
+        return str(S.state["videos_dir"])
+    try:
+        return str(json.loads((PROJECT_ROOT / ".agent" / "config.json").read_text(encoding="utf-8-sig"))
+                   .get("videos_dir") or "")
+    except (OSError, json.JSONDecodeError):
+        return ""
+
+
+def home_status() -> dict[str, Any]:
+    """開いている動画の状態と、次にすること（ホーム。ROADMAP v2 の L2）。
+
+    順番は「動画を選ぶ → コートを合わせる（基礎打ちの解析は合わせなしで先にできる）→ 解析する → 見る」。
+    ``next`` は、その順でまだの最初のもの：video・calib・shots・view。
+    """
+    from smash_speed import video_queue as vq
+    from smash_speed.shot_list import SHOT_LIST_FILE
+
+    out: dict[str, Any] = {"video": None, "calibrated": False, "drill": {"done": False}, "shots": {"done": False},
+                           "next": "video"}
+    v = S.state.get("video")
+    if S.meta is None or not v:
+        return out
+    stem = Path(v).stem
+    out["video"] = Path(v).name
+    cam = load_camera()
+    out["calibrated"] = bool(cam and not cam.get("error"))
+    dd = vq.drill_dir(out_root(), stem)
+    if (dd / vq.DRILL_DONE).exists():
+        try:
+            info = json.loads((dd / vq.DRILL_DONE).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            info = {}
+        out["drill"] = {"done": True, "dir": str(dd), "n_hits": info.get("n_hits"),
+                        "hits_per_min": info.get("hits_per_min"), "n_onsets": info.get("n_onsets"),
+                        "duration_s": info.get("duration_s") or (float(S.meta.timestamps[-1]) if S.meta else None)}
+        hj = dd / "highlights" / "highlights.json"
+        if hj.exists():   # 基礎打ちの見どころ（K2）
+            try:
+                h = json.loads(hj.read_text(encoding="utf-8"))
+                out["drill"]["highlights"] = str(dd / "highlights" / (h.get("joined") or ""))
+                out["drill"]["n_highlights"] = len(h.get("clips") or [])
+            except (OSError, json.JSONDecodeError):
+                pass
+    sd = Path(_shots_dir_for_video())
+    if (sd / SHOT_LIST_FILE).exists():
+        try:
+            info = json.loads((sd / SHOT_LIST_FILE).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            info = {}
+        same = Path(str(info.get("video") or "")).name.lower() == Path(v).name.lower()
+        out["shots"] = {"done": same, "dir": str(sd), "n_shots": info.get("n_hits"), "n_rallies": info.get("n_rallies")}
+    out["next"] = "calib" if not out["calibrated"] else ("shots" if not out["shots"]["done"] else "view")
+    return out
+
+
+def _shots_dir_for_video() -> str:
+    return S.state.get("shots_dir") or str(out_root() / f"{Path(S.state['video']).stem}_shots")
+
+
+@app.get("/api/home")
+def home():
+    return ok(**home_status())
+
+
+@app.get("/api/queue")
+def queue():
+    """動画のフォルダの動画と、解析の状態（まとめて解析。ROADMAP v2 の L3）。"""
+    from smash_speed import video_queue as vq
+
+    d = videos_dir()
+    if not d or not Path(d).is_dir():
+        return ok(videos_dir=d, items=[], error="動画のフォルダを選んでください。" if not d else "フォルダが見つかりません。")
+    items = vq.list_videos(Path(d), out_root())
+    return ok(videos_dir=d, items=[it.to_dict() for it in items], out_root=str(out_root()))
 
 
 @app.get("/api/task/<tid>")
@@ -1002,17 +1138,19 @@ def shots_get():
 
     種類の正解ラベル（ROADMAP B6）は出力の場所の ``shot_labels.csv`` から付け直し、各ショットの ``truth`` に入れる。
     ``model`` は、学習したシャトルの検出（設定の ``detection.shot_list_model``。F1c）を使えるか（画面の選択肢を出すか）。
+    使えないがモデルのファイルはあるときは、``model_hint`` に ONNX に書き出す手順（``shot_list.tracknet_hint``。K1）。
     """
     from dataclasses import asdict
 
     from smash_speed.shot_labels import LABELS_FILE, NOT_A_HIT, NOT_A_HIT_LABEL, match_labels, read_labels
-    from smash_speed.shot_list import SHOT_LIST_FILE, default_tracknet
+    from smash_speed.shot_list import SHOT_LIST_FILE, default_tracknet, tracknet_hint
     from smash_speed.shots import SHOT_TYPE_LABELS, SHOTS_FILE, read_shots
 
     d = _shots_dir()
     model = default_tracknet(S.cfg()) is not None
+    hint = None if model else tracknet_hint(S.cfg())
     if not d or not (Path(d) / SHOT_LIST_FILE).exists() or not (Path(d) / SHOTS_FILE).exists():
-        return ok(shots=[], info={}, dir=d, labels=SHOT_TYPE_LABELS, model=model)
+        return ok(shots=[], info={}, dir=d, labels=SHOT_TYPE_LABELS, model=model, model_hint=hint)
     info = json.loads((Path(d) / SHOT_LIST_FILE).read_text(encoding="utf-8"))
     shots = read_shots(Path(d) / SHOTS_FILE)
     labels = read_labels(out_root() / LABELS_FILE)
@@ -1032,7 +1170,7 @@ def shots_get():
              if (Path(d) / f).exists()}
     # 正しい種類として選べるのは、labels の 8 種類（unknown のほか）と「打球ではない」（not_hit）
     return ok(shots=rows, info=info, dir=d, labels=SHOT_TYPE_LABELS, not_hit=NOT_A_HIT, not_hit_label=NOT_A_HIT_LABEL,
-              files=files, model=model,
+              files=files, model=model, model_hint=hint,
               label_stats=_label_stats(labels, info.get("video", "")))
 
 
@@ -1120,11 +1258,14 @@ def report_shots():
 
 @app.post("/api/history")
 def history_make():
-    """出力の場所の下のショットの一覧をすべて集めて、``history.html``・``history.csv`` を書き直す。"""
-    from smash_speed.history import write_history
+    """出力の場所の下のショットの一覧と基礎打ちの解析をすべて集めて、``history.html``・``history.csv`` を書き直す
+    （基礎打ちは練習の種類ごと・月ごと。ROADMAP v2 の G7）。"""
+    from smash_speed.history import drill_history_rows, find_drill_sessions, write_history
 
     rows, csv_path, _ = write_history(out_root())
-    return ok(n_days=len(rows), n_videos=sum(r.get("n_videos") or 0 for r in rows), csv=str(csv_path))
+    drows = drill_history_rows(find_drill_sessions(out_root()))
+    return ok(n_days=len(rows), n_videos=sum(r.get("n_videos") or 0 for r in rows), csv=str(csv_path),
+              n_drills=len(drows), n_drill_months=len({r["month"] for r in drows}))
 
 
 @app.get("/report/history")
@@ -1134,6 +1275,117 @@ def report_history():
 
     p = _under_out_root(out_root() / HISTORY_HTML)
     if p is None:
+        abort(404)
+    return _page(p)
+
+
+# =============================================================================
+# 基礎打ちの解析（ROADMAP v2 の G6。コート合わせなし）
+# =============================================================================
+def _drill_out() -> Path | None:
+    from smash_speed import video_queue as vq
+
+    v = S.state.get("video")
+    return vq.drill_dir(out_root(), Path(v).stem) if v else None
+
+
+def _records(df: pd.DataFrame) -> list[dict[str, Any]]:
+    """表の行を JSON にできる形に（空の値は None）。"""
+    return df.astype(object).where(df.notna(), None).to_dict("records")
+
+
+@app.get("/api/drill")
+def drill_result():
+    """開いている動画の基礎打ちの解析の結果。前の解析が残っていれば、それをそのまま返す（解析し直さない）。
+
+    返すもの：選べる練習の種類（``kinds``）、まとめ（``stats``：G5 の ``drill_stats.json``）、続いた打ち合いの表
+    （``segments``：G4）、打った側の分け方（``sides``：G3）。古い解析で ``drill_stats.json`` がなければ、その場で書く。
+    """
+    from smash_speed import drill
+
+    kinds = [{"id": k, "label": v} for k, v in drill.DRILL_KINDS.items()]
+    d = _drill_out()
+    v = S.state.get("video")
+    default_kind = drill.load_drill_kind(Path(v).stem) if v else None
+    if d is None or not (d / drill.DETECT_INFO_FILE).exists() or not (d / drill.HITS_FILE).exists():
+        return ok(done=False, kinds=kinds, kind=default_kind)
+    if not (d / drill.STATS_FILE).exists() and _under_out_root(d / drill.HITS_FILE):
+        drill.summarize_dir(d, progress=lambda m: None)
+    try:
+        stats = json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8"))
+        info = json.loads((d / drill.DETECT_INFO_FILE).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return err("前の解析の結果が読めませんでした。「解析し直す」を押してください。")
+    seg = pd.read_csv(d / drill.SEGMENTS_FILE) if (d / drill.SEGMENTS_FILE).exists() else pd.DataFrame()
+    sides = {}
+    if (d / drill.SIDES_INFO_FILE).exists():
+        try:
+            sides = json.loads((d / drill.SIDES_INFO_FILE).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            sides = {}
+    return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
+              segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided")},
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"))
+
+
+@app.post("/api/drill/kind")
+def drill_kind():
+    """練習の種類だけを変えて、まとめとレポートを書き直す（シャトルの検出はし直さない。すぐ終わる）。"""
+    from smash_speed import drill
+
+    k = body().get("kind")
+    if k not in drill.DRILL_KINDS:
+        return err("練習の種類を選んでください")
+    d = _drill_out()
+    if d is None or not (d / drill.HITS_FILE).exists() or _under_out_root(d / drill.HITS_FILE) is None:
+        return err("先に「基礎打ちを解析する」を押してください。")
+    stats = drill.summarize_dir(d, kind=k, progress=lambda m: None)
+    return ok(kind=stats.get("kind"))
+
+
+@app.get("/api/drill_scene")
+def drill_scene():
+    """続いた打ち合い 1 回の場面（``i`` は ``drill_segments.csv`` の行）。
+
+    ショットの一覧の場面と同じ形の ``frames``（``[コマ, 時刻, x, y]``。見えないコマは x・y が None）を、
+    打ち合いの 0.8 秒前から 1 秒後まで返す。長い打ち合いは 1 秒に 30 コマほどに間引く。``hits`` は打った時刻と側。
+    """
+    from smash_speed import drill
+    from smash_speed.shot_list import DETECTIONS_FILE
+
+    d = _drill_out()
+    if d is None or not (d / drill.SEGMENTS_FILE).exists() or not (d / DETECTIONS_FILE).exists():
+        return err("続いた打ち合いの表がありません")
+    seg = pd.read_csv(d / drill.SEGMENTS_FILE)
+    k = int(request.args.get("i", -1))
+    if not 0 <= k < len(seg):
+        return err("その打ち合いはありません")
+    r = seg.iloc[k]
+    t0, t1 = float(r.t_start) - 0.8, float(r.t_end) + 1.0
+    df = pd.read_csv(d / DETECTIONS_FILE)
+    a = df[(df.timestamp >= t0) & (df.timestamp <= t1)]
+    if len(a) > 1:
+        fps = (len(a) - 1) / max(1e-6, float(a.timestamp.iloc[-1] - a.timestamp.iloc[0]))
+        a = a.iloc[::max(1, int(round(fps / 30)))]
+    frames = [[int(q.frame), round(float(q.timestamp), 4)]
+              + ([round(float(q.x_px), 1), round(float(q.y_px), 1)] if q.visible > 0 else [None, None])
+              for q in a.itertuples()]
+    hits = pd.read_csv(d / drill.HITS_FILE)
+    hits = hits[(hits.t >= float(r.t_start) - 0.05) & (hits.t <= float(r.t_end) + 0.05)]
+    side = hits["side"] if "side" in hits else pd.Series([""] * len(hits), index=hits.index)
+    return ok(i=k, t_start=float(r.t_start), t_end=float(r.t_end), n_hits=int(r.n_hits), frames=frames,
+              hits=[[round(float(t), 3), "" if pd.isna(sd) else str(sd)] for t, sd in zip(hits.t, side)],
+              image_size=[S.meta.width, S.meta.height] if S.meta is not None else None)
+
+
+@app.get("/report/drill")
+def report_drill():
+    """開いている動画の基礎打ちのレポート（G5 の ``report.html``）。"""
+    from smash_speed.rally_report import REPORT_FILE
+
+    d = _drill_out()
+    p = _under_out_root(d / REPORT_FILE) if d is not None else None
+    if p is None or not p.exists():
         abort(404)
     return _page(p)
 

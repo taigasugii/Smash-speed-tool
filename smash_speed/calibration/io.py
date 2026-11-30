@@ -22,7 +22,8 @@ def save_calibration(result: CalibrationResult, path: str | Path, video: str | N
         "rmse_px": result.rmse_px,
         "points": [
             {"name": n, "world_m": w.tolist(), "image_px": i.tolist(), "error_px": float(e),
-             **({"excluded": True} if n in result.excluded else {})}
+             **({"excluded": True} if n in result.excluded else {}),
+             **({"band": True} if n in result.band_names else {})}   # error_px は帯の線からの距離
             for n, w, i, e in zip(result.names, result.world, result.image, result.errors_px)
         ],
         "excluded": list(result.excluded),

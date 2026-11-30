@@ -16,6 +16,8 @@
 7. ダブルス（1 側に 2 人の選手がいたときだけ。``doubles`` の選手ごとの本数・陣形・ローテーション・落とされた所）
 8. 速いショット 10 本と、ラリーの一覧の表
 
+基礎打ちの出力先（``drill``）には、``build_drill_report`` で「基礎打ち」の節のレポートを書く（G5）。
+
 ``python -m smash_speed.rally_report <ショットの一覧の出力先>`` で書き出す（``shot_list.analyze_video`` も最後に書き出す）。
 """
 
@@ -26,6 +28,8 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from smash_speed.movement import MOVEMENT_SVG, load_movement
 from smash_speed.rally_stats import END_REASON_LABELS, landing_svg, landing_types, rally_stats
@@ -72,6 +76,8 @@ table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
 th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th { color: var(--ink2); font-weight: 600; }
 td.n { text-align: right; font-variant-numeric: tabular-nums; }
+table.kv td { white-space: normal; }
+table.kv td.n { white-space: nowrap; vertical-align: top; }
 details summary { cursor: pointer; color: var(--ink2); font-size: 0.85rem; margin-top: 8px; }
 @media print {
   body { background: #fff; }
@@ -313,6 +319,125 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{escape(name)} の統計</title><style>{CSS}</style></head>'
             f'<body><main>{"".join(parts)}</main></body></html>')
+
+
+# =============================================================================
+# 基礎打ち（G5。``drill.summarize`` の ``drill_stats.json``）
+# =============================================================================
+DRILL_SIDE_NAMES = {"near_far": {"h": "手前の人", "o": "奥の人"}, "left_right": {"h": "左の人", "o": "右の人"},
+                    "one_near": {"h": "手前の人", "o": "奥の人"}, "one_far": {"h": "手前の人", "o": "奥の人"}}
+
+
+def _drill_kind_label(kind: str | None) -> str:
+    from smash_speed.drill import DRILL_KINDS
+
+    if not kind:
+        return "練習の種類：決めていない"
+    return f"練習の種類：{DRILL_KINDS.get(kind, kind)}"
+
+
+def trend_svg(trend: list[dict[str, Any]], key: str, label: str, fmt: str = "{:.2f}") -> str:
+    """時間の中の変化の折れ線（1 本。横は分、縦は ``key``）。値のない幅は線を切る。"""
+    pts = [(b["t_start"] / 60.0, b[key]) for b in trend]
+    vals = [v for _, v in pts if v is not None]
+    if len(vals) < 2:
+        return ""
+    W, H, L, R, T, B = 420, 170, 46, 12, 12, 26   # スマホの幅（約 320 px）でも目盛りの文字が 10 px ほどになる大きさ
+    x_max = max(max(x for x, _ in pts), 1e-9)
+    lo, hi = min(vals), max(vals)
+    pad = (hi - lo) * 0.15 or abs(hi) * 0.1 or 1.0
+    lo, hi = lo - pad, hi + pad
+
+    def X(x: float) -> float:
+        return L + (W - L - R) * x / x_max
+
+    def Y(v: float) -> float:
+        return T + (H - T - B) * (hi - v) / (hi - lo)
+
+    lines, cur = [], []
+    for x, v in pts:
+        if v is None:
+            if len(cur) > 1:
+                lines.append(cur)
+            cur = []
+        else:
+            cur.append((x, v))
+    if len(cur) > 1:
+        lines.append(cur)
+    paths = "".join('<polyline fill="none" stroke="var(--bar)" stroke-width="2" points="'
+                    + " ".join(f"{X(x):.1f},{Y(v):.1f}" for x, v in ln) + '"/>' for ln in lines)
+    dots = "".join(f'<circle cx="{X(x):.1f}" cy="{Y(v):.1f}" r="3" fill="var(--bar)"><title>{x:.0f} 分：'
+                   f'{escape(fmt.format(v))}</title></circle>' for x, v in pts if v is not None)
+    grid = "".join(f'<line x1="{L}" x2="{W - R}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="var(--grid)"/>'
+                   f'<text x="{L - 6}" y="{Y(v) + 4:.1f}" text-anchor="end" font-size="14" fill="var(--muted)">'
+                   f'{escape(fmt.format(v))}</text>' for v in np.linspace(lo + pad, hi - pad, 3))
+    xt = "".join(f'<text x="{X(m):.1f}" y="{H - 8}" text-anchor="middle" font-size="14" fill="var(--muted)">'
+                 f'{m:.0f} 分</text>' for m in np.unique(np.round(np.linspace(0, x_max, 5))))
+    return (f'<figure style="margin:0 0 10px"><figcaption class="note">{escape(label)}</figcaption>'
+            f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="{escape(label)}">'
+            f'{grid}{paths}{dots}{xt}</svg></figure>')
+
+
+def drill_section(stats: dict[str, Any]) -> str:
+    """「基礎打ち」の節（まとめの数字・テンポ・続いた本数・とぎれ方）と「時間の中の変化」の節。"""
+    names = DRILL_SIDE_NAMES.get(stats.get("sides_split") or "", {"h": "h の側", "o": "o の側"})
+    t, sh = stats["tempo"], stats["streak_hits"]
+    alt = bool(t.get("alternating"))
+    active_min = None if stats.get("active_s") is None else stats["active_s"] / 60.0
+    share = None if stats.get("active_share") is None else 100 * stats["active_share"]
+    tiles = [("打球", f"{stats['n_hits']}", f"1 分あたり {_f(stats.get('hits_per_min'))} 本"),
+             ("打ち合っていた時間", f"{_f(active_min, '{:.1f}')} 分", f"全体の {_f(share)}%"),
+             ("続いた打ち合い", f"{stats['n_streaks']} 回", f"本数の中央値 {_f(sh['median'], '{:g}')}・最長 {_f(sh['max'])}"),
+             ("打つ間隔（テンポ）", f"{_f(t['mean_s' if alt else 'median_s'], '{:.2f}')} 秒",
+              "短い間と長い間が交互なので平均" if alt else f"平均 {_f(t['mean_s'], '{:.2f}')} 秒")]
+    tiles_html = "".join(f'<div class="tile"><div class="k">{escape(k)}</div><div class="v">{escape(v)}</div>'
+                         f'<div class="s">{escape(s)}</div></div>' for k, v, s in tiles)
+    long_share = sh.get("share_10_plus")
+    rows = [["打つ間隔の中央値", f"{_f(t['median_s'], '{:.2f}')} 秒"],
+            ["打つ間隔のばらつき（真ん中の半分の幅）", f"{_f(t['iqr_s'], '{:.2f}')} 秒"],
+            ["打つ間隔のばらつき（平均に対する揺れ）", f"{_f(None if t['cv'] is None else 100 * t['cv'])}%"],
+            ["10 本以上続いた打ち合いの割合", f"{_f(None if long_share is None else 100 * long_share)}%"]]
+    for s in ("h", "o"):
+        v = stats["tempo_by_side"][s]
+        if v["n"]:
+            rows.append([f"{names[s]}が打ってから相手が打つまで（中央値）", f"{_f(v['median_s'], '{:.2f}')} 秒（{v['n']} 回）"])
+    ends = "、".join(f"{k} {v['n']} 回（{100 * v['share']:.0f}%）" for k, v in stats.get("ends", {}).items())
+    words = stats.get("trend_words") or []
+    charts = (trend_svg(stats["trend"], "tempo_s", f"2 分ごとの打つ間隔の{'平均' if alt else '中央値'}（秒。上ほどゆっくり）")
+              + trend_svg(stats["trend"], "streak_hits_median", "2 分ごとの続いた本数の中央値", "{:.0f}")
+              + trend_svg(stats["trend"], "break_rate", "2 分ごとのとぎれる割合（打球 1 本あたり）"))
+    return ('<section><h2>基礎打ち</h2>'
+            f'<p class="note">{escape(_drill_kind_label(stats.get("kind")))}</p>'
+            f'<div class="tiles">{tiles_html}</div>'
+            + '<table class="kv"><tbody>' + "".join(f'<tr><td>{escape(k)}</td><td class="n">{escape(v)}</td></tr>'
+                                                for k, v in rows) + "</tbody></table>"
+            + (f'<p class="note">とぎれ方（画面の上で分かる所だけ）：{escape(ends)}。</p>' if ends else "")
+            + '</section><section><h2>時間の中の変化</h2>'
+            + "".join(f"<p>{escape(w)}。</p>" for w in words)
+            + (charts or '<p class="note">短い動画なので、変化は出していません。</p>')
+            + '<p class="note">言葉は、はじめと終わりの 3 分の 1 ずつを比べたものです。</p></section>')
+
+
+def build_drill_report(stats: dict[str, Any], title: str | None = None) -> str:
+    """基礎打ちのレポート（1 つのファイルで完結する HTML）。"""
+    name = title or (Path(stats["video"]).name if stats.get("video") else "基礎打ちのまとめ")
+    meta = f"作成 {datetime.now().strftime('%Y-%m-%d %H:%M')}・動画の長さ {stats['duration_s'] / 60.0:.1f} 分"
+    parts = [f'<header><p class="meta">基礎打ちのまとめ</p><h1>{escape(name)}</h1>'
+             f'<p class="meta">{escape(meta)}</p></header>',
+             drill_section(stats),
+             '<p class="note">smash-speed で作成。コート合わせなしで、シャトルの検出・打球音・人の枠から出した目安です。'
+             '打球の抜け・見つけすぎがあると、続いた本数とテンポが変わります。</p>']
+    return ('<!doctype html><html lang="ja"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{escape(name)} の基礎打ち</title><style>{CSS}</style></head>'
+            f'<body><main>{"".join(parts)}</main></body></html>')
+
+
+def write_drill_report(out_dir: str | Path, stats: dict[str, Any]) -> Path:
+    """基礎打ちの出力先に ``report.html`` を書く。"""
+    path = Path(out_dir) / REPORT_FILE
+    path.write_text(build_drill_report(stats), encoding="utf-8")
+    return path
 
 
 def write_report(out_dir: str | Path, court: dict[str, Any] | None = None, shots: list[Shot] | None = None,

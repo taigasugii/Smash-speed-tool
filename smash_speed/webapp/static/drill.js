@@ -1,0 +1,206 @@
+// 基礎打ちの解析（動画を選ぶ → 練習の種類を選ぶ → 解析する → まとめと続いた打ち合いの表。ROADMAP v2 の G6）
+// コート合わせはいらない。前の解析が残っていれば、それをすぐ開く
+"use strict";
+
+const LONG = 10;   // 「長く続いた」とみなす本数（drill.LONG_STREAK）
+
+App.views.drill = {
+  title: "基礎打ちの解析",
+  crumb: () => App.meta ? App.meta.name : "",
+  sel: null,   // 選んでいる打ち合い（drill_segments.csv の行）
+
+  async render(el) {
+    if (!requireVideo(el)) return;
+    const r = await api.get("/api/drill");
+    if (!r.ok) { el.appendChild(h(`<div class="card"><p>${esc(r.error)}</p></div>`)); }
+    this.renderStart(el, r);
+    if (!r.ok || !r.done) return;
+    this.renderSummary(el, r);
+    this.renderTable(el, r);
+  },
+
+  leave() { this.unbindKeys(); },
+  unbindKeys() { if (this.keyh) { window.removeEventListener("keydown", this.keyh); this.keyh = null; } },
+
+  // ---- 練習の種類を選んで解析する
+  renderStart(el, r) {
+    const kind = r.kind || "";
+    const when = r.done && r.analysed_at ? new Date(r.analysed_at * 1000).toLocaleString("ja-JP") : "";
+    const card = h(`<div class="card"><h2>${r.done ? "練習の種類と解析" : "基礎打ちを解析する"}</h2>
+      <p class="desc">${r.done
+        ? `${esc(when)} に解析した結果を開いています。練習の種類を変えると、まとめだけをすぐ作り直します（もう一度解析はしません）。`
+        : "2 人で続けて打ち合う練習の動画から、打った数・打つ間隔（テンポ）・何本続いたかを数えます。コート合わせはいりません。"}</p>
+      <div class="field"><label>練習の種類</label>
+        <div class="seg" id="kinds" style="flex-wrap:wrap">${(r.kinds || []).map((k) =>
+          `<button data-v="${esc(k.id)}" class="${k.id === kind ? "on" : ""}">${esc(k.label)}</button>`).join("")}</div></div>
+      <label class="row small" style="gap:6px;margin-top:10px"><input type="checkbox" id="people" checked>
+        どちらが打ったかも分ける（人を探すので、時間が少し長くかかります）</label>
+      <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+        <button class="btn ${r.done ? "" : "primary"}" id="run">${r.done ? "解析し直す" : "解析する"}</button>
+        <span class="muted small" id="kmsg">${kind ? "" : "練習の種類を選んでください（あとから変えられます）。"}</span></div></div>`);
+    el.appendChild(card);
+    let chosen = kind;
+    $$("#kinds button", card).forEach((b) => {
+      b.onclick = async () => {
+        chosen = b.dataset.v;
+        $$("#kinds button", card).forEach((x) => x.classList.toggle("on", x === b));
+        $("#kmsg", card).textContent = "";
+        if (!r.done) return;
+        const q = await api.post("/api/drill/kind", { kind: chosen });
+        if (!q.ok) return toast(q.error, "bad");
+        toast("練習の種類を変えて、まとめを作り直しました", "ok");
+        go("drill");
+      };
+    });
+    $("#run", card).onclick = () => Task.start("drill", { kind: chosen || null, people: $("#people", card).checked }, (okk) => {
+      toast(okk ? "基礎打ちの解析が終わりました" : "解析できませんでした（ログを見てください）", okk ? "ok" : "bad");
+      if (App.current === "drill") go("drill");
+    }, "基礎打ちの解析");
+  },
+
+  // ---- まとめのカード（G5）
+  renderSummary(el, r) {
+    const st = r.stats || {}, tp = st.tempo || {}, sh = st.streak_hits || {}, bs = st.tempo_by_side || {};
+    const kindLabel = ((r.kinds || []).find((k) => k.id === st.kind) || {}).label || "決めていない";
+    const sideName = r.sides && r.sides.split === "left_right" ? { h: "左の人", o: "右の人" } : { h: "手前の人", o: "奥の人" };
+    const kpi = (l, v, unit, s, main = false) => `<div class="kpi ${main ? "main" : ""}"><div class="l">${l}</div>
+      <div class="v">${v}<small>${unit}</small></div><div class="s">${s}</div></div>`;
+    const ends = Object.entries(st.ends || {}).sort((a, b) => b[1].n - a[1].n).map(([k, v]) => `${esc(k)} ${v.n} 回`).join("・");
+    const sides = ["h", "o"].filter((k) => bs[k] && bs[k].median_s != null)
+      .map((k) => `${sideName[k]}が打った後 ${fmt(bs[k].median_s, 2)} 秒`).join("・");
+    const card = h(`<div class="card"><div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+        <h2 style="margin:0;flex:1">まとめ（${esc(kindLabel)}）</h2>
+        <button class="btn sm" id="report">レポートを開く</button></div>
+      <div class="kpis">
+        ${kpi("打つ間隔（テンポ）", fmt(tp.alternating ? tp.mean_s : tp.median_s, 2), "秒",
+          tp.alternating ? "短い間と長い間が交互なので平均" : `まん中の値。平均 ${fmt(tp.mean_s, 2)} 秒`, true)}
+        ${kpi("打った数", st.n_hits ?? "—", "本", `1 分あたり ${fmt(st.hits_per_min, 1)} 本`)}
+        ${kpi("続いた打ち合い", st.n_streaks ?? "—", "回", `まん中 ${sh.median ?? "—"} 本・最長 ${sh.max ?? "—"} 本`)}
+        ${kpi("打ち合っていた時間", fmt((st.active_share || 0) * 100, 0), "%", `${fmt((st.active_s || 0) / 60, 1)} 分 / ${fmt((st.duration_s || 0) / 60, 1)} 分`)}
+      </div>
+      <ul class="small" style="margin:12px 0 0;padding-left:18px">
+        <li>${LONG} 本以上続いた打ち合い：${fmt((sh.share_10_plus || 0) * 100, 0)}%</li>
+        ${sides ? `<li>${sides}</li>` : ""}
+        ${ends ? `<li>終わり方：${ends}</li>` : ""}
+        ${(st.trend_words || []).map((w) => `<li><b>${esc(w)}</b></li>`).join("")}
+      </ul>
+      <p class="muted small" style="margin:8px 0 0">数字は動画から自動で数えた<b>目安</b>です。打った瞬間を見落とすと、打ち合いが途中で切れて短く出ます。</p></div>`);
+    el.appendChild(card);
+    $("#report", card).onclick = () => window.open(`/report/drill?t=${Date.now()}`, "_blank");
+  },
+
+  // ---- 続いた打ち合いの表（G4）。行を押すとその場面へ
+  renderTable(el, r) {
+    const segs = r.segments || [];
+    const sideHead = r.sides && r.sides.split === "left_right" ? "左の人 / 右の人" : "手前の人 / 奥の人";
+    const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+    const card = h(`<div class="card"><h2>続いた打ち合い（${segs.length} 回）</h2>
+      <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。「打った側」は ${esc(sideHead)} の本数です。</p>
+      <div class="seg" id="sort" style="margin-bottom:8px"><button data-v="time">時刻の順</button><button data-v="n">本数の多い順</button></div>
+      <div style="overflow:auto;max-height:60vh"><table class="tbl drill-tbl"><thead><tr><th>始まり</th><th class="r">本数</th>
+        <th class="r">長さ</th><th class="r" title="${esc(sideHead)}">打った側</th><th>終わり方</th></tr></thead><tbody></tbody></table></div>
+      <div id="detail"></div></div>`);
+    el.appendChild(card);
+    const sort = this.sort || "time";
+    $$("#sort button", card).forEach((b) => {
+      b.classList.toggle("on", b.dataset.v === sort);
+      b.onclick = () => { this.sort = b.dataset.v; go("drill"); };
+    });
+    const rows = segs.map((s, i) => ({ ...s, i }));
+    if (sort === "n") rows.sort((a, b) => b.n_hits - a.n_hits);
+    const tb = $("tbody", card);
+    for (const s of rows) {
+      const tr = h(`<tr class="click" data-i="${s.i}"><td>${mmss(s.t_start)}</td><td class="r"><b>${s.n_hits}</b></td>
+        <td class="r">${fmt(s.t_end - s.t_start, 1)} 秒</td><td class="r">${s.n_h + s.n_o ? `${s.n_h} / ${s.n_o}` : "—"}</td>
+        <td>${esc(s.end || "分からない")}</td></tr>`);
+      tr.onclick = () => this.select(card, s.i, true);
+      tb.appendChild(tr);
+    }
+    if (this.sel != null && this.sel < segs.length) this.select(card, this.sel, false);
+  },
+
+  async select(card, i, scroll) {
+    this.sel = i;
+    $$("tbody tr", card).forEach((tr) => tr.classList.toggle("sel", +tr.dataset.i === i));
+    const v = await api.get(`/api/drill_scene?i=${i}`);
+    if (!v.ok || this.sel !== i) { if (!v.ok) toast(v.error, "bad"); return; }
+    const host = $("#detail", card);
+    host.innerHTML = "";
+    this.unbindKeys();
+    const box = h(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+      <h3 style="margin:0 0 6px">${fmt(v.t_start, 1)} 秒から ${v.n_hits} 本続いた打ち合い</h3>
+      <p class="desc"><span style="color:#ea580c">●</span> が見つけたシャトル、<span style="color:#ea580c">線</span> は少し前からの通り道です。
+        「▶ 再生」（キーボードのスペース）で、打ち合いの少し前から終わりまでを繰り返し見られます。止めている間は ← → でコマを送れます。</p>
+      <div id="scene" style="position:relative"></div><div id="step"></div></div>`);
+    host.appendChild(box);
+    if (v.frames.length && v.image_size) this.renderScene(box, v);
+    if (scroll) box.scrollIntoView({ behavior: "smooth", block: "start" });
+  },
+
+  // 場面：コマの画像に、元の画像の大きさの座標で SVG を重ねる（ショットの一覧の場面と同じ見せ方）
+  renderScene(box, v) {
+    const [W, H] = v.image_size, frames = v.frames;
+    let k = 0, playing = 0;
+    const scene = $("#scene", box), step = $("#step", box);
+    scene.innerHTML = `<img style="width:100%;display:block;border-radius:6px;background:#0f172a;aspect-ratio:${W}/${H}">
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%">
+        <polyline id="trail" fill="none" stroke="#ea580c" stroke-width="${W / 400}" opacity=".8"/>
+        <circle id="now" r="${W / 180}" fill="#ea580c" stroke="#fff" stroke-width="${W / 700}" class="hidden"/></svg>`;
+    step.innerHTML = `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+        <button class="btn sm" id="prev">◀ 前のコマ</button><button class="btn sm" id="next">次のコマ ▶</button>
+        <button class="btn sm primary" id="play">▶ 再生</button>
+        <select id="speed" title="再生の速さ"><option value="1">ふつうの速さ</option><option value="0.5">1/2 の速さ</option>
+          <option value="0.25">1/4 の速さ</option></select>
+        <input type="range" id="sl" min="0" max="${frames.length - 1}" value="0" style="flex:1;min-width:120px">
+        <span class="small muted" id="when" style="min-width:150px"></span></div>`;
+    const img = $("img", scene), sl = $("#sl", step), now = $("#now", scene), trail = $("#trail", scene);
+    const hitT = v.hits.map((x) => x[0]);
+    const show = (i) => {
+      k = Math.min(frames.length - 1, Math.max(0, i));
+      const [f, t, x, y] = frames[k];
+      img.src = `/api/frame?i=${f}&w=1280`;
+      sl.value = k;
+      now.classList.toggle("hidden", x == null);
+      if (x != null) { now.setAttribute("cx", x); now.setAttribute("cy", y); }
+      // 通り道：このコマまでの 0.5 秒
+      trail.setAttribute("points", frames.slice(0, k + 1).filter((q) => q[2] != null && q[1] >= t - 0.5).map((q) => `${q[2]},${q[3]}`).join(" "));
+      const n = hitT.filter((ht) => ht <= t + 1e-3).length;
+      $("#when", step).textContent = `${fmt(t, 2)} 秒・${n ? `${n} 本目` : "打つ前"}${x == null ? "・シャトルは見つからず" : ""}`;
+      $("#prev", step).disabled = k === 0;
+      $("#next", step).disabled = k === frames.length - 1;
+    };
+    const speedSel = $("#speed", step), playBtn = $("#play", step);
+    try { speedSel.value = localStorage.getItem("drill.playSpeed") || "1"; } catch { /* 保存できなくても動く */ }
+    speedSel.onchange = () => { try { localStorage.setItem("drill.playSpeed", speedSel.value); } catch { /* 同上 */ } };
+    const loaded = () => (img.complete ? Promise.resolve() : new Promise((r) => { img.onload = img.onerror = () => r(); }));
+    const stop = () => { playing++; playBtn.textContent = "▶ 再生"; };
+    const play = async () => {
+      const id = ++playing;
+      playBtn.textContent = "■ 止める";
+      if (k >= frames.length - 1) k = 0;
+      while (id === playing && box.isConnected) {
+        const t0 = performance.now(), ta = frames[k][1];
+        show(k);
+        await loaded();
+        if (id !== playing || !box.isConnected) return;
+        const end = k >= frames.length - 1, nk = end ? 0 : k + 1;
+        const wait = end ? 700 : (frames[nk][1] - ta) * 1000 / +speedSel.value;
+        await new Promise((r) => setTimeout(r, Math.max(0, wait - (performance.now() - t0))));
+        if (id !== playing) return;
+        k = nk;
+      }
+    };
+    playBtn.onclick = () => { playBtn.blur(); if (playBtn.textContent.startsWith("■")) stop(); else play(); };
+    $("#prev", step).onclick = () => { stop(); show(k - 1); };
+    $("#next", step).onclick = () => { stop(); show(k + 1); };
+    sl.oninput = () => { stop(); show(+sl.value); };
+    this.keyh = (e) => {
+      if (!box.isConnected || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === "ArrowLeft") { stop(); show(k - 1); e.preventDefault(); }
+      if (e.key === "ArrowRight") { stop(); show(k + 1); e.preventDefault(); }
+      if (e.key === " ") { playBtn.click(); e.preventDefault(); }
+    };
+    window.addEventListener("keydown", this.keyh);
+    show(0);
+  },
+};

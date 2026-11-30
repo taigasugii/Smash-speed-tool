@@ -6,6 +6,10 @@
 2. 主点を画像中心に固定し、(log f, rvec, tvec[, k1]) を ``least_squares`` で精緻化する。
 
 床面の点だけでも f を推定できるが、ネットポスト上端など **高さのある点** を加えると安定する。
+ネットの上の帯（白いテープ）の上の点は、コートの横方向のどこかが分からなくてもよい（``net_band``。帯の高さの線
+``net_top_curve`` との画像上の距離を残差にする。ROADMAP v2 の J4）。
+ランドマークの「ネットの中央の上端」（``net_top_center``）も、帯の上に目印がなく左右の真ん中を目で決めにくいので、
+同じように帯の線との距離だけを使う（左右の位置は使わない）。
 チェッカーボードで内部パラメータを事前に求めた場合は、f・主点・歪みを固定して外部パラメータだけを解く。
 """
 
@@ -19,6 +23,39 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from smash_speed.camera import Camera
+
+# ネットの上の端の高さ：支柱（コートの横方向 ±3.05 m）で 1.55 m、中央で 1.524 m（競技規則）。間は放物線で近似する
+NET_POST_HEIGHT_M = 1.55
+NET_CENTER_HEIGHT_M = 1.524
+NET_HALF_WIDTH_M = 3.05
+BAND_LANDMARKS = ("net_top_center",)   # 帯の線との距離だけを使うランドマーク（左右の位置はあてにしない）
+
+
+def net_top_curve(n: int = 61) -> np.ndarray:
+    """ネットの上の端の 3 次元の点 (n, 3) [m]（x = 0、y = −3.05〜3.05）。"""
+    y = np.linspace(-NET_HALF_WIDTH_M, NET_HALF_WIDTH_M, n)
+    z = NET_CENTER_HEIGHT_M + (NET_POST_HEIGHT_M - NET_CENTER_HEIGHT_M) * (y / NET_HALF_WIDTH_M) ** 2
+    return np.c_[np.zeros(n), y, z]
+
+
+def distance_to_polyline(pts: np.ndarray, poly: np.ndarray) -> np.ndarray:
+    """画像の点 (M, 2) から、折れ線 (K, 2) までの距離 (M,) [px]（線分ごとの最短距離の最小）。"""
+    a, b = poly[:-1], poly[1:]
+    ab = b - a
+    L2 = np.maximum(np.sum(ab * ab, axis=1), 1e-12)
+    t = np.clip(np.einsum("mkd,kd->mk", pts[:, None] - a[None], ab) / L2[None], 0.0, 1.0)
+    q = a[None] + t[..., None] * ab[None]
+    d = np.linalg.norm(pts[:, None] - q, axis=2)
+    d = np.where(np.isfinite(d), d, np.inf)
+    return d.min(axis=1)
+
+
+def point_errors(cam: Camera, world: np.ndarray, image: np.ndarray, on_band: np.ndarray) -> np.ndarray:
+    """各点のずれ (N,) [px]。``on_band`` の点は帯の線からの距離、ほかは再投影誤差。"""
+    e = np.linalg.norm(cam.project(world) - image, axis=1)
+    if on_band.any():
+        e[on_band] = distance_to_polyline(image[on_band], cam.project(net_top_curve()))
+    return np.where(np.isfinite(e), e, 1e4)
 
 
 @dataclass
@@ -49,10 +86,12 @@ class CalibrationResult:
     names: list[str]
     world: np.ndarray        # (N, 3) [m]
     image: np.ndarray        # (N, 2) [px]
-    errors_px: np.ndarray    # (N,) 各点の再投影誤差 [px]
+    errors_px: np.ndarray    # (N,) 各点の再投影誤差 [px]（``band_names`` の点は帯の線からの距離）
     method: str
     warnings: list[str] = field(default_factory=list)
     excluded: list[str] = field(default_factory=list)  # クリックの間違いとみなして推定から外した点
+    net_band_px: np.ndarray | None = None   # ネットの上の帯の点の、帯の線からの距離 (M,) [px]（``net_band`` を渡したとき）
+    band_names: list[str] = field(default_factory=list)  # 左右の位置を使わず、帯の線との距離だけを使った点
 
     @property
     def used(self) -> np.ndarray:
@@ -131,13 +170,25 @@ def _pnp(world: np.ndarray, image: np.ndarray, f: float, cx: float, cy: float,
 
 def calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int, height: int,
               intrinsics: Intrinsics | None = None, estimate_k1: bool = False,
-              warn_px: float = 5.0, reject_outliers: bool = True) -> CalibrationResult:
+              warn_px: float = 5.0, reject_outliers: bool = True,
+              net_band: np.ndarray | None = None, center_on_band: bool = True) -> CalibrationResult:
     """ランドマークの対応からカメラを推定する。
 
     ``reject_outliers`` が真なら、ほかの点と明らかに合わない点（別の場所をクリックした点）を
     1 点ずつ外して推定し直す。外した点は ``excluded`` に入り、誤差は最終的なカメラで計算する。
+
+    ``net_band``（選べる高さの手がかり）：ネットの上の帯の上の画像の点 (M, 2) [px]。横方向のどこかは分からなくてよい。
+    帯の高さの線（``net_top_curve``）との画像上の距離を、ランドマークと同じ重みで残差に足す（床の点だけでは、
+    高さの向き（焦点距離とカメラの傾き）の誤差が残る）。内部パラメータを渡したときは使わない。
+
+    ``center_on_band`` が真なら、``net_top_center`` は左右の位置を使わず、帯の線との距離だけを使う（ほかの点が
+    4 点以上あるとき。内部パラメータを渡したときは推定に使わない）。ずれもその距離になり、点の名前は ``band_names`` に入る。
     """
-    res = _calibrate(names, world, image, width, height, intrinsics, estimate_k1, warn_px)
+    band = None if net_band is None or len(net_band) == 0 else np.asarray(net_band, float).reshape(-1, 2)
+    on_band = np.array([center_on_band and n in BAND_LANDMARKS for n in names], bool)
+    if len(on_band) - on_band.sum() < 4:    # ほかの点が足りなければ、ふつうの点として使う
+        on_band[:] = False
+    res = _calibrate(names, world, image, width, height, intrinsics, estimate_k1, warn_px, band, on_band)
     if not reject_outliers:
         return res
     world, image, names = np.asarray(world, float), np.asarray(image, float), list(names)
@@ -146,7 +197,7 @@ def calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int
     excluded: list[str] = []
     while len(names) - len(excluded) >= 7 and len(excluded) < len(names) // 4:
         keep = np.array([n not in excluded for n in names])
-        e = np.linalg.norm(res.camera.project(world) - image, axis=1)
+        e = point_errors(res.camera, world, image, on_band)
         e_keep = np.where(keep, e, -1.0)
         j = int(np.argmax(e_keep))
         med = float(np.median(e[keep & (np.arange(len(e)) != j)]))
@@ -155,19 +206,20 @@ def calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int
         excluded.append(names[j])
         keep[j] = False
         res = _calibrate([n for n, k in zip(names, keep) if k], world[keep], image[keep], width, height,
-                         intrinsics, estimate_k1, warn_px)
+                         intrinsics, estimate_k1, warn_px, band, on_band[keep])
     if not excluded:
         return res
-    errors = np.linalg.norm(res.camera.project(world) - image, axis=1)
-    errors = np.where(np.isfinite(errors), errors, 1e4)
+    errors = point_errors(res.camera, world, image, on_band)
     warns = [f"{n}: 再投影誤差 {errors[names.index(n)]:.0f} px。ほかの点と合わないため、推定から外しました"
              "（別の場所をクリックした可能性があります）。" for n in excluded]
-    return CalibrationResult(res.camera, names, world, image, errors, res.method, warns + res.warnings, excluded)
+    return CalibrationResult(res.camera, names, world, image, errors, res.method, warns + res.warnings, excluded,
+                             res.net_band_px, [n for n, b in zip(names, on_band) if b])
 
 
 def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int, height: int,
                intrinsics: Intrinsics | None = None, estimate_k1: bool = False,
-               warn_px: float = 5.0) -> CalibrationResult:
+               warn_px: float = 5.0, band: np.ndarray | None = None,
+               on_band: np.ndarray | None = None) -> CalibrationResult:
     """すべての点を使ってカメラを推定する（``calibrate`` の本体）。
 
     Args:
@@ -178,20 +230,24 @@ def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: in
         intrinsics: 既知の内部パラメータ（あれば外部パラメータだけ推定）
         estimate_k1: 放射歪み k1 も推定するか（点が多い場合のみ推奨）
         warn_px: 再投影誤差の警告閾値 [px]
+        band: ネットの上の帯の上の画像の点 (M, 2) [px]（``calibrate`` の ``net_band``）
+        on_band: 帯の線との距離だけを使う点 (N,)
     """
     world = np.asarray(world, float)
     image = np.asarray(image, float)
     n = len(world)
+    on_band = np.zeros(n, bool) if on_band is None else on_band
+    pw, pi = world[~on_band], image[~on_band]       # 位置まで使う点
     warnings: list[str] = []
     if n < 4:
         raise ValueError(f"キャリブレーションには4点以上が必要です（現在 {n} 点）")
-    coplanar = is_coplanar(world)
-    if coplanar:
+    coplanar = is_coplanar(pw)
+    if coplanar and band is None and not on_band.any():
         warnings.append("全点が同一平面上にあります。高さのある点（ネットポスト上端など）を加えると焦点距離が安定します。")
 
     if intrinsics is not None:
         dist = np.array([intrinsics.k1, intrinsics.k2, 0, 0])
-        r = _pnp(world, image, intrinsics.f, intrinsics.cx, intrinsics.cy, dist)
+        r = _pnp(pw, pi, intrinsics.f, intrinsics.cx, intrinsics.cy, dist)
         if r is None:
             raise RuntimeError("solvePnP が解けませんでした")
         cam = Camera(intrinsics.f, intrinsics.cx, intrinsics.cy, width, height, r[0], r[1],
@@ -200,9 +256,9 @@ def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: in
     else:
         cx, cy = width / 2, height / 2
         candidates = list(np.geomspace(0.3, 5.0, 60) * max(width, height))
-        if n >= 6 and not coplanar:
+        if len(pw) >= 6 and not coplanar:
             try:
-                K, _, _, _, _, _, _ = cv2.decomposeProjectionMatrix(dlt(world, image))
+                K, _, _, _, _, _, _ = cv2.decomposeProjectionMatrix(dlt(pw, pi))
                 K = K / K[2, 2]
                 f_dlt = float(abs(K[0, 0]) + abs(K[1, 1])) / 2
                 if np.isfinite(f_dlt) and f_dlt > 0:
@@ -211,7 +267,7 @@ def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: in
                 pass
         best = None
         for f in candidates:
-            r = _pnp(world, image, f, cx, cy)
+            r = _pnp(pw, pi, f, cx, cy)
             if r is not None and (best is None or r[2] < best[3]):
                 best = (f, r[0], r[1], r[2])
         if best is None:
@@ -227,23 +283,35 @@ def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: in
             return Camera(np.exp(p[0]), cx, cy, width, height, p[1:4], p[4:7],
                           p[7] if estimate_k1 else 0.0)
 
+        curve = net_top_curve()
+        band_pts = np.concatenate([np.zeros((0, 2)) if band is None else band, image[on_band]])
+
         def resid(p: np.ndarray) -> np.ndarray:
-            uv = unpack(p).project(world)
-            r = (uv - image).ravel()
+            cam_p = unpack(p)
+            r = (cam_p.project(pw) - pi).ravel()
+            if len(band_pts):
+                r = np.r_[r, distance_to_polyline(band_pts, cam_p.project(curve))]
             return np.where(np.isfinite(r), r, 1e4)
 
         p0 = np.r_[np.log(f0), rvec0, tvec0, [0.0] if estimate_k1 else []]
         sol = least_squares(resid, p0, loss="soft_l1", f_scale=warn_px, x_scale="jac")
         cam = unpack(sol.x)
-        method = "pnp_focal_search+lm" + ("+k1" if estimate_k1 else "")
+        method = "pnp_focal_search+lm" + ("+k1" if estimate_k1 else "") + ("+net" if band is not None else "")
 
-    errors = np.linalg.norm(cam.project(world) - image, axis=1)
-    for name, e in zip(names, errors):
+    errors = point_errors(cam, world, image, on_band)
+    for name, e, b in zip(names, errors, on_band):
         if e > warn_px:
-            warnings.append(f"{name}: 再投影誤差 {e:.1f} px（閾値 {warn_px} px）。クリック位置を確認してください。")
+            what = "ネットの上の端の線からのずれ" if b else "再投影誤差"
+            warnings.append(f"{name}: {what} {e:.1f} px（閾値 {warn_px} px）。クリック位置を確認してください。")
     if n <= 5 and intrinsics is None:
         warnings.append("点が5点以下です。誤差が小さく見えても過適合の可能性があります。")
-    return CalibrationResult(cam, list(names), world, image, errors, method, warnings)
+    band_px = None
+    if band is not None:
+        band_px = distance_to_polyline(band, cam.project(net_top_curve()))
+        if intrinsics is not None:
+            warnings.append("内部パラメータを固定したので、ネットの上の帯の点は使っていません。")
+    return CalibrationResult(cam, list(names), world, image, errors, method, warnings, net_band_px=band_px,
+                             band_names=[n for n, b in zip(names, on_band) if b])
 
 
 def intrinsics_from_checkerboard(images: list[np.ndarray], pattern: tuple[int, int],
