@@ -169,6 +169,7 @@ AFTER_SPEED = 0.3          # 直後に写ったシャトルの速さ（画像の
 LANDED_GAP_S = 0.3         # 直後に写らず、直前に写っていたシャトルが音よりこれだけ前に消えていれば、床に落ちた音
 NEAR_S = 0.15              # 音のこれだけ前・後にシャトルが写っていて ``AFTER_SPEED`` より速ければ、飛んでいる球を打った音として残す [s]
 ENTER_GAP_S = 0.4          # 画面に入ってきたばかりのシャトルの打球が、強い打球音のこれだけ後なら、その打球の球が写っただけ [s]
+GAP_NEEDS_AUDIO = True     # 途切れた所の向きの変化（track_gap）は、打球音と組になったものだけ残す
 SPLIT_SCORE = 1.8          # 向きの変化がこれより小さく、
 SPLIT_AUDIO = 0.5          # 打球音も中央値のこの倍より弱い打球で、
 SPLIT_RATIO = 1.6          # 前後の打球の間がふだんの打球の間（近くの中央値）のこの倍より短ければ、1 つの間を割った偽の打球とみなす
@@ -182,7 +183,7 @@ def drop_weak_hits(hits: list[Hit], det: pd.DataFrame, frame_size: tuple[int, in
                    after_speed: float = AFTER_SPEED, landed_gap_s: float = LANDED_GAP_S,
                    near_s: float = NEAR_S, edge_margin: float = EDGE_MARGIN, enter_gap_s: float = ENTER_GAP_S,
                    enter_ratio: float = ENTER_RATIO, split_score: float = SPLIT_SCORE, split_audio: float = SPLIT_AUDIO,
-                   split_ratio: float = SPLIT_RATIO) -> list[Hit]:
+                   split_ratio: float = SPLIT_RATIO, gap_needs_audio: bool = GAP_NEEDS_AUDIO) -> list[Hit]:
     """手がかりの弱い打球を外す。
 
     - 打球音だけの打球（``method`` が audio）で、前後 ``still_window_s`` にシャトルが画像の幅の ``still_span`` より広く動いていない
@@ -194,6 +195,8 @@ def drop_weak_hits(hits: list[Hit], det: pd.DataFrame, frame_size: tuple[int, in
       画面の外：高いクリア・画面の外の人）なら残す。
     - 打球音と組になった軌道の時刻の前 ``near_s`` にシャトルが写っていない（画面に入ってきたばかりの）打球で、前の打球が
       ``enter_gap_s`` 以内にあり、その打球音が ``enter_ratio`` 倍以上強いもの（画面の外で打った球が入ってきただけ。IMG_5289 の手前の人）。
+    - ``gap_needs_audio`` なら、シャトルが途切れた所の向きの変化（``method`` が track_gap）で打球音のないもの（見えない間に
+      別の物に移った軌道など）。
     - 打球音と組になった向きの変化が ``weak_score`` より小さく（しきい値を下げて見つけたもの）、打球音も中央値の ``weak_audio`` 倍より弱いもの。
 
     - 最後に、直前にシャトルが写っている向きの変化で、変化が ``split_score`` より小さく打球音も中央値の ``split_audio`` 倍より弱く、
@@ -258,6 +261,8 @@ def drop_weak_hits(hits: list[Hit], det: pd.DataFrame, frame_size: tuple[int, in
         if quiet and still_span > 0 and span(h.t) < still_span and not flying(h.t):
             continue
         if quiet and not_struck(h.t):
+            continue
+        if gap_needs_audio and h.method == "track_gap" and h.audio_strength <= 0:
             continue
         if (weak_score > 0 and h.method == "audio+track" and h.score < weak_score
                 and h.audio_strength < weak_audio * median):

@@ -101,6 +101,14 @@ def test_weak_turn_that_splits_one_interval_is_dropped():
     assert 4.3 in [h.t for h in drop_weak_hits(_rally(1.0, 12) + [mid], det, SIZE, split_ratio=0)]
 
 
+def test_turn_across_a_gap_needs_a_sound():
+    # シャトルが途切れた所の向きの変化は、打球音がなければ外す（音のある動画だけ）
+    det = _det(20.0, _flight(1.0, 12))
+    gap = Hit(9.0, method="track_gap", score=1.9, t_track=9.0)
+    assert 9.0 not in [h.t for h in drop_weak_hits(_rally(1.0, 12) + [gap], det, SIZE)]
+    assert 9.0 in [h.t for h in drop_weak_hits(_rally(1.0, 12) + [gap], det, SIZE, gap_needs_audio=False)]
+
+
 def test_nothing_is_dropped_without_enough_sounds():
     det = _det(10.0, [])
     hits = [Hit(1.0 + k, method="audio", audio_strength=30.0) for k in range(5)]
