@@ -89,6 +89,18 @@ def test_shuttle_entering_after_a_loud_offscreen_hit_is_the_same_hit():
     assert [h.t for h in drop_weak_hits(later, det2, SIZE)][-1] == 14.6
 
 
+def test_weak_turn_that_splits_one_interval_is_dropped():
+    # 打ち合いの間（0.6 秒）の途中の弱い向きの変化と弱い音は、前後の打球の間がふだんの間とほぼ同じなので外す
+    det = _det(20.0, _flight(1.0, 12))
+    mid = Hit(4.3, method="audio+track", score=1.4, audio_strength=15.0, t_track=4.3)
+    out = drop_weak_hits(_rally(1.0, 12) + [mid], det, SIZE)
+    assert 4.3 not in [h.t for h in out] and len(out) == 12
+    # 音が強ければ残す。決まりを使わなければ残す
+    loud = Hit(4.3, method="audio+track", score=1.4, audio_strength=60.0, t_track=4.3)
+    assert 4.3 in [h.t for h in drop_weak_hits(_rally(1.0, 12) + [loud], det, SIZE)]
+    assert 4.3 in [h.t for h in drop_weak_hits(_rally(1.0, 12) + [mid], det, SIZE, split_ratio=0)]
+
+
 def test_nothing_is_dropped_without_enough_sounds():
     det = _det(10.0, [])
     hits = [Hit(1.0 + k, method="audio", audio_strength=30.0) for k in range(5)]
