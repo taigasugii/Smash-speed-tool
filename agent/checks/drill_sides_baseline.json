@@ -19,8 +19,8 @@
   ],
   "expected": {
    "n_true": 58,
-   "side_n": 55,
-   "side_correct": 54
+   "side_n": 57,
+   "side_correct": 56
   }
  },
  "IMG_5288": {
@@ -32,7 +32,7 @@
   "expected": {
    "n_true": 55,
    "side_n": 53,
-   "side_correct": 50
+   "side_correct": 51
   }
  },
  "IMG_5289": {

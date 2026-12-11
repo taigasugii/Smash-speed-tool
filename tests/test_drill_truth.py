@@ -113,6 +113,10 @@ def test_clean_drops_near_duplicates_and_weak_moved_hits():
             Hit(6.44, method="audio+track", score=3.0, audio_strength=40.0)]  # 打ち合いの速い 2 本は残す
     assert [h.t for h in clean_drill_hits(hits)] == [1.08, 3.0, 4.0, 5.1, 6.0, 6.44]
     assert clean_drill_hits([]) == []
+    # 音と時刻が合わない弱い変化でも、打球音が中央値の 2 倍以上なら残す（強い音の球出し。G2d）
+    loud = hits + [Hit(7.00, method="track", score=1.1, audio_strength=120.0)]
+    assert 7.0 in [h.t for h in clean_drill_hits(loud)]
+    assert 7.0 not in [h.t for h in clean_drill_hits(loud, loud_moved=0.0)]
 
 
 def test_truth_files_are_consistent():

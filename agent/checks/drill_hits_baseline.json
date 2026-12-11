@@ -7,7 +7,7 @@
   ],
   "expected": {
    "n_true": 80,
-   "n_found": 96,
+   "n_found": 86,
    "tp": 80,
    "off_true": 0,
    "off_tp": 0
@@ -21,8 +21,8 @@
   ],
   "expected": {
    "n_true": 58,
-   "n_found": 82,
-   "tp": 55,
+   "n_found": 69,
+   "tp": 57,
    "off_true": 0,
    "off_tp": 0
   }
@@ -35,7 +35,7 @@
   ],
   "expected": {
    "n_true": 55,
-   "n_found": 70,
+   "n_found": 60,
    "tp": 53,
    "off_true": 0,
    "off_tp": 0
@@ -49,7 +49,7 @@
   ],
   "expected": {
    "n_true": 30,
-   "n_found": 61,
+   "n_found": 53,
    "tp": 26,
    "off_true": 27,
    "off_tp": 22

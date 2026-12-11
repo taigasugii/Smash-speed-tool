@@ -90,30 +90,35 @@ def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] 
     """絞り込んだ検出と打球音から打球を見つける（``hits.find_hits``。コート合わせがないので、打った側は空欄）。
 
     練習は続けて打つので、``rally_gap_s`` は既定のまま。打った側をそろえる単位は G3 で決める。
-    見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を、``drop_floor_bounces`` で床に落ちた音を外す。
+    見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を、``drop_floor_bounces`` で床に落ちた音を、
+    ``drop_weak_hits`` でシャトルの動きのない打球音と飛んでいる途中の弱い変化を外す。
     """
     base = dict(DRILL_HIT_KWARGS)
     if not onsets:
         del base["min_track_score"]   # 音がなければ軌道の変化だけが手がかりなので、しきい値を上げない
     hits = clean_drill_hits(find_hits(det, fps, onsets, camera=None, frame_size=frame_size, **{**base, **kw}))
-    return drop_floor_bounces(hits, det)
+    return drop_weak_hits(drop_floor_bounces(hits, det), det, frame_size)
 
 
 # 練習の打球の後始末（G2b。練習の動画 2 本のコマで決めた正解 135 本で、再現率 0.985 のまま適合率 0.675 → 0.801。
 # 合成の斜めのカメラ 4 種類 × 3 場面では、雑音なし 0.962・0.988 → 0.962・0.994、既定の雑音 0.781・0.754 → 0.766・0.807）
 MIN_HIT_GAP_S = 0.25       # これより近い 2 本は同じ打球（正解の打球の間は、実動画で 0.44 秒、合成で 0.27 秒より長い）
 MIN_MOVED_SCORE = 1.5      # 打球音と時刻が合わず軌道の時刻にした打球を残す、向きの変化の大きさ
+LOUD_MOVED = 2.0           # ただし打球音の強さが、打球音の中央値のこの倍以上なら残す（0 なら使わない。G2d）
 
 
 def clean_drill_hits(hits: list[Hit], min_gap_s: float = MIN_HIT_GAP_S,
-                     min_moved_score: float = MIN_MOVED_SCORE) -> list[Hit]:
+                     min_moved_score: float = MIN_MOVED_SCORE, loud_moved: float = LOUD_MOVED) -> list[Hit]:
     """``find_hits`` の結果から、練習で多い見つけすぎを外す。
 
     - 打球音と組になったが時刻が合わず、軌道の時刻にした打球（``method`` が track で音の強さがある）は、向きの変化が
       ``min_moved_score`` より小さければ外す（音のない軌道の変化にかける ``min_track_score`` を通っていない弱いもの）。
+      打球音が中央値の ``loud_moved`` 倍以上なら残す（強い音の球出し）。
     - ``min_gap_s`` より近い打球は 1 本にする。向きの変化と打球音がそろった方、次に音の強い方、変化の大きい方を残す。
     """
-    cand = [h for h in hits if not (h.method == "track" and h.audio_strength > 0 and h.score < min_moved_score)]
+    heard = [h.audio_strength for h in hits if h.audio_strength > 0]
+    loud = loud_moved * float(np.median(heard)) if loud_moved > 0 and heard else float("inf")
+    cand = [h for h in hits if not (h.method == "track" and 0 < h.audio_strength < loud and h.score < min_moved_score)]
     keep: list[Hit] = []
     for h in sorted(cand, key=lambda h: (h.method == "audio+track" and h.score >= 1.0, h.audio_strength, h.score),
                     reverse=True):
@@ -151,6 +156,128 @@ def drop_floor_bounces(hits: list[Hit], det: pd.DataFrame, quantile: float = FLO
     floor_y = float(np.quantile(strong, quantile))
     return [h for h, q in zip(hits, heights)
             if q is None or q <= floor_y or h.audio_strength >= weak_audio * median]
+
+
+# シャトルの動きのない打球音・飛んでいる途中の弱い向きの変化を外す（G2d。練習の動画 4 本の前半の区間で選んだ。JOURNAL）
+STILL_WINDOW_S = 1.0       # 打球音だけの打球の前後これだけの間の、シャトルの写る広がりを見る [s]
+STILL_SPAN = 0.15          # その広がりが画像の幅のこの割合より狭ければ、シャトルが打ち合いで飛んでいない
+STILL_AUDIO = 1.5          # ただし打球音の強さが動画の中の中央値のこの倍以上なら残す（打つ人が画面の外の打球）
+WEAK_SCORE = 1.0           # 打球音の近くで、しきい値を下げて見つけた向きの変化（``find_hits`` の weak_scale）がこれより小さく、
+WEAK_AUDIO = 1.0           # 打球音の強さも中央値のこの倍より弱ければ、飛んでいる途中の変化と隣のコートの音とみなす
+AFTER_WINDOW_S = 0.5       # 打球音だけの打球の直後・直前これだけの間のシャトルの動きを見る [s]
+AFTER_SPEED = 0.3          # 直後に写ったシャトルの速さ（画像の幅 / 秒）がこれより遅ければ、打たれて飛んだ球ではない（落ちる・拾い上げる）
+LANDED_GAP_S = 0.3         # 直後に写らず、直前に写っていたシャトルが音よりこれだけ前に消えていれば、床に落ちた音
+NEAR_S = 0.15              # 音のこれだけ前・後にシャトルが写っていて ``AFTER_SPEED`` より速ければ、飛んでいる球を打った音として残す [s]
+ENTER_GAP_S = 0.4          # 画面に入ってきたばかりのシャトルの打球が、強い打球音のこれだけ後なら、その打球の球が写っただけ [s]
+SPLIT_SCORE = 1.8          # 向きの変化がこれより小さく、
+SPLIT_AUDIO = 0.5          # 打球音も中央値のこの倍より弱い打球で、
+SPLIT_RATIO = 1.6          # 前後の打球の間がふだんの打球の間（近くの中央値）のこの倍より短ければ、1 つの間を割った偽の打球とみなす
+ENTER_RATIO = 2.0          # 「強い」は、前の打球音がこの倍以上
+EDGE_MARGIN = 0.05         # 音の前後で最も近く写ったシャトルが画像の端からこの割合（長い辺の）以内なら、画面の外で打った球として残す
+
+
+def drop_weak_hits(hits: list[Hit], det: pd.DataFrame, frame_size: tuple[int, int], still_window_s: float = STILL_WINDOW_S,
+                   still_span: float = STILL_SPAN, still_audio: float = STILL_AUDIO, weak_score: float = WEAK_SCORE,
+                   weak_audio: float = WEAK_AUDIO, after_window_s: float = AFTER_WINDOW_S,
+                   after_speed: float = AFTER_SPEED, landed_gap_s: float = LANDED_GAP_S,
+                   near_s: float = NEAR_S, edge_margin: float = EDGE_MARGIN, enter_gap_s: float = ENTER_GAP_S,
+                   enter_ratio: float = ENTER_RATIO, split_score: float = SPLIT_SCORE, split_audio: float = SPLIT_AUDIO,
+                   split_ratio: float = SPLIT_RATIO) -> list[Hit]:
+    """手がかりの弱い打球を外す。
+
+    - 打球音だけの打球（``method`` が audio）で、前後 ``still_window_s`` にシャトルが画像の幅の ``still_span`` より広く動いていない
+      もの（落ちた球・拾う所・隣のコートの音）。音の前後 ``near_s`` に速く飛ぶシャトルが写っていれば残す（直前・直後のほかの点が
+      写っていない打球）。打球音が中央値の ``still_audio`` 倍以上なら残す。
+    - 打球音だけの打球で、直後 ``after_window_s`` に写ったシャトル（3 点以上）が ``after_speed`` より遅いもの（落ちる球・拾い上げる球）。
+      直後に写らず、直前に写っていたシャトルが音の ``landed_gap_s`` より前に消えたもの（床に落ちて止まった音）。
+      打球音が中央値の ``still_audio`` 倍以上か、音の前後で最も近く写ったシャトルが画像の端から ``edge_margin`` 以内（打つ所が
+      画面の外：高いクリア・画面の外の人）なら残す。
+    - 打球音と組になった軌道の時刻の前 ``near_s`` にシャトルが写っていない（画面に入ってきたばかりの）打球で、前の打球が
+      ``enter_gap_s`` 以内にあり、その打球音が ``enter_ratio`` 倍以上強いもの（画面の外で打った球が入ってきただけ。IMG_5289 の手前の人）。
+    - 打球音と組になった向きの変化が ``weak_score`` より小さく（しきい値を下げて見つけたもの）、打球音も中央値の ``weak_audio`` 倍より弱いもの。
+
+    - 最後に、直前にシャトルが写っている向きの変化で、変化が ``split_score`` より小さく打球音も中央値の ``split_audio`` 倍より弱く、
+      前の打球から次の打球までが、近くの打球の間の中央値の ``split_ratio`` 倍より短いもの（打ち合いの 1 つの間を割った、飛んでいる途中の変化）。
+
+    打球音のある打球が 10 本に満たなければ、何も外さない（中央値が決まらない）。``still_span``・``weak_score``・``after_speed``・
+    ``landed_gap_s`` が 0 なら、その決まりは使わない。
+    """
+    heard = [h.audio_strength for h in hits if h.audio_strength > 0]
+    if len(heard) < 10:
+        return hits
+    median = float(np.median(heard))
+    v = det[(det.visible > 0) & det.x_px.notna()].sort_values("timestamp")
+    t, uv = v.timestamp.to_numpy(float), v[["x_px", "y_px"]].to_numpy(float)
+    width, height = float(frame_size[0]), float(frame_size[1])
+
+    def off_view(tc: float) -> bool:
+        """音の直前・直後に最も近く写ったシャトルが、画像の端の近く（画面の外から入った・外へ出た球）。"""
+        if edge_margin <= 0:
+            return False
+        m = edge_margin * max(width, height)
+        for k in (np.flatnonzero((t >= tc - still_window_s) & (t < tc))[-1:],
+                  np.flatnonzero((t > tc) & (t <= tc + still_window_s))[:1]):
+            for x, y in uv[k]:
+                if min(x, width - x, y, height - y) < m:
+                    return True
+        return False
+
+    def span(tc: float) -> float:
+        i, j = np.searchsorted(t, [tc - still_window_s, tc + still_window_s])
+        if j <= i:
+            return 0.0
+        p = uv[i:j]
+        return float(np.linalg.norm(p.max(0) - p.min(0))) / width
+
+    def speed(k: np.ndarray) -> float:
+        if len(k) < 2 or len(np.unique(t[k])) < 2:
+            return 0.0
+        return float(np.linalg.norm(np.polyfit(t[k], uv[k], 1)[0])) / width
+
+    def flying(tc: float) -> bool:
+        """音の直前か直後に、速く飛ぶシャトルが写っている。"""
+        b = np.flatnonzero((t >= tc - near_s) & (t < tc))
+        a = np.flatnonzero((t > tc) & (t <= tc + near_s))
+        return any(len(k) >= 2 and speed(k[-5:] if k is b else k[:5]) >= after_speed for k in (b, a))
+
+    def not_struck(tc: float) -> bool:
+        """直後のシャトルが遅い、または直前に写っていたシャトルが音より前に消えた（打たれて飛んでいない）。"""
+        a = np.flatnonzero((t > tc) & (t <= tc + after_window_s))
+        if len(a) >= 3:
+            return after_speed > 0 and speed(a[:5]) < after_speed
+        b = np.flatnonzero((t >= tc - after_window_s) & (t < tc))
+        return len(b) >= 3 and len(a) == 0 and landed_gap_s > 0 and tc - float(t[b[-1]]) > landed_gap_s
+
+    out: list[Hit] = []
+    for h in sorted(hits, key=lambda h: h.t):
+        if (enter_gap_s > 0 and h.method == "audio+track" and h.t_track is not None and out
+                and h.t - out[-1].t < enter_gap_s and out[-1].audio_strength >= enter_ratio * h.audio_strength
+                and not np.any((t >= h.t_track - near_s) & (t < h.t_track - 1e-6))):
+            continue
+        quiet = h.method == "audio" and h.audio_strength < still_audio * median and not off_view(h.t)
+        if quiet and still_span > 0 and span(h.t) < still_span and not flying(h.t):
+            continue
+        if quiet and not_struck(h.t):
+            continue
+        if (weak_score > 0 and h.method == "audio+track" and h.score < weak_score
+                and h.audio_strength < weak_audio * median):
+            continue
+        out.append(h)
+    if split_ratio <= 0 or len(out) < 5:
+        return out
+    tt = np.array([h.t for h in out])
+    gaps = np.diff(tt)
+    keep = np.ones(len(out), bool)
+    for k in range(1, len(out) - 1):
+        h = out[k]
+        if not (h.method != "audio" and h.score < split_score and h.audio_strength < split_audio * median
+                and h.t_track is not None and np.any((t >= h.t_track - near_s) & (t < h.t_track - 1e-6))):
+            continue
+        near = gaps[max(0, k - 5):k + 5]
+        near = near[near < 2.5]     # 打ち合いの中の間だけ
+        if len(near) >= 3 and tt[k + 1] - tt[k - 1] < split_ratio * float(np.median(near)):
+            keep[k] = False
+    return [h for h, ok in zip(out, keep) if ok]
 
 
 def hits_table(hits: list[Hit]) -> pd.DataFrame:
