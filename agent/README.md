@@ -51,7 +51,7 @@
    {"main_repo": "C:\\Users\\Public\\Claude\\smash-speed", "videos_dir": "C:\\Users\\<ユーザー名>\\Downloads\\Badminton解析用", "notify_url": ""}
    ```
    `notify_url` に ntfy.sh などの URL を入れると、1 回終わるごとにスマホへ通知する。その場合、課題名と要約がそのサービスに送られる。
-4. 品質チェックが動くことを確かめる（テストを含めて 25〜30 分ほどかかる）。
+4. 品質チェックが動くことを確かめる（テストを含めて 15 分ほど。テストとチェックを 8 個ずつ並べて動かす）。
    ```
    .venv\Scripts\python.exe agent\eval_gate.py
    ```
