@@ -6,8 +6,8 @@
 ## 動かし方
 
 - 環境：`.venv\Scripts\python.exe`（`pip install -e .[dev]`）。Python 3.11 以上。
-- テスト：`.venv\Scripts\python.exe -m pytest -q`（約 3 分）
-- 品質チェック（テスト + 合成データでの速度精度）：`.venv\Scripts\python.exe agent\eval_gate.py`（約 5 分）
+- テスト：`.venv\Scripts\python.exe -m pytest -q`（約 30 分。品質チェックの中ではファイルを並べて約 8 分）
+- 品質チェック（テスト + 合成データでの速度精度）：`.venv\Scripts\python.exe agent\eval_gate.py`（約 13 分。8 個ずつ並べる。`--jobs 1` で 1 つずつ・約 40 分）
 - GUI：`.venv\Scripts\python.exe -m smash_speed.webapp`（`smash-speed-gui.bat`）
 
 ## 決まりごと
