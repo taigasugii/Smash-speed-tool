@@ -60,8 +60,9 @@ from smash_speed.rally_stats import write_stats
 from smash_speed.repro import run_metadata
 from smash_speed.rally_fit import JointOptions, fit_rallies
 from smash_speed.fit_batch import gate_session
-from smash_speed.shot_fit import (ShotFit, ShotPriors, _parallel_map, fit_shots, joint_job, pool_active, pool_executor,
-                                  resolve_backend, shot_fits_to_shots, worker_env, worker_pool)
+from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_map, abandon_pool, fit_shots, iter_done,
+                                  joint_job, pool_active, pool_executor, resolve_backend, shot_fits_to_shots, worker_env,
+                                  worker_pool)
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                write_shots)
@@ -490,24 +491,7 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                     by_group[g] = to_shots(g, part[g][0])
                     _rally_progress(progress, g, len(groups), by_group[g], len(by_group))
 
-            left = chunks
-            if len(chunks) > 1:
-                from concurrent.futures import as_completed
-                from concurrent.futures.process import BrokenProcessPool
-
-                got: set[int] = set()
-                try:
-                    with worker_env():
-                        futs = {pool_executor().submit(_fit_groups, fit_args, c, rally_threads): k
-                                for k, c in enumerate(chunks)}
-                    for fut in as_completed(futs):
-                        done(fut.result())
-                        got.add(futs[fut])
-                    left = []
-                except (BrokenProcessPool, OSError):  # プロセスを使えなければ、残りをこのプロセスで
-                    left = [c for k, c in enumerate(chunks) if k not in got]
-            for c in left:
-                done(_fit_groups(fit_args, c, rally_threads))
+            _fit_chunks(fit_args, chunks, rally_threads, done, progress)
         elif n_threads > 1:
             from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -560,6 +544,52 @@ def _balanced_chunks(sizes: list[int], n: int) -> list[list[int]]:
         out[k].append(g)
         load[k] += sizes[g]
     return [sorted(c) for c in out if c]
+
+
+def _fit_chunks(fit_args: tuple, chunks: list[list[int]], rally_threads: int,
+                done: Callable[[dict[int, tuple[list[ShotFit], dict[str, Any]]]], None],
+                progress: Callable[[str], None] = print, fit_groups: Callable[..., Any] | None = None) -> None:
+    """ラリーの組 ``chunks`` を、``worker_pool`` のプロセスに 1 組ずつ渡して ``_fit_groups`` で当てはめ、終わった組から
+    ``done`` に渡す。プロセスで計算できなかった組は、このプロセスで計算し直す（止まらないように）：
+
+    - 子のプロセスが落ちた・組を使えない（``BrokenProcessPool``・``OSError``）→ 残りの組を全部
+    - 子の中で例外が出た → その組だけ（ここでも出たら、その例外で終わる）
+    - 子が結果を返さないまま計算していない（``shot_fit.PoolStalled``）→ 子を終わらせ、残りの組を全部（この先は 1 つずつ）
+    """
+    from concurrent.futures.process import BrokenProcessPool
+
+    fit_groups = fit_groups or _fit_groups
+    left = list(range(len(chunks)))
+    ex = pool_executor() if len(chunks) > 1 else None
+    if ex is not None:
+        try:
+            with worker_env():
+                futs = {ex.submit(fit_groups, fit_args, c, rally_threads): k for k, c in enumerate(chunks)}
+            for fut in iter_done(ex, futs):
+                k = futs[fut]
+                try:
+                    part = fut.result()
+                except BrokenProcessPool:
+                    raise
+                except Exception as e:  # noqa: BLE001（このプロセスでやり直す）
+                    progress(f"[注意] ラリー {_rally_names(chunks[k])} の当てはめが別のプロセスで失敗しました"
+                             f"（{type(e).__name__}: {e}）。このプロセスで計算し直します")
+                    continue
+                done(part)
+                left.remove(k)
+        except (BrokenProcessPool, OSError) as e:  # プロセスを使えなければ、残りをこのプロセスで
+            if left and isinstance(e, BrokenProcessPool):
+                progress(f"[注意] 当てはめのプロセスが途中で終わりました（{e}）。残りのラリー {len(left)} 組を"
+                         "このプロセスで計算します")
+        except PoolStalled as e:
+            abandon_pool(ex)
+            progress(f"[注意] {e}。プロセスを止めて、残りのラリー {len(left)} 組をこのプロセスで計算します")
+    for k in left:
+        done(fit_groups(fit_args, chunks[k], rally_threads))
+
+
+def _rally_names(gids: list[int]) -> str:
+    return "・".join(str(g + 1) for g in gids[:5]) + ("…" if len(gids) > 5 else "")
 
 
 def _fit_groups(fit_args: tuple, gids: list[int], rally_threads: int

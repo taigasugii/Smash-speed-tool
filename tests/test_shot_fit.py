@@ -224,6 +224,9 @@ def test_broken_pool_falls_back_one_by_one(monkeypatch):
         def map(self, *a):
             raise BrokenProcessPool("test")
 
+        def submit(self, *a):
+            raise BrokenProcessPool("test")
+
     monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
     monkeypatch.setattr(shot_fit, "_shared_pool", [Broken(), 2])
     assert shot_fit.pool_active()

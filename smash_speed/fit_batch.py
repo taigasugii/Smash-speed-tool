@@ -31,7 +31,9 @@ CPU の numpy より速くならない（``docs/speed.md`` の F3e）。その�
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
 from typing import Any, Generator, Sequence
 
 import numpy as np
@@ -51,6 +53,10 @@ except ImportError:  # scipy の中の名前が変わったら、1 つずつの�
 # 時間の刻み。1 秒まで 145 刻み。``physics.simulate``（DOP853）との位置の差は、初速 2〜170 m/s・2.5 秒までで最大 0.0007 mm。
 # 刻みを 2 倍（1 ms・0.08・40 ms）にすると積分は 2 倍速いが、差が 0.011 mm になり、別の物の検出が混ざって当てはまらない
 # ショット（最適化が収束しない）の結果がより大きく揺れて、となりのショットの打点・打った時刻にも及ぶ（docs/speed.md の F3e）
+# ``BatchGate`` で、待っているスレッドのほかに仕事をしているスレッドがなく、来るはずの仕事も来ないまま
+# これだけ何も変わらなければ、待っている当てはめをそのまま計算する（数え方が実際のスレッドとずれても止まらないように。
+# まとめ方が変わっても結果は同じ。ROADMAP の提案「ショットの一覧の当てはめがまれに止まる」）
+GATE_GRACE_S = 2.0
 STEP_MIN_S = 5e-4      # 打った直後の刻み [s]
 STEP_GROWTH = 0.04     # 刻み ÷ 打ってからの時間
 STEP_MAX_S = 0.02      # 刻みの上限 [s]（遅くなった後は重力の時間 v_t / g ≈ 0.7 s で変わる）
@@ -608,6 +614,8 @@ class BatchGate:
     ``n_tasks`` 個の仕事（ラリー）を ``n_threads`` 個のスレッドで進める。仕事の始めに ``enter``、終わりに ``leave`` を呼ぶ。
     始まるはずの仕事が全部 ``enter`` し、``enter`` した仕事が全部 ``fit_trajectories`` で待つか ``leave`` したら、
     待っている当てはめをまとめて計算する（最後に来たスレッドが計算する）。結果は 1 つずつ解いたときと同じ。
+    ``enter`` した仕事が全部待っているのに、来るはずの仕事が ``GATE_GRACE_S`` 秒来なければ、待たずに計算する
+    （``n_forced`` に数える）。
     """
 
     def __init__(self, n_threads: int = 1, n_tasks: int = 1) -> None:
@@ -616,6 +624,9 @@ class BatchGate:
         self._waiting: list[dict[str, Any]] = []
         self._expected = max(0, min(n_threads, n_tasks))   # まだ ``enter`` していない、すぐに始まるはずの仕事
         self._unstarted = max(0, n_tasks)
+        self._running = 0                 # いま計算しているまとめの数
+        self._changed = time.monotonic()  # 最後に様子が変わった時刻
+        self.n_forced = 0                 # 来るはずの仕事を待たずに計算した回数
 
     def member(self) -> bool:
         with self._cv:
@@ -626,6 +637,7 @@ class BatchGate:
             self._members.add(threading.get_ident())
             self._expected = max(0, self._expected - 1)
             self._unstarted = max(0, self._unstarted - 1)
+            self._changed = time.monotonic()
 
     def leave(self) -> None:
         with self._cv:
@@ -633,6 +645,7 @@ class BatchGate:
             # 空いたスレッドが次の仕事を始める。ただし、まだ始まっていない仕事の数より多くは待たない
             # （2 つのスレッドが続けて抜けて残りの仕事が 1 つのとき、2 つ待つと来ない仕事を待ち続けて止まる）
             self._expected = min(self._expected + 1, self._unstarted)
+            self._changed = time.monotonic()
             self._cv.notify_all()
         self._maybe_run()
 
@@ -640,19 +653,38 @@ class BatchGate:
         slot: dict[str, Any] = {"jobs": jobs, "out": None}
         with self._cv:
             self._waiting.append(slot)
+            self._changed = time.monotonic()
         self._maybe_run()
-        with self._cv:
-            while slot["out"] is None:
-                self._cv.wait()
+        while True:
+            with self._cv:
+                while slot["out"] is None and not self._stuck():
+                    self._cv.wait(GATE_GRACE_S / 4)
+                if slot["out"] is not None:
+                    break
+            self._maybe_run(force=True)
         if isinstance(slot["out"], BaseException):
             raise slot["out"]
         return slot["out"]
 
-    def _maybe_run(self) -> None:
+    def _stuck(self) -> bool:
+        """``enter`` した仕事が全部待っていて、来るはずの仕事が ``GATE_GRACE_S`` 秒来ていない（``_cv`` を持って呼ぶ）。"""
+        return (bool(self._waiting) and not self._running and len(self._waiting) >= len(self._members)
+                and time.monotonic() - self._changed >= GATE_GRACE_S)
+
+    def _maybe_run(self, force: bool = False) -> None:
         with self._cv:
-            if not self._waiting or self._expected > 0 or len(self._waiting) < len(self._members):
+            if force:
+                if not self._stuck():
+                    return
+                self.n_forced += 1
+                logging.getLogger(__name__).warning(
+                    "当てはめの待ち合わせが %.0f 秒進まなかったので、待っている %d 本をそのまま計算します"
+                    "（来るはずの仕事 %d・まだ始まっていない仕事 %d・仕事中のスレッド %d）",
+                    GATE_GRACE_S, len(self._waiting), self._expected, self._unstarted, len(self._members))
+            elif not self._waiting or self._expected > 0 or len(self._waiting) < len(self._members):
                 return
             slots, self._waiting = self._waiting, []
+            self._running += 1
         try:
             res = _fit_now([j for s in slots for j in s["jobs"]])
             k = 0
@@ -665,6 +697,8 @@ class BatchGate:
         with self._cv:
             for s in slots:
                 s["out"] = s.pop("result")
+            self._running -= 1
+            self._changed = time.monotonic()
             self._cv.notify_all()
 
 
