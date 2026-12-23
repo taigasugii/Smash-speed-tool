@@ -194,3 +194,25 @@ def test_home_drill_highlights(tmp_path, monkeypatch):
                                                      encoding="utf-8")
     r = client.get("/api/home").get_json()
     assert r["drill"]["n_highlights"] == 3 and r["drill"]["highlights"].endswith("highlights.mp4")
+
+
+def test_queue_uses_the_provisional_calibration_without_a_human_one(tmp_path):
+    """人の合わせがなく仮の合わせ（``drills/<動画>/calibration_agent.json``）があれば、それでショットの一覧を解析する（H3）。"""
+    from smash_speed.calibration.io import agent_calibration_path, human_calibration_path
+
+    _videos(tmp_path / "videos", 2)
+    out = tmp_path / "out"
+    for stem in ("drill_0", "drill_1"):
+        p = agent_calibration_path(out, stem)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"provisional": true}', encoding="utf-8")
+    human_calibration_path(out, "drill_1").write_text("{}", encoding="utf-8")
+    items = vq.list_videos(tmp_path / "videos", out)
+    assert [it.has_calib for it in items] == [True, True]
+    assert [it.calib_provisional for it in items] == [True, False]
+    assert items[0].to_dict()["calib_provisional"] is True
+    cli = lambda *a: ["py", "-m", "smash_speed.cli", *[str(x) for x in a]]   # noqa: E731
+    cmd0 = vq.commands(items[0], out, cli, python="py")[1]
+    cmd1 = vq.commands(items[1], out, cli, python="py")[1]
+    assert cmd0[cmd0.index("--calib") + 1] == str(agent_calibration_path(out, "drill_0"))
+    assert cmd1[cmd1.index("--calib") + 1] == str(human_calibration_path(out, "drill_1"))

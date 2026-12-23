@@ -4,6 +4,7 @@
 
 - 基礎打ちの解析（``smash_speed.drill``。コート合わせなしで、打球の数・時刻）。出力は ``<保存先>/drills/<動画の名前>``
 - その動画のコート合わせ（``<保存先>/<動画の名前>_calibration.json``。GUI の手順 2 で保存する所）があれば、
+  なければ仮の合わせ（``<保存先>/drills/<動画の名前>/calibration_agent.json``。モデルが作ったもの）があれば、
   ショットの一覧（``smash-speed shots``）。出力は ``<保存先>/<動画の名前>_shots``（GUI と同じ）
 
 「解析した」は、それぞれの最後に書くファイル（``drill_detect.json``・``shot_list.json``）があるかで決める。途中で止めた動画は
@@ -33,7 +34,11 @@ def shots_dir(out_root: Path, stem: str) -> Path:
 
 
 def calib_path(out_root: Path, stem: str) -> Path:
-    return Path(out_root) / f"{stem}_calibration.json"
+    """使うコート合わせ：人の合わせ、なければ仮の合わせ（どちらもなければ人の合わせの場所）。"""
+    from smash_speed.calibration.io import find_calibration, human_calibration_path
+
+    found, _ = find_calibration(out_root, stem)
+    return found or human_calibration_path(out_root, stem)
 
 
 @dataclass
@@ -48,6 +53,7 @@ class QueueItem:
     has_calib: bool
     shots_done: bool
     todo: list[str] = field(default_factory=list)   # まだの解析（"drill"・"shots"）
+    calib_provisional: bool = False                 # コート合わせが仮の合わせ（モデルが作ったもの）
 
     @property
     def done(self) -> bool:
@@ -62,11 +68,15 @@ def item_for(video: Path, out_root: Path) -> QueueItem:
     video = Path(video)
     stem = video.stem
     drill = (drill_dir(out_root, stem) / DRILL_DONE).exists()
-    cal = calib_path(out_root, stem).exists()
+    from smash_speed.calibration.io import find_calibration
+
+    found, provisional = find_calibration(out_root, stem)
+    cal = found is not None
     shots = (shots_dir(out_root, stem) / SHOTS_DONE).exists()
     todo = ([] if drill else ["drill"]) + (["shots"] if cal and not shots else [])
     st = video.stat()
-    return QueueItem(str(video), video.name, round(st.st_size / 2 ** 20, 1), st.st_mtime, drill, cal, shots, todo)
+    return QueueItem(str(video), video.name, round(st.st_size / 2 ** 20, 1), st.st_mtime, drill, cal, shots, todo,
+                     provisional)
 
 
 def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:

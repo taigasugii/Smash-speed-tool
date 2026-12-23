@@ -231,7 +231,8 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     st = rally_stats(shots, rallies, court)
     name = title or (Path(info["video"]).name if info.get("video") else "ショットの統計")
     meta = [x for x in (_recorded_at(info) and f"撮影 {_recorded_at(info)}", f"解析した区間：{_span(info)}",
-                        f"作成 {datetime.now().strftime('%Y-%m-%d %H:%M')}") if x]
+                        f"作成 {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+                        info.get("calib_note")) if x]
 
     fastest = max((s for s in shots if s.speed_kmh is not None), key=lambda s: s.speed_kmh, default=None)
     rs, sec = st["rally_shots"], st["rally_seconds"]

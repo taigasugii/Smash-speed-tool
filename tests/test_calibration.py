@@ -1,5 +1,7 @@
 """Phase 2：キャリブレーション（推定・保存・GUI の状態遷移）のテスト。"""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -215,3 +217,24 @@ def test_net_center_stays_a_point_when_others_are_few(cfg, truth):
     idx = [names.index(n) for n in ["net_top_center"] + [n for n in names if n != "net_top_center"][:3]]
     res = calibrate([names[i] for i in idx], world[idx], image[idx], truth.width, truth.height)
     assert res.band_names == []     # ほかが 3 点だけなら、位置も使わないと解けない
+
+
+def test_provisional_calibration_is_used_only_without_a_human_one(tmp_path):
+    """仮の合わせ（モデルが作った ``calibration_agent.json``）は、人の合わせがないときだけ使い、結果に「仮の合わせ」と出す（H3）。"""
+    from smash_speed.calibration.io import (AGENT_CALIB_FILE, agent_calibration_path, find_calibration,
+                                            human_calibration_path, provisional_fields)
+
+    out = tmp_path / "out"
+    assert find_calibration(out, "IMG_1") == (None, False)
+    agent = agent_calibration_path(out, "IMG_1")
+    agent.parent.mkdir(parents=True)
+    agent.write_text(json.dumps({"provisional": True, "source": "agent"}), encoding="utf-8")
+    assert agent.name == AGENT_CALIB_FILE and agent.parent == out / "drills" / "IMG_1"
+    assert find_calibration(out, "IMG_1") == (agent, True)
+    f = provisional_fields(agent)
+    assert f["calib_provisional"] and "仮の合わせ" in f["calib_note"]
+    human = human_calibration_path(out, "IMG_1")
+    human.write_text(json.dumps({"camera": {}}), encoding="utf-8")
+    assert find_calibration(out, "IMG_1") == (human, False)      # 人の合わせが先
+    assert provisional_fields(human) == {"calib_provisional": False, "calib_note": None}
+    assert agent.exists()                                         # 仮の合わせは消さない・上書きしない
