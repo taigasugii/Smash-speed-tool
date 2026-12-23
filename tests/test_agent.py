@@ -138,3 +138,44 @@ def test_extra_checks_are_loaded_and_broken_ones_fail(tmp_path, monkeypatch):
     assert set(res) == {"check_ok", "check_broken"}
     assert res["check_ok"]["ok"] and res["check_ok"]["summary"] == "よし"
     assert not res["check_broken"]["ok"] and "boom" in res["check_broken"]["detail"]
+
+
+def test_parallel_checks_match_one_by_one(tmp_path, monkeypatch):
+    """並べて動かしても、1 つずつのときと同じ順・同じ結果（壊れたチェックは失敗）。"""
+    g = _gate()
+    (tmp_path / "check_b.py").write_text("def run(ctx):\n    return {'ok': True, 'summary': ctx['config']['x'], "
+                                         "'metrics': {'v': 0.5}}\n", encoding="utf-8")
+    (tmp_path / "check_a.py").write_text("def run(ctx):\n    raise RuntimeError('boom')\n", encoding="utf-8")
+    monkeypatch.setattr(g, "CHECKS", tmp_path)
+    monkeypatch.setattr(g, "STATE", tmp_path / "state")
+    monkeypatch.setattr(g, "_synthetic_in_child", lambda env: {"name": "synthetic", "ok": True, "summary": "", "seconds": 0})
+    cfg = {"x": "よし"}
+    steps = g.run_parallel(cfg, 2, tests=False)
+    assert [s["name"] for s in steps] == ["synthetic", "check_a", "check_b"]
+    one = {r["name"]: r for r in g.run_extra_checks(cfg)}
+    for s in steps[1:]:
+        assert s["ok"] == one[s["name"]]["ok"] and s["summary"] == one[s["name"]]["summary"]
+    assert "boom" in steps[1]["detail"] and steps[2]["metrics"] == {"v": 0.5}
+    assert set(g.load_seconds()) >= {"check:check_a", "check:check_b", "synthetic"}   # 次は長いものから
+
+
+def test_pytest_counts_and_thread_env(monkeypatch):
+    g = _gate()
+    assert g._count("....s\n4 passed, 1 skipped in 1.85s") == {"passed": 4, "skipped": 1}
+    assert g._count("F.\n=== 1 failed, 1 passed in 2s ===") == {"failed": 1, "passed": 1}
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    env = g.child_env(4)
+    assert env["OPENBLAS_NUM_THREADS"] == str(max(1, (os.cpu_count() or 1) // 4)) and env["OMP_NUM_THREADS"] == "2"
+
+
+def test_long_test_file_is_split_without_losing_tests():
+    """長いテストのファイルを分けても、すべてのテストがちょうど 1 回ずつ入る。"""
+    g = _gate()
+    p = ROOT / "tests" / "test_geometry.py"
+    groups = g._split_file(p, 3, g.child_env(4))
+    ids = [i for grp in groups for i in grp]
+    assert len(groups) == 3 and len(ids) == len(set(ids)) >= 3
+    assert all(i.startswith("tests/test_geometry.py::") for i in ids)
+    r = g._pytest_file(p, g.child_env(4), groups[0])
+    assert r["ok"] and r["counts"]["passed"] == len(groups[0])

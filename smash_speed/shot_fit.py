@@ -28,7 +28,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -607,6 +609,107 @@ def _worker_env() -> Iterator[None]:
                 os.environ.pop(k, None)
 
 
+# プロセスの組の結果を待つときの上限（ROADMAP の提案「ショットの一覧の当てはめがまれに止まる」）。``POOL_POLL_S`` 秒ごとに
+# 子のプロセスの様子を見て、結果が 1 つも返らないまま
+#   - 子のプロセスが落ちているのが ``POOL_DEAD_POLLS`` 回続いたら、組が壊れたとみなす（``BrokenProcessPool``）
+#   - 子の CPU 時間の合計が ``POOL_IDLE_CPU_S`` 秒も増えないのが ``POOL_STALL_POLLS`` 回続いたら（約 3 分）、止まったとみなす
+#     （``PoolStalled``。計算している子は CPU 時間が増えるので、長い計算は止めない。回数で数えるので、PC のスリープの間は数えない）
+POOL_POLL_S = 5.0
+POOL_STALL_POLLS = 36
+POOL_IDLE_CPU_S = 0.2
+POOL_DEAD_POLLS = 2
+_log = logging.getLogger(__name__)
+
+
+class PoolStalled(RuntimeError):
+    """プロセスの組が、結果を返さないまま計算もしていない（``iter_done``）。"""
+
+
+def _proc_cpu_s(pid: int) -> float | None:
+    """プロセス ``pid`` の CPU 時間 [s]（調べられなければ None）。"""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            h = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return None
+            try:
+                t = [wintypes.FILETIME() for _ in range(4)]
+                if not k32.GetProcessTimes(wintypes.HANDLE(h), *[ctypes.byref(x) for x in t]):
+                    return None
+                return sum((x.dwHighDateTime << 32 | x.dwLowDateTime) for x in t[2:]) * 1e-7
+            finally:
+                k32.CloseHandle(wintypes.HANDLE(h))
+        with open(f"/proc/{pid}/stat") as f:
+            v = f.read().rsplit(")", 1)[1].split()
+        return (int(v[11]) + int(v[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def _pool_processes(ex: Any) -> list[Any]:
+    return list((getattr(ex, "_processes", None) or {}).values())
+
+
+def _pool_cpu_s(ex: Any) -> float | None:
+    """組 ``ex`` の子のプロセスの CPU 時間の合計 [s]（調べられなければ None）。"""
+    cpu = [_proc_cpu_s(p.pid) for p in _pool_processes(ex) if p.pid]
+    return None if not cpu or any(c is None for c in cpu) else float(sum(cpu))
+
+
+def iter_done(ex: Any, futs: Any) -> Iterator[Any]:
+    """組 ``ex`` に渡した ``futs`` を、終わったものから返す（``as_completed`` と同じ。ただし待ちに上限がある）。
+
+    子のプロセスが落ちたまま結果が返らなければ ``BrokenProcessPool``、計算もしないまま返らなければ ``PoolStalled``
+    （待ちの上限は ``POOL_*``）。
+    """
+    from concurrent.futures import FIRST_COMPLETED, wait
+    from concurrent.futures.process import BrokenProcessPool
+
+    pending = set(futs)
+    flat = dead = 0
+    cpu0 = _pool_cpu_s(ex)
+    while pending:
+        fin, pending = wait(pending, timeout=POOL_POLL_S, return_when=FIRST_COMPLETED)
+        if fin:
+            flat = dead = 0
+            cpu0 = _pool_cpu_s(ex)
+            yield from fin
+            continue
+        procs = _pool_processes(ex)
+        lost = [p.pid for p in procs if p.exitcode is not None]
+        dead = dead + 1 if lost else 0
+        if dead >= POOL_DEAD_POLLS:
+            raise BrokenProcessPool(f"当てはめのプロセス {lost} が落ちて、結果が返りません")
+        cpu = _pool_cpu_s(ex)
+        if cpu is None or cpu0 is None or cpu - cpu0 >= POOL_IDLE_CPU_S:
+            flat, cpu0 = 0, cpu
+            continue
+        flat += 1
+        if flat >= POOL_STALL_POLLS:
+            raise PoolStalled(f"当てはめのプロセス（{len(procs)} 個）が {flat * POOL_POLL_S:.0f} 秒計算しないまま、"
+                              f"結果が {len(pending)} 個返っていません")
+
+
+def abandon_pool(ex: Any) -> None:
+    """止まった組 ``ex`` の子のプロセスを終わらせる（``worker_pool`` の組なら、この先は 1 つずつ計算する）。"""
+    for p in _pool_processes(ex):
+        try:
+            p.terminate()
+        except (OSError, AttributeError):
+            pass
+    _abandoned.add(id(ex))
+    if _shared_pool and _shared_pool[0] is ex:
+        _shared_pool[0] = None
+
+
+_abandoned: set[int] = set()
+
+
 @contextmanager
 def worker_pool(workers: int) -> Iterator[None]:
     """この中の ``_parallel_map``（``fit_shots`` の当てはめ）で、同じプロセスの組を使い回す。
@@ -626,7 +729,24 @@ def worker_pool(workers: int) -> Iterator[None]:
             yield
         finally:
             _shared_pool.clear()
-            ex.shutdown(cancel_futures=True)
+            _shutdown(ex)
+
+
+def _shutdown(ex: Any) -> None:
+    """組 ``ex`` を片付ける（``abandon_pool`` で止めた組は、子の終わりを待たない）。"""
+    stuck = id(ex) in _abandoned
+    _abandoned.discard(id(ex))
+    ex.shutdown(wait=not stuck, cancel_futures=True)
+
+
+def _pool_map(ex: Any, fn: Callable[..., Any], args: list[tuple[Any, ...]]) -> list[Any]:
+    """``list(ex.map(fn, *zip(*args)))`` と同じ。ただし待ちに上限がある（``iter_done``）。"""
+    with _worker_env():
+        futs = {ex.submit(fn, *a): k for k, a in enumerate(args)}
+    out: list[Any] = [None] * len(args)
+    for fut in iter_done(ex, futs):
+        out[futs[fut]] = fut.result()
+    return out
 
 
 def pool_executor() -> Any:
@@ -655,16 +775,28 @@ def _parallel_map(fn: Callable[..., Any], args: list[tuple[Any, ...]], workers: 
         from concurrent.futures import ProcessPoolExecutor
         from concurrent.futures.process import BrokenProcessPool
 
+        ex = None
         try:
             if _shared_pool:
                 # 壊れた組は使わず 1 つずつ計算する（ラリーを並べて動かしているとき、それぞれが新しい組を作らないように）
                 if _shared_pool[0] is not None:
-                    with _worker_env():
-                        return list(_shared_pool[0].map(fn, *zip(*args)))
+                    ex = _shared_pool[0]
+                    return _pool_map(ex, fn, args)
             else:
-                with _worker_env(), ProcessPoolExecutor(workers) as ex:
-                    return list(ex.map(fn, *zip(*args)))
-        except (BrokenProcessPool, OSError):
+                with _worker_env():
+                    ex = ProcessPoolExecutor(workers)
+                try:
+                    return _pool_map(ex, fn, args)
+                except PoolStalled:
+                    abandon_pool(ex)       # 子の終わりを待たずに片付ける
+                    raise
+                finally:
+                    _shutdown(ex)
+        except (BrokenProcessPool, OSError, PoolStalled) as e:
+            if isinstance(e, PoolStalled):
+                _log.warning("%s。止めて、このプロセスで 1 つずつ計算します", e)
+                if _shared_pool:
+                    abandon_pool(ex)
             if _shared_pool:
                 _shared_pool[0] = None     # ``worker_pool`` の終わりで片付ける
     return [fn(*a) for a in args]
