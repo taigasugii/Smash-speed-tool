@@ -709,7 +709,7 @@ def _frame_size(video: str | None) -> tuple[int, int]:
 # 続いた打ち合いの区切り（G4）
 # =============================================================================
 SEGMENTS_FILE = "drill_segments.csv"
-SEGMENT_COLUMNS = ["segment", "t_start", "t_end", "n_hits", "n_h", "n_o", "end", "reason"]
+SEGMENT_COLUMNS = ["segment", "t_start", "t_end", "n_hits", "n_h", "n_o", "end", "reason", "maybe_miss"]
 # とぎれ方（画像の上だけで分かる所）
 END_IN_VIEW = "落ちた（画面の中）"    # 最後の打球の後、シャトルが画面の中で止まった・見えなくなった
 END_OUT_OF_VIEW = "画面の外へ"        # 最後の打球の後、シャトルが画面の端から出ていった
@@ -742,6 +742,15 @@ class SegmentOptions:
     # 打つ人が画面の外にいる本当の打球が端で外れることもある（合成の区切りは少し下がる。JOURNAL 2026-11-29 G4b）
     silent_span: float = 0.05
     silent_window_s: float = 0.5
+    # 見落としらしい区切りの印（G5。区切り方は変えない）：区切った間が ``tempo`` の ``join_max_factor`` 倍以下で、その間シャトルが
+    # ``join_frac`` 以上の割合で見えているか、続けて見えなかった時間が ``tempo`` の ``join_blank_factor`` 倍以下で、いちばん下の
+    # シャトルが ``floor`` の高さより画像の高さの ``join_low_margin`` 以上は下に落ちていなければ、間の打球を見落としただけかもしれない
+    # として ``maybe_miss`` に印を付ける。まとめ（``summarize``）は、印の付いた区切りをつないで続いた本数を数える。
+    # 実動画の練習はとぎれた後すぐ次の球を出す（間が短く、シャトルも見えている）ので、区切りそのものには使わない（JOURNAL 2026-12-23）
+    join_max_factor: float = 3.0
+    join_frac: float = 0.3
+    join_blank_factor: float = 1.0
+    join_low_margin: float = 0.05
 
 
 def _longest_blank(vis_t: np.ndarray, t0: float, t1: float) -> float:
@@ -795,7 +804,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
     区切った後、打ち合いの端にある「シャトルが動いていない打球音」（``_silent_sound``）は打ち合いに入れない（それだけの打ち合いは消える）。
 
-    Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""）。
+    Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""。``maybe_miss`` は
+    その区切りが打球の見落としだけかもしれない印。``SegmentOptions.join_max_factor``）。
     """
     from smash_speed.rallies import _frame_dt, _visible_times, visible_fraction
 
@@ -823,6 +833,18 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
             floor_y = float(np.quantile(short, o.floor_quantile))
     groups: list[list[Hit]] = [[hs[0]]]
     reasons: list[str] = []
+    joins: list[bool] = []
+
+    def _maybe_miss(a: Hit, b: Hit, low: float | None) -> bool:
+        gap = b.t - a.t
+        if not (o.join_max_factor > 0 and tempo > 0 and gap <= min(o.hard_gap_s, o.join_max_factor * tempo)
+                and det is not None and len(vis_t)):
+            return False
+        if low is None or not np.isfinite(floor_y) or low > floor_y + o.join_low_margin * height:
+            return False
+        frac = visible_fraction(vis_t, dt, a.t, b.t)
+        return bool((frac is not None and frac >= o.join_frac) or _longest_blank(vis_t, a.t, b.t) <= o.join_blank_factor * tempo)
+
     for a, b, low in zip(hs[:-1], hs[1:], lows):
         gap = b.t - a.t
         reason = ""
@@ -842,10 +864,12 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
             reason = "floor"
         if reason:
             reasons.append(reason)
+            joins.append(_maybe_miss(a, b, low))
             groups.append([b])
         else:
             groups[-1].append(b)
     reasons.append("")
+    joins.append(False)
     if det is not None and len(t_v) and o.silent_span > 0:
         for g in groups:
             while g and _silent_sound(g[0], t_v, uv_v, width, o):
@@ -853,15 +877,17 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
             while g and _silent_sound(g[-1], t_v, uv_v, width, o):
                 del g[-1]
         reasons = [r for g, r in zip(groups, reasons) if g]
+        joins = [j for g, j in zip(groups, joins) if g]
         groups = [g for g in groups if g]
         if reasons:
             reasons[-1] = ""
+            joins[-1] = False
     rows = []
-    for k, (g, r) in enumerate(zip(groups, reasons)):
+    for k, (g, r, j) in enumerate(zip(groups, reasons, joins)):
         sides = [h.side for h in g]
         nxt = groups[k + 1][0].t if k + 1 < len(groups) else np.inf
         end = end_kind(g[-1].t, nxt, det, width, height, o) if det is not None else END_UNKNOWN
-        rows.append((k, round(g[0].t, 3), round(g[-1].t, 3), len(g), sides.count("h"), sides.count("o"), end, r))
+        rows.append((k, round(g[0].t, 3), round(g[-1].t, 3), len(g), sides.count("h"), sides.count("o"), end, r, j))
     return pd.DataFrame(rows, columns=SEGMENT_COLUMNS)
 
 
@@ -958,15 +984,101 @@ MIN_BIN_INTERVALS = 5     # 1 つの幅の中で、テンポを出すのに要�
 
 
 def _streak_intervals(hits: pd.DataFrame, segments: pd.DataFrame) -> pd.DataFrame:
-    """続いた打ち合いの中の打球の間（とぎれをまたがない）。列 ``t``（前の打球の時刻）・``dt``・``side``（前の打球を打った側）。"""
+    """続いた打ち合いの中の打球の間（とぎれをまたがない）。列 ``t``（前の打球の時刻）・``dt``・``side``（前の打球を打った側）・
+    ``side_b``（後の打球を打った側）。"""
     rows = []
     t_all, s_all = hits.t.to_numpy(float), hits.side.fillna("").astype(str).to_numpy()
     for _, g in segments.iterrows():
-        m = (t_all >= g.t_start - 1e-6) & (t_all <= g.t_end + 1e-6)
+        # ``drill_segments.csv`` の時刻は小数 3 桁に丸めてあるので、端の打球を落とさないよう 2 ms の余裕をみる
+        # （G5 まではここが 1 µs で、丸めで繰り上がった最初の打球が落ち、打ち合いの最初の間が数えられていなかった）
+        m = (t_all >= g.t_start - 2e-3) & (t_all <= g.t_end + 2e-3)
         t, s = t_all[m], s_all[m]
         for k in range(len(t) - 1):
-            rows.append((t[k], t[k + 1] - t[k], s[k]))
-    return pd.DataFrame(rows, columns=["t", "dt", "side"])
+            rows.append((t[k], t[k + 1] - t[k], s[k], s[k + 1]))
+    return pd.DataFrame(rows, columns=["t", "dt", "side", "side_b"])
+
+
+@dataclass
+class TempoRepair:
+    """打球の見落とし・見つけすぎに強いテンポと続いた本数（G5、``repair_intervals``）。倍はふつうの間 ``m`` に対するもの。
+
+    既定値は合成（G1）の 4 種類 × 2 場面 × 乱数 0・1・2 で選び、乱数 3・4・7 で確かめた。実動画 4 本の正解の区間のまとめが
+    悪くならないものだけから選んだ（打った側の誤りが多い実動画では、``same_side_factor`` 1.6 や ``miss_factor_alt`` 2.1 は
+    テンポの差を広げた。1.8 と 2.0 は合成で同じだったので、実動画の前半の区間で差の小さい 2.0 にした）。JOURNAL 2026-12-23。
+    """
+
+    enabled: bool = True
+    miss_factor: float = 0.0        # 間が ``m`` のこの倍以上なら、見落とした打球があるとみなし、``round(dt / m)`` 個の間に分ける（0 なら使わない）
+    miss_factor_alt: float = 2.3    # 短い間と長い間が交互の練習（長い間は ``m`` の 2 倍近くある）で使う倍
+    same_side_factor: float = 2.0   # 間の両端が同じ側の打球で、間が ``m`` のこの倍以上なら、見落としとみなして 2 つ以上に分ける（0 なら使わない）
+    extra_factor: float = 0.4       # 間が ``m`` のこの倍より短く、
+    extra_sum: float = 1.2          # となりの間との和が ``m`` のこの倍以下なら、間の打球は見つけすぎとみなし、1 つの間にまとめる（0 なら使わない）
+    n_iter: int = 3
+    count_streaks: bool = True      # 続いた本数も、直した間の数 + 1 にする（見落とした打球を数に入れ、見つけすぎを数えない）
+
+
+NO_REPAIR = TempoRepair(enabled=False)   # 正解の打球など、直さないとき
+
+
+def _repair_chain(chain: list[tuple[float, float, str, str]], m: float, alternating: bool, o: TempoRepair
+                  ) -> list[tuple[float, float]]:
+    """続いた 1 つの打ち合いの間の並び（``(t, dt, 前の側, 後の側)``）を直して ``(t, dt)`` の並びにする。"""
+    items = [list(r) for r in chain]
+    if o.extra_factor > 0:
+        # 短すぎる間を、和がふつうの間に近い方のとなりとまとめる（短いものから順に）
+        while True:
+            done = False
+            for k in sorted((k for k, r in enumerate(items) if r[1] < o.extra_factor * m), key=lambda k: items[k][1]):
+                nb = [j for j in (k - 1, k + 1) if 0 <= j < len(items) and items[k][1] + items[j][1] <= o.extra_sum * m]
+                if nb:
+                    j = min(nb, key=lambda j: abs(items[k][1] + items[j][1] - m))
+                    lo = min(j, k)
+                    items[lo:lo + 2] = [[items[lo][0], items[lo][1] + items[lo + 1][1], items[lo][2], items[lo + 1][3]]]
+                    done = True
+                    break
+            if not done:
+                break
+    miss = o.miss_factor_alt if alternating else o.miss_factor
+    out: list[tuple[float, float]] = []
+    for t, dt, sa, sb in items:
+        k = 1
+        if (miss > 0 and dt >= miss * m) or (o.same_side_factor > 0 and sa and sa == sb and dt >= o.same_side_factor * m):
+            k = max(2, int(round(dt / m)))
+        out += [(t + j * dt / k, dt / k) for j in range(k)]
+    return out
+
+
+def repair_intervals(iv: pd.DataFrame, alternating: bool, o: TempoRepair | None = None) -> pd.DataFrame:
+    """続いた打ち合いの中の打球の間（``_streak_intervals``）を、打球の見落とし・見つけすぎに合わせて直す。
+
+    見落としがあると間が 2 倍・3 倍になり（両端の打った側が同じになりやすい）、見つけすぎがあると 1 つの間が 2 つに割れる。
+    ふつうの間 ``m``（交互の練習では平均、ふつうは中央値）を、直した間から求め直しながら、短すぎる間をとなりとまとめ、
+    長すぎる間を等しく分ける。打ち合いをまたいでは直さない（``t`` が前の間の ``t + dt`` と続くものを 1 つの打ち合いとみなす）。
+    Returns: 列 ``t, dt, side`` の表（分けた間の ``side`` は元の間のもの、作った間は ""）。
+    """
+    o = o or TempoRepair()
+    if not o.enabled or len(iv) < 5:
+        return iv[["t", "dt", "side"]]
+    has_b = "side_b" in iv
+    chains: list[list[tuple[float, float, str, str]]] = []
+    for r in iv.itertuples(index=False):
+        row = (float(r.t), float(r.dt), str(r.side), str(r.side_b) if has_b else "")
+        if chains and abs(chains[-1][-1][0] + chains[-1][-1][1] - row[0]) < 1e-6:
+            chains[-1].append(row)
+        else:
+            chains.append([row])
+    dt0 = iv.dt.to_numpy(float)
+    m = float(np.mean(dt0) if alternating else np.median(dt0))
+    out: list[tuple[float, float]] = []
+    for _ in range(max(o.n_iter, 1)):
+        out = [r for c in chains for r in _repair_chain(c, m, alternating, o)]
+        d = np.array([r[1] for r in out])
+        m_new = float(np.mean(d) if alternating else np.median(d))
+        if abs(m_new - m) < 1e-6:
+            break
+        m = m_new
+    side = {round(float(t), 6): str(sd) for t, sd in zip(iv.t, iv.side)}
+    return pd.DataFrame([(t, dt, side.get(round(t, 6), "")) for t, dt in out], columns=["t", "dt", "side"])
 
 
 ALTERNATING_RATIO = 1.4    # 打った側ごとの間の中央値がこの倍以上違えば、短い間と長い間が交互の練習（スマッシュなど）とみなす
@@ -1000,17 +1112,46 @@ def _change_words(name: str, first: float | None, last: float | None, unit_up: s
     return f"後半は{name}が {abs(pct):.0f}% {unit_up if pct > 0 else unit_down}"
 
 
+def join_maybe_miss(segments: pd.DataFrame) -> pd.DataFrame:
+    """``drill_segments.csv`` の、打球の見落としだけかもしれない区切り（``maybe_miss``）をつないだ表（列は同じ）。"""
+    seg = segments.sort_values("t_start").reset_index(drop=True)
+    if "maybe_miss" not in seg or not len(seg):
+        return seg
+    flag = seg.maybe_miss.fillna(False).astype(str).str.lower().isin(["true", "1", "1.0"]).to_numpy()
+    rows: list[dict[str, Any]] = []
+    for k, r in enumerate(seg.to_dict("records")):
+        if rows and flag[k - 1]:
+            p = rows[-1]
+            for c in ("n_hits", "n_h", "n_o"):
+                if c in r:
+                    p[c] = int(p[c]) + int(r[c])
+            p.update({c: r[c] for c in ("t_end", "end", "reason", "maybe_miss") if c in r})
+        else:
+            rows.append(dict(r))
+    out = pd.DataFrame(rows, columns=seg.columns)
+    if "segment" in out:
+        out["segment"] = range(len(out))
+    return out
+
+
 def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | None = None, kind: str | None = None,
-              bin_s: float = TREND_BIN_S) -> dict[str, Any]:
+              bin_s: float = TREND_BIN_S, repair: TempoRepair | None = None, join_misses: bool = True) -> dict[str, Any]:
     """動画 1 本の練習のまとめ（``drill_stats.json`` の中身）。
 
     ``hits`` は ``hits.csv``（列 ``t, side``）、``segments`` は ``drill_segments.csv``（G4）。
     テンポは続いた打ち合いの中の打球の間（秒。小さいほど速い）の中央値。スマッシュのように短い間と長い間が交互になる練習は、
     中央値が片方の山に寄るので平均も出し、打った側ごとの間が大きく違うとき（``tempo.alternating``）は、レポートの代表値と
     ``trend`` のテンポを平均にする。``bin_s`` ごとの変化（``trend``）と、はじめと終わりの比べの言葉（``trend_words``）も入れる。
+
+    見つけた打球には見落としと見つけすぎがあるので（G5）、``join_misses`` なら打球の見落としだけかもしれない区切り（``maybe_miss``）を
+    つないで数え（``n_streaks_joined``）、``repair``（既定は ``TempoRepair()``）で打球の間を直してからテンポと続いた本数を出す。
+    正解の打球から出すときは ``repair=NO_REPAIR`` にする。
     """
     hits = hits.sort_values("t").reset_index(drop=True)
     seg = segments.sort_values("t_start").reset_index(drop=True)
+    n_split = len(seg)
+    if join_misses:
+        seg = join_maybe_miss(seg)
     iv = _streak_intervals(hits, seg)
     t0 = float(hits.t.min()) if len(hits) else 0.0
     dur = float(duration_s) if duration_s else (float(hits.t.max()) - t0 if len(hits) else 0.0)
@@ -1020,6 +1161,11 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
     n = seg.n_hits.to_numpy(int) if len(seg) else np.zeros(0, int)
     by_side = {s: _tempo(iv.dt[iv.side == s].to_numpy(float)) for s in ("h", "o")}
     alternating = _is_alternating(by_side)
+    repair = repair or TempoRepair()
+    iv = repair_intervals(iv, alternating, repair)
+    if repair.enabled and repair.count_streaks and len(seg) and len(iv):
+        ti = iv.t.to_numpy(float)
+        n = np.array([1 + int(((ti >= a - 2e-3) & (ti < b - 2e-3)).sum()) for a, b in zip(seg.t_start, seg.t_end)], int)
     ends = (seg.end.astype(object).where(seg.end.notna(), "").astype(str).replace("", "分からない").value_counts()
             if len(seg) else pd.Series(dtype=int))
     stats: dict[str, Any] = {
@@ -1027,7 +1173,7 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
         "hits_per_min": round(len(hits) / (dur / 60.0), 2) if dur > 0 else None,
         "active_s": round(min(active, dur) if dur > 0 else active, 1),
         "active_share": round(min(active / dur, 1.0), 3) if dur > 0 else None,
-        "n_streaks": int(len(seg)),
+        "n_streaks": int(len(seg)), "n_streaks_joined": int(n_split - len(seg)),
         "streak_hits": {"median": float(np.median(n)) if len(n) else None, "max": int(n.max()) if len(n) else None,
                         "mean": round(float(np.mean(n)), 2) if len(n) else None,
                         f"share_{LONG_STREAK}_plus": round(float(np.mean(n >= LONG_STREAK)), 3) if len(n) else None},
@@ -1439,7 +1585,7 @@ def synthetic_summary_benchmark(kinds: tuple[str, ...] | None = None, n_scenes: 
                                np.random.default_rng([seed, 5, i]), opts)
             det, _ = drill_tracks(ob.det.drop(columns=["source"], errors="ignore"), cam.width)
             people = synthetic_people(ob, cam, np.random.default_rng([seed, 7, i]))
-            ref = summarize(ob.truth.hits, ob.truth.streaks)
+            ref = summarize(ob.truth.hits, ob.truth.streaks, repair=NO_REPAIR, join_misses=False)
             for mode in ("truth_hits", "found"):
                 hs = ([Hit(float(t), t_track=float(t)) for t in ob.truth.hits.t] if mode == "truth_hits"
                       else drill_hits(det, fps, ob.onsets, (cam.width, cam.height)))
