@@ -33,6 +33,7 @@ import numpy as np
 
 from smash_speed.movement import MOVEMENT_SVG, load_movement
 from smash_speed.rally_stats import END_REASON_LABELS, landing_svg, landing_types, rally_stats
+from smash_speed.session_change import consistency_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
 
 REPORT_FILE = "report.html"
@@ -296,6 +297,9 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
                      + (f"ラリーの外の打球 {st['n_shots_outside_rallies']} 本（選手の動きから、ラリーの間に拾って返した・"
                         "となりのコートのシャトルとみなしたもの）は、ラリーに入れていません。"
                         if st["n_shots_outside_rallies"] else "") + '</p></section>')
+    consistency = consistency_section(shots, {"h": "h の側", "o": "o の側"})
+    if consistency:
+        parts.append(consistency)
     if land:
         parts.append('<section><h2>着地点</h2><div class="courts">' + land + '</div>'
                      + '<p class="note">コートを上から見た図（左が h の側、右が o の側）。点は 1 本ずつの着地点'
@@ -416,7 +420,7 @@ def drill_section(stats: dict[str, Any]) -> str:
             + '</section><section><h2>時間の中の変化</h2>'
             + "".join(f"<p>{escape(w)}。</p>" for w in words)
             + (charts or '<p class="note">短い動画なので、変化は出していません。</p>')
-            + '<p class="note">言葉は、はじめと終わりの 3 分の 1 ずつを比べたものです。</p></section>')
+            + '<p class="note">言葉は、続いた打ち合いを順に並べて、はじめと終わりの 3 分の 1 ずつを比べたものです。打ち合いごとの揺れで説明できる差は「変わった」と言いません。</p></section>')
 
 
 def build_drill_report(stats: dict[str, Any], title: str | None = None) -> str:
