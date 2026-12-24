@@ -6,6 +6,8 @@ App.views.fastest = {
   crumb: () => App.meta ? App.meta.name : "",
   filter: "smash",
   editing: null,
+  moved: false,            // ② で動かした後、まだ「この位置で決定」を押していない
+  unsaved() { return !!this.editing && this.moved; },
 
   async render(el) {
     if (!requireVideo(el) || !requireCalib(el)) return;
@@ -145,6 +147,7 @@ App.views.fastest = {
     if (!c) return;
     const host = this.editorHost;
     host.innerHTML = "";
+    this.moved = false;
     const pt = { hitter: c.hitter ? { ...c.hitter } : null, landing: c.landing ? { ...c.landing } : null };
     let tool = "hitter";
     const ov = (await api.get("/api/calib/overlay")).overlay;
@@ -166,6 +169,7 @@ App.views.fastest = {
         const r = await api.post("/api/floor", { u, v });
         if (!r.ok) return toast(r.error, "bad");
         pt[tool] = { x: +r.x.toFixed(3), y: +r.y.toFixed(3) };
+        this.moved = true;
         if (tool === "hitter") { tool = "landing"; fv.setTip("シャトルが落ちた所（床）をクリック。画面の外なら、そのままで決定"); }
         await upd();
       },

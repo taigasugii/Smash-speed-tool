@@ -305,7 +305,8 @@ const Task = {
    */
   finished(okk, view, from = view) {
     const same = !this.video || !App.meta || App.meta.path === this.video;
-    if (App.current === from && same) return go(view);
+    const v = App.views[App.current];
+    if (App.current === from && same && !(v.unsaved && v.unsaved())) return go(view);     // 決める前の位置などがあれば、消さない
     if (!okk) return;
     const b = $("#task-open"), video = this.video;
     b.onclick = async () => {
