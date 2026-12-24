@@ -127,13 +127,13 @@ App.views.drill = {
     if (st.n_streaks_joined) notes.push(`打った瞬間の見落としで切れたとみられる ${st.n_streaks_joined} か所をつなぐ（回数が違います）`);
     if (segs.length && st.streak_hits && st.streak_hits.max !== Math.max(...segs.map((s) => s.n_hits)))
       notes.push("間隔が短すぎる・長すぎる所を、見つけすぎ・見落としとみて数え直す（最長の本数などが違います）");
-    const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+    const sided = segs.some((s) => s.n_h + s.n_o);
     const card = h(`<div class="card"><h2>続いた打ち合い（${segs.length} 回）</h2>
-      <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。「打った側」は ${esc(sideHead)} の本数です。</p>
+      <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。${sided ? `「打った側」は ${esc(sideHead)} の本数です。` : ""}</p>
       ${notes.length ? `<p class="desc">この表は見つけたままの数です。上のまとめは、次のように直してから数えます：${notes.join("、")}。</p>` : ""}
       <div class="seg" id="sort" style="margin-bottom:8px"><button data-v="time">時刻の順</button><button data-v="n">本数の多い順</button></div>
       <div style="overflow:auto;max-height:60vh"><table class="tbl drill-tbl"><thead><tr><th>始まり</th><th class="r">本数</th>
-        <th class="r">長さ</th><th class="r" title="${esc(sideHead)}">打った側</th><th>終わり方</th></tr></thead><tbody></tbody></table></div>
+        <th class="r">長さ</th>${sided ? `<th class="r" title="${esc(sideHead)}">打った側</th>` : ""}<th>終わり方</th></tr></thead><tbody></tbody></table></div>
       <div id="detail"></div></div>`);
     el.appendChild(card);
     const sort = this.sort || "time";
@@ -145,14 +145,16 @@ App.views.drill = {
     if (sort === "n") rows.sort((a, b) => b.n_hits - a.n_hits);
     const tb = $("tbody", card);
     for (const s of rows) {
-      const tr = h(`<tr class="click" data-i="${s.i}"><td>${mmss(s.t_start)}</td><td class="r"><b>${s.n_hits}</b></td>
-        <td class="r">${fmt(s.t_end - s.t_start, 1)} 秒</td><td class="r">${s.n_h + s.n_o ? `${s.n_h} / ${s.n_o}` : "—"}</td>
+      const tr = h(`<tr class="click" data-i="${s.i}"><td>${this.mmss(s.t_start)}</td><td class="r"><b>${s.n_hits}</b></td>
+        <td class="r">${fmt(s.t_end - s.t_start, 1)} 秒</td>${sided ? `<td class="r">${s.n_h + s.n_o ? `${s.n_h} / ${s.n_o}` : "—"}</td>` : ""}
         <td>${esc(s.end || "分からない")}</td></tr>`);
       tr.onclick = () => this.select(card, s.i, true);
       tb.appendChild(tr);
     }
     if (this.sel != null && this.sel < segs.length) this.select(card, this.sel, false);
   },
+
+  mmss(t) { return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`; },
 
   async select(card, i, scroll) {
     this.sel = i;
@@ -163,11 +165,19 @@ App.views.drill = {
     host.innerHTML = "";
     this.unbindKeys();
     const box = h(`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
-      <h3 style="margin:0 0 6px">${fmt(v.t_start, 1)} 秒から ${v.n_hits} 本続いた打ち合い</h3>
+      <div class="row" style="margin-bottom:6px;gap:8px;flex-wrap:wrap"><h3 style="margin:0;flex:1 0 auto">${this.mmss(v.t_start)} から ${v.n_hits} 本${v.n_hits > 1 ? "続いた打ち合い" : ""}</h3>
+        <div class="row" style="gap:8px;flex-wrap:nowrap"><button class="btn sm" id="prevseg">◀ 前の打ち合い</button><button class="btn sm" id="nextseg">次の打ち合い ▶</button></div></div>
       <p class="desc"><span style="color:#ea580c">●</span> が見つけたシャトル、<span style="color:#ea580c">線</span> は少し前からの通り道です。
         「▶ 再生」（キーボードのスペース）で、打ち合いの少し前から終わりまでを繰り返し見られます。止めている間は ← → でコマを送れます。</p>
       <div id="scene" style="position:relative"></div><div id="step"></div></div>`);
     host.appendChild(box);
+    // 表に戻らずに、表の並びのまま続けて見る
+    const order = $$("tbody tr", card).map((tr) => +tr.dataset.i), at = order.indexOf(i);
+    for (const [id, k] of [["#prevseg", at - 1], ["#nextseg", at + 1]]) {
+      const b = $(id, box);
+      b.disabled = order[k] == null;
+      b.onclick = () => this.select(card, order[k], true);
+    }
     if (v.frames.length && v.image_size) this.renderScene(box, v);
     if (v.hits.some((x) => x[1])) {
       const fix = h(`<div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" id="swap1">この打ち合いの打った人を入れかえる</button>

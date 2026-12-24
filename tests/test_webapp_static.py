@@ -138,3 +138,10 @@ def test_long_result_lists_are_folded():
     views = _js("views.js")
     body = views.split("App.views.list = {", 1)[1].split("\n};", 1)[0]
     assert body.count("foldRows(") == 2 and "function foldRows(table, view, key" in _js("core.js")
+
+
+def test_drill_scene_moves_to_the_next_rally_in_table_order():
+    """場面の「前の・次の打ち合い」は、表の今の並び（時刻の順・本数の順）のまま移る（N30）。"""
+    js = _js("drill.js")
+    assert 'const order = $$("tbody tr", card).map((tr) => +tr.dataset.i)' in js
+    assert js.count('id="prevseg"') == js.count('id="nextseg"') == 1
