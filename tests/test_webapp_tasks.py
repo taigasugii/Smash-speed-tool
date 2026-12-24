@@ -193,3 +193,22 @@ def test_result_is_settled_after_the_app_died(client, tmp_path):
     keep.keep(d)
     keep.restore(d)
     assert (d / "shots.csv").read_text(encoding="utf-8") == "新しい表"
+
+
+def test_pc_stays_awake_only_while_running_and_only_when_chosen(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(server, "_stay_awake", lambda on: calls.append(on) or True)
+    py = server.python_exe()
+    t = server.start_task("選んでいない", [[py, "-c", "pass"]])
+    _wait(lambda: t.status != "running")
+    assert calls == []
+    server.S.state["keep_awake"] = True
+    t = server.start_task("選んだ", [[py, "-c", "raise SystemExit(1)"]])      # 失敗しても元に戻す
+    _wait(lambda: t.status != "running")
+    assert t.status == "failed" and calls == [True, False]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows だけの働き")
+def test_windows_accepts_the_stay_awake_request():
+    assert server._stay_awake(True)
+    assert server._stay_awake(False)

@@ -13,10 +13,13 @@ App.views.queue = {
       <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
         <button class="btn sm" id="reload">一覧を新しくする</button>
         <label class="row small"><input type="checkbox" id="model"> 練習させた見つけ方でシャトルを探す（モデルがある PC だけ）</label>
+        <label class="row small"><input type="checkbox" id="awake"> 解析が終わるまで、PC を自動でスリープさせない（画面は消えます。電源につないでおいてください）</label>
       </div></div>`);
     el.appendChild(top);
     $("#dir", top).appendChild(pathField("解析する動画のフォルダ", "videos_dir", "dir", { onPick: () => go("queue") }));
     $("#dir input", top).value = r.videos_dir || "";
+    $("#awake", top).checked = !!App.state.keep_awake;
+    $("#awake", top).onchange = (e) => App.save({ keep_awake: e.target.checked });
     $("#reload", top).onclick = () => go("queue");
     const items = r.items || [];
     const nTodo = items.filter((x) => !x.done).length;

@@ -113,6 +113,7 @@ class Task:
 
     def _run(self) -> None:
         status = "failed"
+        awake = bool(S.state.get("keep_awake")) and _stay_awake(True)
         try:
             if self.keep is not None:
                 keep.keep(self.keep)
@@ -127,6 +128,8 @@ class Task:
             self.lines.append(f"前の結果の写しを扱えませんでした: {e}")
             status = "failed" if status == "done" else status
         finally:
+            if awake:
+                _stay_awake(False)
             self.ended = time.monotonic()
             self.status = status       # 前の結果に戻し終えてから「終わった」にする
 
@@ -182,6 +185,21 @@ class Task:
             return {"message": f"うまくいかなかった所が {len(self.problems)} つあります。ほかの動画は最後まで進みました。",
                     "hints": self.problems}
         return explain.failure(self.lines)
+
+
+def _stay_awake(on: bool) -> bool:
+    """この処理が動いている間だけ、PC が自動でスリープに入らないよう Windows に頼む（電源の設定は変えない。動画の再生アプリと同じ頼み方）。
+
+    頼みは、頼んだスレッドが終わる・アプリが落ちると、Windows が取り消す。画面は消えてよい。
+    """
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+    f = ctypes.windll.kernel32.SetThreadExecutionState
+    f.argtypes, f.restype = [ctypes.c_uint], ctypes.c_uint
+    return bool(f(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0)))
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
