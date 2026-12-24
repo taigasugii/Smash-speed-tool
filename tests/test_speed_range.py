@@ -101,3 +101,24 @@ def test_low_confidence_speeds_do_not_become_the_maximum():
     assert (r["n"], r["n_speed"], r["n_low_confidence"], r["mean_kmh"], r["max_kmh"]) == (4, 3, 1, 260.0, 270.0)
     assert reliable([shot(480.0, 0.2)])[0].speed_kmh == 480.0        # どれも低いときは、ある分で出す
     assert reliable([]) == []
+
+
+def test_hits_where_nobody_can_reach_are_not_trusted():
+    """床の下・コートのはるか外の打点は、当てはめの失敗。初速は残し、範囲を出さず、確かさを低くする。"""
+    from smash_speed import synth
+    from smash_speed.physics import FitOptions, Observations, fit_trajectory
+    from smash_speed.speed_range import IMPOSSIBLE_CONFIDENCE, possible_hit
+
+    assert possible_hit([-6.0, 2.5, 2.8]) and possible_hit([-8.0, 3.5, 0.2])
+    assert not any(map(possible_hit, ([5.8, -6.4, 1.0], [10.2, -2.0, 1.0], [1.8, 2.4, -0.5], [0.0, 0.0, 4.5], [np.nan, 0.0, 1.0])))
+    cfg = load_config()
+    phys, cam = PhysicsParams.from_config(cfg), synth.default_camera(cfg)
+    shot = synth.make_shot(70.0, cfg, phys)
+    d = synth.observe(shot, cam, 60.0, phys, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    d = d[d.visible == 1]
+    obs = Observations(cam, d.timestamp.to_numpy(), d[["x_px", "y_px"]].to_numpy())
+    fit = fit_trajectory(obs, shot.t_impact, "plane", shot.plane, phys, FitOptions())
+    assert fit_range(fit, obs, phys)[2] > 0.4
+    fit.p0 = fit.p0 - np.array([0.0, 0.0, 4.0])
+    lo, hi, conf = fit_range(fit, obs, phys)
+    assert lo is None and hi is None and conf <= IMPOSSIBLE_CONFIDENCE

@@ -243,7 +243,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
                         f"作成 {datetime.now().strftime('%Y-%m-%d %H:%M')}",
                         info.get("calib_note")) if x]
 
-    fastest = max((s for s in shots if s.speed_kmh is not None), key=lambda s: s.speed_kmh, default=None)
+    fastest = max(reliable(shots), key=lambda s: s.speed_kmh, default=None)
     rs, sec = st["rally_shots"], st["rally_seconds"]
     tiles = [("ラリー", f"{st['n_rallies']}", f"最長 {_f(rs['max'])} 本" if rs["n"] else ""),
              ("ショット", f"{st['n_shots']}", f"初速が出たもの {st['n_shots_with_speed']} 本"),
