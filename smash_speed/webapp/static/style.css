@@ -313,4 +313,8 @@ video.figure { background: #000; }
   .tbl.stack-sm thead { display: none; }
   .tbl.stack-sm tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .tbl.stack-sm td { display: block; border: 0; padding: 2px 4px; text-align: left; }
+  .tbl.stack-sm td[data-l]::before { content: attr(data-l) "："; color: var(--muted); font-size: 12.5px; }
+  .tbl.stack-sm td.pick { float: left; padding: 6px 12px 6px 4px; }
+  .tbl.stack-sm td.pick input { width: 20px; height: 20px; }
+  .tbl.stack-sm td.inl { display: inline-block; margin-right: 10px; }
 }

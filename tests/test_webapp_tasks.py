@@ -214,6 +214,18 @@ def test_windows_accepts_the_stay_awake_request():
     assert server._stay_awake(False)
 
 
+def test_storage_tells_the_size_of_sent_videos(client, tmp_path, monkeypatch):
+    """スマホから送った動画の本数・大きさ・場所が分かる。フォルダがなければ 0（N20）。"""
+    monkeypatch.setattr(server, "UPLOAD_DIR", tmp_path / "uploads")
+    g = client.get("/api/storage").get_json()
+    assert (g["uploads"], g["n_uploads"]) == (0, 0)
+    (tmp_path / "uploads").mkdir()
+    for n in ("a.mov", "b.mov"):
+        (tmp_path / "uploads" / n).write_bytes(b"x" * 50)
+    g = client.get("/api/storage").get_json()
+    assert (g["uploads"], g["n_uploads"], g["uploads_dir"]) == (100, 2, str(tmp_path / "uploads"))
+
+
 def test_only_extracted_audio_can_be_cleared(client, tmp_path):
     """消すのは解析が取り出した音だけ。結果・ラベル・ほかの音・保存先の外には触らない。処理の間は消さない（N10）。"""
     out = tmp_path / "out"

@@ -1593,7 +1593,9 @@ def storage():
     root = out_root()
     total = sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) if root.is_dir() else 0
     wavs = _audio_files()
-    return ok(total=total, audio=sum(p.stat().st_size for p in wavs), n_audio=len(wavs), dir=str(root))
+    sent = [p for p in UPLOAD_DIR.iterdir() if p.is_file()] if UPLOAD_DIR.is_dir() else []
+    return ok(total=total, audio=sum(p.stat().st_size for p in wavs), n_audio=len(wavs), dir=str(root),
+              uploads=sum(p.stat().st_size for p in sent), n_uploads=len(sent), uploads_dir=str(UPLOAD_DIR))
 
 
 @app.post("/api/storage/clear_audio")

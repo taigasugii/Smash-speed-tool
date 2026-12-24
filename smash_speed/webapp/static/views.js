@@ -503,7 +503,7 @@ App.views.list = {
     const r = await api.get("/api/results");
     const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">スマッシュ 1 本ずつの解析（${r.rows.length} 件）</h2>
       <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm" id="open">出力フォルダを開く</button></div>
-      <div style="overflow:auto"><table class="tbl"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th></tr></thead><tbody></tbody></table></div></div>`);
+      <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th></tr></thead><tbody></tbody></table></div></div>`);
     el.appendChild(c);
     const tb = $("tbody", c);
     if (!r.rows.length) tb.appendChild(h(`<tr><td colspan="8" class="muted">まだありません</td></tr>`));
@@ -512,8 +512,8 @@ App.views.list = {
       const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
       // まとめて解析したスマッシュは名前が「smash_01_2.1s」なので、どの動画のものか（入っているフォルダ）も出す
       const from = (/[\\/]([^\\/]+)_smashes[\\/]/.exec(R.dir || "") || [])[1];
-      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r">${ci}</td><td class="r">${fmt(R.speed_mean_path_kmh, 1)}</td>
-        <td class="r">${fmt(R.capture_fps, 0)}</td><td>${esc(IMPACT_NAMES[R.impact_method] || R.impact_method || "")}</td><td class="r"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
+      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r" data-l="初速 km/h"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r" data-l="95% の範囲">${ci}</td><td class="r" data-l="平均 km/h">${fmt(R.speed_mean_path_kmh, 1)}</td>
+        <td class="r inl" data-l="fps">${fmt(R.capture_fps, 0)}</td><td class="inl" data-l="打点">${esc(IMPACT_NAMES[R.impact_method] || R.impact_method || "")}</td><td class="r inl" data-l="ずれ px"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
       tr.onclick = () => go("result", { dir: R.dir });
       tb.appendChild(tr);
     }
@@ -586,6 +586,11 @@ App.views.settings = {
     $("#st-msg", card).innerHTML = `全部で <b>${size(r.total)}</b>。` + (r.n_audio
       ? `そのうち <b>${size(r.audio)}</b> は、解析のときに動画から取り出した音（${r.n_audio} 個）です。消しても結果は変わらず、次に解析するときに作り直されます。`
       : "消してよい音のファイルはありません。");
+    $("#st-sent", card).innerHTML = r.n_uploads
+      ? `ほかに、スマホなどから送った動画が <b>${r.n_uploads} 本・${size(r.uploads)}</b> あります。いらなくなったら、フォルダを開いて動画を消してください（解析した結果は残りますが、動画がないと場面は見られません）。<br>
+        <span class="muted small">場所：${esc(r.uploads_dir)}</span> ${App.remote ? "" : `<button class="btn sm" id="st-open">フォルダを開く</button>`}`
+      : "";
+    if ($("#st-open", card)) $("#st-open", card).onclick = () => api.post("/api/open", { path: r.uploads_dir });
     if (!r.n_audio) return;
     const b = card.appendChild(h(`<button class="btn sm" style="margin-top:10px">音のファイルを消す（${size(r.audio)}）</button>`));
     b.onclick = async () => {
@@ -601,7 +606,7 @@ App.views.settings = {
     $(".stack", c).appendChild(pathField("結果の保存先フォルダ", "out_root", "dir"));
     $(".stack", c).appendChild(pathField("上書き用の設定ファイル（YAML・任意）", "config", "file", { label: "YAML", pattern: "*.yaml" }));
     el.appendChild(c);
-    this.storage(el.appendChild(h(`<div class="card"><h2>保存先の大きさ</h2><p class="desc" id="st-msg" style="margin:0">調べています…</p></div>`)));
+    this.storage(el.appendChild(h(`<div class="card"><h2>保存先の大きさ</h2><p class="desc" id="st-msg" style="margin:0">調べています…</p><p class="desc" id="st-sent" style="margin:8px 0 0"></p></div>`)));
     el.appendChild(h(`<div class="card"><h2>詳細設定について</h2>
       <p class="desc">終端速度・シャトル検出の感度などは YAML ファイルで変えます。<code>configs/default.yaml</code> は直接書き換えず、変えたい項目だけを書いたファイルを作って上で指定してください。</p>
       <pre class="mono" style="background:#f6f8fa;padding:10px;border-radius:8px;margin:0">physics:
