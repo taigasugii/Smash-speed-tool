@@ -12,9 +12,10 @@
 3. ショットの種類の割合（横の棒）と、種類ごとの本数・平均と最高の初速の表（打った側ごとにも）
 4. ラリーの長さ（本数）の分布（棒）
 5. 着地点の分布図（``rally_stats.landing_svg``）
-6. 選手の動き（選手の位置も出したときだけ。``movement`` の移動距離・速さの表と、いた場所の分布図）
-7. ダブルス（1 側に 2 人の選手がいたときだけ。``doubles`` の選手ごとの本数・陣形・ローテーション・落とされた所）
-8. 速いショット 10 本と、ラリーの一覧の表
+6. 打った人ごとの配球と、何のあとに何を打つか（``shot_patterns``。本数が足りるときだけ）
+7. 選手の動き（選手の位置も出したときだけ。``movement`` の移動距離・速さの表と、いた場所の分布図）
+8. ダブルス（1 側に 2 人の選手がいたときだけ。``doubles`` の選手ごとの本数・陣形・ローテーション・落とされた所）
+9. 速いショット 10 本と、ラリーの一覧の表
 
 基礎打ちの出力先（``drill``）には、``build_drill_report`` で「基礎打ち」の節のレポートを書く（G5）。
 
@@ -34,6 +35,7 @@ import numpy as np
 from smash_speed.movement import MOVEMENT_SVG, load_movement
 from smash_speed.rally_stats import END_REASON_LABELS, landing_svg, landing_types, rally_stats
 from smash_speed.session_change import consistency_section
+from smash_speed.shot_patterns import patterns_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
 
 REPORT_FILE = "report.html"
@@ -305,6 +307,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
                      + '<p class="note">コートを上から見た図（左が h の側、右が o の側）。点は 1 本ずつの着地点'
                        '（打ち返されたショットは、そのまま飛んだら落ちた所）。色が濃い区画ほど多く落ちています。</p>'
                        '</section>')
+    parts.append(patterns_section(shots, court, SIDE_NAMES))
     if movement:
         parts.append(movement_section(movement, movement_svg))
     if doubles:

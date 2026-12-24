@@ -256,6 +256,9 @@ def write_stats(out_dir: str | Path, shots: list[Shot] | None = None, rallies: l
     rallies = read_rallies(out_dir / RALLIES_FILE) if rallies is None and (out_dir / RALLIES_FILE).exists() \
         else (rallies or [])
     st = rally_stats(shots, rallies, court)
+    from smash_speed.shot_patterns import shot_patterns
+
+    st["patterns"] = shot_patterns(shots, court)   # 打った人ごとの配球とショットのつながり
     movement = load_movement(out_dir)
     if movement is not None:
         st["players"] = movement_stats(movement)
