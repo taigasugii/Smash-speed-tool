@@ -124,3 +124,10 @@ def test_big_calibration_misfits_are_gathered():
     rx = re.search(r"const m = /(\^\(「.+?)/\.exec\(t\)", core)[1]
     assert re.search(rx, text).groups() == ("「手前・左の角」", "15.0")
     assert "calibWarnList(c.warnings" in _js("calib.js")
+
+
+def test_near_and_far_follow_the_camera_everywhere():
+    """「手前・奥」はカメラの位置で決まる。決める所は 1 つだけで、``h`` を手前と決め打ちしない（N28）。"""
+    js = _js("shots.js")
+    assert js.count("(cx < 0) ?") == 1
+    assert "手前 ${" not in js and "奥 ${" not in js
