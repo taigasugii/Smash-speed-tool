@@ -111,8 +111,7 @@ def accept_provisional(agent: str | Path, human: str | Path, video: str | None =
     data.update(provisional=False, source="agent_accepted", accepted_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     if video:
         data["video"] = video
-    human.parent.mkdir(parents=True, exist_ok=True)
-    human.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_text(human, json.dumps(data, ensure_ascii=False, indent=1))
     return human
 
 

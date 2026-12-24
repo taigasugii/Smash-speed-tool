@@ -17,6 +17,7 @@ from typing import Any
 import pandas as pd
 
 from smash_speed.drill import HITS_FILE, SEGMENTS_FILE
+from smash_speed.safe_file import write_text
 
 USER_FILE = "drill_user.json"
 MATCH_S = 0.3               # 直した打ち合いの始まりと、解析し直した後の打球を組にする時刻の差 [s]（正解との比べ方と同じ）
@@ -111,5 +112,5 @@ def swap(out_dir: str | Path, segment: int | None = None) -> dict[str, Any]:
         user["streaks"].append({"t0": round(float(hits.t[first]), 3), "t1": round(t1, 3), "side": str(hits.loc[first, "side"])})
         user["streaks"].sort(key=lambda s: s["t0"])
     _write(out, hits)
-    (out / USER_FILE).write_text(json.dumps(user, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_text(out / USER_FILE, json.dumps(user, ensure_ascii=False, indent=1))
     return user

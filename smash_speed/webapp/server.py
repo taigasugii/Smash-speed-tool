@@ -884,7 +884,7 @@ def _provisional_path() -> Path | None:
     """開いている動画の仮の合わせ（モデルが作ったもの。なければ None）。"""
     if S.meta is None:
         return None
-    p = agent_calibration_path(out_root(), Path(S.meta.path).stem)
+    p = agent_calibration_path(out_root(), _name())
     return p if p.exists() else None
 
 
@@ -912,7 +912,7 @@ def calib_provisional():
         "errors": {n: q.get("error_px") for n, q in pts.items()}, "n_points": len(pts), "rmse_px": data.get("rmse_px"),
         "hints": calib_hints(data, k), "overlay": project_court(cam2, S.cfg()),
         "camera_center": cam2.center.round(2).tolist(), "time": data.get("frame_time_s"), "note": data.get("note"),
-        "human_exists": human_calibration_path(out_root(), Path(S.meta.path).stem).exists()})
+        "human_exists": human_calibration_path(out_root(), _name()).exists()})
 
 
 @app.post("/api/calib/accept_provisional")
@@ -924,7 +924,7 @@ def calib_accept_provisional():
     p = _provisional_path()
     if p is None:
         return err("この動画の仮の合わせがありません")
-    human = human_calibration_path(out_root(), Path(S.meta.path).stem)
+    human = human_calibration_path(out_root(), _name())
     try:
         accept_provisional(p, human, video=S.meta.path, overwrite=bool(body().get("overwrite")))
     except FileExistsError:
@@ -1712,6 +1712,8 @@ def drill_swap_sides():
     d = _drill_out()
     if d is None or not (d / drill.HITS_FILE).exists() or _under_out_root(d / drill.HITS_FILE) is None:
         return err("先に「基礎打ちを解析する」を押してください。")
+    if busy():           # 解析が書いている途中の表を書きかえない
+        return err(BUSY_MESSAGE, 409)
     i = body().get("i")
     try:
         user = drill_user.swap(d, None if i is None else int(i))
