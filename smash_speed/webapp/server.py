@@ -12,6 +12,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -26,7 +27,7 @@ import zlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
 import cv2
@@ -103,12 +104,14 @@ S = Session()
 # 裏で動かすコマンド
 # =============================================================================
 class Task:
-    def __init__(self, title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None):
+    def __init__(self, title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None,
+                 on_end: Callable[[str], None] | None = None):
         self.id = uuid.uuid4().hex[:10]
         self.title = title
         self.commands = commands
         self.keep_going = keep_going   # 真なら、失敗したコマンドがあっても次へ進む（まとめて解析。最後は failed）
         self.keep = keep               # 解析し直す出力先。止まった・失敗したら前の結果に戻す（``keep``）
+        self.on_end = on_end           # 終わったとき（画面が閉じていても）にすること。引数は status
         self.lines: list[str] = []
         self.status = "running"   # running | done | failed | cancelled
         self.proc: subprocess.Popen | None = None
@@ -141,6 +144,11 @@ class Task:
             if awake:
                 _stay_awake(False)
             self.ended = time.monotonic()
+            if self.on_end is not None:
+                try:
+                    self.on_end(status)
+                except Exception as e:  # noqa: BLE001  後始末でつまずいても、終わったことは伝える
+                    self.lines.append(f"（終わった後の記録ができませんでした: {e}）")
             self.status = status       # 前の結果に戻し終えてから「終わった」にする
 
     def _run_commands(self) -> str:
@@ -252,11 +260,37 @@ def cli(*args: Any) -> list[str]:
     return cmd + [str(a) for a in args]
 
 
-def start_task(title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None) -> Task:
+def _file_name(name: str) -> str:
+    """画面で付けた名前を、フォルダの名前に使える形にする（使えない字は ``_``。使える字が残らなければ空）。"""
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(name)).strip(" .")[:100].rstrip(" .")
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name):       # Windows が使う名前
+        name = f"_{name}"
+    return name if name.strip("_") else ""
+
+
+def _result_dir(root: Path, name: str, video: str, start: float, end: float) -> Path:
+    """スマッシュ 1 本の解析の置き場所。同じ名前の別のスマッシュ・別の種類の結果があれば、``名前 (2)`` のように番号を付ける。"""
+    for k in range(1, 1000):
+        d = root / (name if k == 1 else f"{name} ({k})")
+        if not d.exists() or (d.is_dir() and not any(d.iterdir())):
+            return d
+        r = _row(d / "result.csv") if (d / "result.csv").exists() else None
+        if r is None:
+            if (d / "video_meta.json").exists() and not (d / "shot_list.json").exists():     # 途中で止まった解析
+                return d
+            continue
+        t = r.get("t_impact_s")
+        if Path(str(r.get("video") or "")).name == Path(video).name and (t is None or start - 0.3 <= t <= end + 0.3):
+            return d
+    return root / f"{name} {time.strftime('%Y%m%d_%H%M%S')}"
+
+
+def start_task(title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None,
+               on_end: Callable[[str], None] | None = None) -> Task:
     with _START_LOCK:           # 確かめてから始めるまでの間に、別の画面から始められないようにする
         if busy():
             raise TaskBusy
-        t = Task(title, commands, keep_going, keep)
+        t = Task(title, commands, keep_going, keep, on_end)
         TASKS[t.id] = t
     return t
 
@@ -696,6 +730,23 @@ def _remember_video() -> None:
     d.pop(_video_key(v), None)
     if mine:
         d[_video_key(v)] = mine
+    _write_remembered(d)
+
+
+def _analysis_ended(video: str, out: Path, status: str) -> None:
+    """スマッシュ 1 本の解析が終わったら、**その動画の**結果として覚える（解析の間に別の動画を開いていてもよい）。"""
+    ok_ = status == "done"
+    now = {"last_result": str(out), "last_result_ok": ok_} if ok_ or not (out / "result.csv").exists() else {}
+    if S.state.get("video") == video:
+        S.state.update(now)
+        S.save()
+    elif now:
+        d = _remembered()
+        d[_video_key(video)] = {**d.get(_video_key(video), {}), **now}
+        _write_remembered(d)
+
+
+def _write_remembered(d: dict[str, dict[str, Any]]) -> None:
     try:
         write_text(_videos_file(), json.dumps(dict(list(d.items())[-REMEMBERED_VIDEOS:]), ensure_ascii=False, indent=1))
     except OSError:
@@ -1182,8 +1233,9 @@ def run(kind: str):
             args += ["--audio", st["audio"]]
         t = start_task("打球音を探す", [cli(*args)])
     elif kind == "analyze":
-        name = st.get("shot") or f"{_name()}_{float(st['start']):.1f}s"
-        out = root / name
+        out = _result_dir(root, _file_name(st.get("shot") or "") or f"{_name()}_{float(st['start']):.1f}s", st["video"],
+                          float(st["start"]), float(st["end"]))
+        name = out.name
         common = [*video_args(), "--start", f"{float(st['start']):.3f}", "--end", f"{float(st['end']):.3f}"]
         args = ["analyze", *common, "--calib", st["calib"], "--out", str(out), "--name", name]
         if st.get("hitter") and st.get("landing"):
@@ -1213,9 +1265,8 @@ def run(kind: str):
         elif st.get("roi"):
             args += ["--roi", ",".join(f"{v:.0f}" for v in st["roi"])]
         cmds.append(cli(*args))
-        st["last_result"] = str(out)
-        S.save()
-        t = start_task(f"解析：{name}", cmds)
+        t = start_task(f"解析：{name}", cmds, on_end=lambda status, v=st["video"]: _analysis_ended(v, out, status),
+                       **_redo(out, "result.csv"))
     elif kind == "batch_find":
         if not st.get("video") or not st.get("calib"):
             return err("動画を開き、手順 2 でコートを合わせてから探してください。")
@@ -1624,6 +1675,7 @@ def report_saved():
 @app.get("/api/result")
 def result():
     d = Path(request.args.get("dir") or S.state.get("last_result") or "")
+    _settled(d, "result.csv")
     r = _row(d / "result.csv")
     if r is None:
         return err("結果がありません", 404)

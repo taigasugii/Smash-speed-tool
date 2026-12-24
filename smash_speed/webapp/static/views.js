@@ -406,8 +406,10 @@ App.views.analyze = {
     el.appendChild(runCard);
     const errBox = h(`<div></div>`);
     el.appendChild(errBox);
-    $("#run", runCard).onclick = () => { errBox.innerHTML = ""; Task.start("analyze", {}, async (okk, id, status) => {
-      await App.save({ last_result_ok: okk });
+    $("#run", runCard).onclick = () => { errBox.innerHTML = ""; const video = App.meta.path; Task.start("analyze", {}, async (okk, id, status) => {
+      if (App.meta.path !== video) return;       // 解析の間に別の動画を開いた（下の帯に「完了しました」と出る。結果は一覧から見られる）
+      App.state = (await api.get("/api/state")).state;
+      refreshNav();
       if (okk) { toast("解析が終わりました", "ok"); go("result"); return; }
       if (status === "cancelled") return;
       const why = (await api.get(`/api/task/${id}`)).why || {};

@@ -1,0 +1,93 @@
+"""スマッシュ 1 本の解析の結果を、別のスマッシュの解析で上書きしない・別の動画の結果にしない（N18）。"""
+
+import json
+import sys
+
+import pytest
+
+from smash_speed.webapp import server
+
+from tests.test_webapp_remember import _open, client  # noqa: F401
+
+
+def _result(d, video, t):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "result.csv").write_text(f"shot,t_impact_s,video\n{d.name},{t},{video}\n", encoding="utf-8")
+
+
+def test_same_name_for_another_smash_gets_a_number(tmp_path):
+    def where(name, video, a, b):
+        return server._result_dir(tmp_path, name, video, a, b).name
+
+    assert where("朝の練習", "v/A.mp4", 1, 2) == "朝の練習"
+    _result(tmp_path / "朝の練習", "v/A.mp4", 1.4)
+    assert where("朝の練習", "moved/A.mp4", 1.1, 2) == "朝の練習"            # 同じスマッシュのやり直し（動画を動かしていても）
+    assert where("朝の練習", "v/A.mp4", 7, 8) == "朝の練習 (2)"
+    assert where("朝の練習", "v/B.mp4", 1, 2) == "朝の練習 (2)"
+    _result(tmp_path / "朝の練習 (2)", "v/A.mp4", 7.5)
+    assert where("朝の練習", "v/A.mp4", 7, 8) == "朝の練習 (2)" and where("朝の練習", "v/A.mp4", 20, 21) == "朝の練習 (3)"
+    (tmp_path / "x_shots").mkdir()
+    (tmp_path / "x_shots" / "shot_list.json").write_text("{}", encoding="utf-8")
+    assert where("x_shots", "v/A.mp4", 1, 2) == "x_shots (2)"                 # 別の種類の解析の結果
+    (tmp_path / "half").mkdir()
+    (tmp_path / "half" / "video_meta.json").write_text("{}", encoding="utf-8")
+    assert where("half", "v/A.mp4", 1, 2) == "half"                          # 途中で止まった解析の続き
+
+
+@pytest.mark.parametrize("name, want", [("a/b", "a_b"), ("..", ""), ("../../x", "_.._x"), ("  ", ""), ("con", "_con"), ("C:\\x", "C__x"),
+                                        ("スマッシュ 1.", "スマッシュ 1"), ("???", ""), ("x" * 300, "x" * 100)])
+def test_names_become_safe_folder_names(name, want):
+    assert server._file_name(name) == want
+
+
+@pytest.fixture()
+def analyze(client, tmp_path, monkeypatch):  # noqa: F811
+    """本当の解析の代わりに、すぐ終わるコマンドを使う。"""
+    a = tmp_path / "A.mp4"
+    _open(client, a)
+    cal = tmp_path / "cal.json"
+    cal.write_text("{}", encoding="utf-8")
+
+    def run(code, **state):
+        client.post("/api/state", json={"start": 1.0, "end": 2.0, "calib": str(cal), "calib_video": str(a), "shot": "s1", **state})
+        monkeypatch.setattr(server, "cli", lambda *x: [sys.executable, "-c", code, *[str(v) for v in x]])
+        r = client.post("/api/run/analyze", json={}).get_json()
+        assert r["ok"], r
+        return server.TASKS[r["task"]]
+
+    return run
+
+
+WRITE = ("import sys, pathlib; d = pathlib.Path(sys.argv[sys.argv.index('--out') + 1]); d.mkdir(parents=True, exist_ok=True); "
+         "(d / 'result.csv').write_text('shot,t_impact_s,video\\ns1,1.4,A.mp4\\n')")
+
+
+def _finish(t):
+    import time
+
+    t0 = time.time()
+    while t.status == "running":
+        assert time.time() - t0 < 30
+        time.sleep(0.05)
+    return t.status
+
+
+def test_result_belongs_to_its_own_video(client, analyze, tmp_path):  # noqa: F811
+    """解析の間に別の動画を開いても、結果は解析した動画に付く。"""
+    t = analyze("import time; time.sleep(1.5); " + WRITE)
+    _open(client, tmp_path / "B.mp4")
+    assert _finish(t) == "done"
+    s = client.get("/api/state").get_json()["state"]
+    assert not s["last_result"] and not s["last_result_ok"]
+    s = _open(client, tmp_path / "A.mp4")["state"]
+    assert s["last_result"].endswith("s1") and s["last_result_ok"] and s["start"] == 1.0
+    assert client.get("/api/result").get_json()["row"]["shot"] == "s1"
+
+
+def test_failed_redo_keeps_the_previous_result(client, analyze):  # noqa: F811
+    assert _finish(analyze(WRITE)) == "done"
+    d = json.loads(json.dumps(client.get("/api/state").get_json()["state"]))["last_result"]
+    assert _finish(analyze(WRITE.replace("1.4", "9.9") + "; sys.exit(1)")) == "failed"
+    s = client.get("/api/state").get_json()["state"]
+    assert s["last_result"] == d and s["last_result_ok"]
+    assert client.get("/api/result").get_json()["row"]["t_impact_s"] == 1.4

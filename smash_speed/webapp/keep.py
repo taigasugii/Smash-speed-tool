@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path
 
 BEFORE_FILE = "_before.zip"
-SUFFIXES = (".csv", ".json", ".svg", ".html", ".jpg")
+SUFFIXES = (".csv", ".json", ".svg", ".html", ".jpg", ".png", ".yaml")
 HUMAN_FILES = ("calibration_agent.json", "drill_user.json")
 
 
