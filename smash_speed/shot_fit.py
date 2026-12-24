@@ -1020,15 +1020,21 @@ def joint_job(fits: list[ShotFit], det: pd.DataFrame, camera: Camera, feet: list
 
 
 def shot_fits_to_shots(fits: list[ShotFit], phys: PhysicsParams, source: str = "shot_fit") -> list[Shot]:
-    """当てはめの結果を ``shots.csv`` の形（``Shot``）にする。種類はまだ分からない（unknown）。"""
+    """当てはめの結果を ``shots.csv`` の形（``Shot``）にする。種類はまだ分からない（unknown）。
+
+    ``fits`` は 1 ラリー分（打った順）。初速の範囲は、前のショットとのつなぎ目なども見て広げたもの
+    （``shot_speed_range``。当てはめが出す範囲は、平面と打点を決めたままなので狭すぎる）。
+    """
+    from smash_speed.shot_speed_range import speed_ranges
+
     out = []
-    for sf in fits:
+    for sf, rng in zip(fits, speed_ranges(fits, phys)):
         f = sf.fit
         if f is None:
             out.append(Shot(t_hit_s=sf.t_hit, side=sf.side, source=source, note=sf.message))
             continue
         kmh = f.speed0 * MPS_TO_KMH
-        lo, hi = (None, None) if f.speed0_ci is None else (f.speed0_ci[0] * MPS_TO_KMH, f.speed0_ci[1] * MPS_TO_KMH)
+        lo, hi = rng or (None, None)
         tr = simulate_until_ground(f.p0, f.v0, f.t_ref, f.phys(phys), n_dense=2)
         t_land = float(tr["t_land"]) if np.isfinite(tr["t_land"]) else None
         conf = None if lo is None else float(np.clip(1.0 - (hi - lo) / kmh, 0.0, 1.0))
