@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -131,3 +132,12 @@ def test_other_names_cannot_read_results(session):
     client = server.app.test_client()
     assert client.get("/api/ping", headers={"Host": "example.com"}).status_code == 403
     assert client.get("/api/ping", headers={"Host": "[::1]:8765"}).status_code == 200
+
+
+def test_a_reopened_app_can_be_told_from_the_old_one():
+    """前から開いていた画面が、アプリの開き直しに気付ける（N21）。同じアプリの間は変わらない。"""
+    client = server.app.test_client()
+    run = client.get("/api/state").get_json()["run"]
+    assert run and client.get("/api/ping").get_json()["run"] == run == server.RUN_ID
+    js = (Path(server.__file__).parent / "static" / "main.js").read_text(encoding="utf-8")
+    assert "App.run = s.run" in js

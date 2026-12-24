@@ -9,11 +9,18 @@ const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(+v)) ? 
 const fileUrl = (p) => "/file?path=" + encodeURIComponent(p) + "&t=" + Date.now();
 
 const api = {
-  async get(url) { const r = await fetch(url); return r.json(); },
+  /** アプリに聞く。つながらなければ、押しても何も起きないように見えないよう、すぐに帯を出す。 */
+  async ask(url, opts) {
+    let r;
+    try { r = await fetch(url, opts); } catch (e) { offline(true); throw e; }
+    offline(false);
+    return r.json();
+  },
+  get(url) { return this.ask(url); },
   async post(url, data = {}) {
     const headers = { "Content-Type": "application/json" };
     if (App.meta) headers["X-Video"] = encodeURIComponent(App.meta.path);   // 別の画面で動画が変わっていたら、サーバーが断る
-    const r = await (await fetch(url, { method: "POST", headers, body: JSON.stringify(data) })).json();
+    const r = await this.ask(url, { method: "POST", headers, body: JSON.stringify(data) });
     if (r.video_changed) videoChanged(r.video_changed);
     return r;
   },
@@ -29,6 +36,7 @@ const App = {
   views: {},
   opening: null,     // 起動したときに開き直している動画（開き終わると null）
   remote: false,     // この PC 以外の端末（スマホなど）から使っている
+  run: null,         // つながっているアプリの印（アプリを開き直すと変わる）
   async save(patch) { Object.assign(this.state, patch); await api.post("/api/state", patch); refreshNav(); },
 };
 
@@ -49,6 +57,18 @@ function videoChanged(path) {
     if (!r.ok) return toast(r.error, "bad");
     location.reload();
   };
+}
+
+/** アプリにつながらないときの帯。 */
+function offline(on) { const o = $("#offline"); if (o) o.classList.toggle("hidden", !on); }
+
+/** アプリが開き直されていたら、前からのこの画面を読み込み直してもらう（書きかけが消えないよう、勝手には読み込み直さない）。 */
+function reopened(run) {
+  const bar = $("#reopened");
+  if (!run || !App.run || run === App.run || !bar.classList.contains("hidden")) return;
+  bar.innerHTML = `<span>アプリが開き直されました。この画面は前のままなので、読み込み直してから続けてください。</span><button class="btn sm">読み込み直す</button>`;
+  $("button", bar).onclick = () => location.reload();
+  bar.classList.remove("hidden");
 }
 
 function toast(msg, kind = "") {
@@ -405,6 +425,4 @@ function pathField(label, key, kind = "file", opts = {}) {
 
 // 生存確認（ブラウザを閉じるとサーバーが自動で止まる）
 addEventListener("pagehide", () => navigator.sendBeacon("/api/bye"));     // 閉じたらアプリも終わる（開き直せば取り消し）
-let pingMiss = 0;
-setInterval(() => { const seen = App.meta; api.get("/api/ping").then((r) => { pingMiss = 0; if (seen === App.meta) videoChanged(r.video); if (r.task && !Task.running) return Task.resume(); }, () => { pingMiss++; })
-  .then(() => { const o = $("#offline"); if (o) o.classList.toggle("hidden", pingMiss < 2); }); }, 10000);
+setInterval(() => { const seen = App.meta; api.get("/api/ping").then((r) => { reopened(r.run); if (seen === App.meta) videoChanged(r.video); if (r.task && !Task.running) return Task.resume(); }, () => {}); }, 10000);

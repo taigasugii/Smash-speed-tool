@@ -5,6 +5,7 @@
   const s = await api.get("/api/state");
   App.state = s.state;
   App.remote = !!s.remote;
+  App.run = s.run;
   if (App.remote) {
     // 離れた端末からは終了しない（ここから起動し直せないため）。代わりにログアウトを出す
     const q = $("#btn-quit");

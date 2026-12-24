@@ -50,6 +50,7 @@ from smash_speed.webapp import agent, explain, form_api, keep, label_api
 from smash_speed.webapp.remote import CONFIG_FILE as _REMOTE_CONFIG
 from smash_speed.webapp.remote import REMOTE
 
+RUN_ID = uuid.uuid4().hex[:10]    # アプリを開くたびに変わる。前から開いていた画面が、開き直されたことに気付くため
 APP_ID = "smash-speed-web"
 REMOTE_CONFIG_NAME = _REMOTE_CONFIG.name.lower()   # 合言葉のファイルの名前（/file では返さない）
 STATIC = Path(__file__).parent / "static"
@@ -495,7 +496,7 @@ def file():
 def ping():
     S.last_ping, S.left = time.time(), False
     t = running_task()
-    return ok(app=APP_ID, busy=busy(), task=t.id if t else None, video=S.meta.path if S.meta else None)
+    return ok(app=APP_ID, run=RUN_ID, busy=busy(), task=t.id if t else None, video=S.meta.path if S.meta else None)
 
 
 @app.post("/api/bye")
@@ -521,7 +522,7 @@ def shutdown():
 @app.get("/api/state")
 def get_state():
     # remote：この PC 以外の端末から使っている（ファイル選択の画面などを、ブラウザの中に出す）
-    return ok(state=S.state, project_root=str(PROJECT_ROOT), remote=REMOTE.is_remote_client())
+    return ok(state=S.state, run=RUN_ID, project_root=str(PROJECT_ROOT), remote=REMOTE.is_remote_client())
 
 
 @app.post("/api/state")
