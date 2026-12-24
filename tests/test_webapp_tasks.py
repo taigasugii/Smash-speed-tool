@@ -119,3 +119,13 @@ def test_changes_are_refused_when_another_screen_opened_a_different_video(client
     r = client.post("/api/video", json={"path": a}, headers=old)                   # 前の動画に戻すのは断らない
     assert "video_changed" not in r.get_json()
     assert client.get("/api/ping").get_json()["video"] == b
+
+
+def test_history_screen_tells_what_was_left_out(client, tmp_path):
+    """記録の推移の画面に、入れなかった記録の数と理由を返す（``history.html`` の下と同じ。N4）。"""
+    d = tmp_path / "out" / "A_shots"
+    d.mkdir(parents=True)
+    (d / "shot_list.json").write_text('{"video": "A.mp4", "recor', encoding="utf-8")     # 書きかけ
+    r = client.post("/api/history").get_json()
+    assert r["ok"] and r["n_days"] == 0
+    assert [x["where"] for x in r["skipped"]] == ["A_shots"] and "ありません" in r["skipped"][0]["reason"]

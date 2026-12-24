@@ -1380,12 +1380,15 @@ def report_shots():
 def history_make():
     """出力の場所の下のショットの一覧と基礎打ちの解析をすべて集めて、``history.html``・``history.csv`` を書き直す
     （基礎打ちは練習の種類ごと・月ごと。ROADMAP v2 の G7）。"""
-    from smash_speed.history import drill_history_rows, find_drill_sessions, write_history
+    from smash_speed.history import drill_history_rows, find_drill_sessions, find_sessions, write_history
 
     rows, csv_path, _ = write_history(out_root())
-    drows = drill_history_rows(find_drill_sessions(out_root()))
+    skipped: list[Any] = []       # 推移に入れなかった記録と理由（history.html の下にも出る）
+    find_sessions(out_root(), skipped)
+    drows = drill_history_rows(find_drill_sessions(out_root(), skipped))
     return ok(n_days=len(rows), n_videos=sum(r.get("n_videos") or 0 for r in rows), csv=str(csv_path),
-              n_drills=len(drows), n_drill_months=len({r["month"] for r in drows}))
+              n_drills=len(drows), n_drill_months=len({r["month"] for r in drows}),
+              skipped=[{"where": x.where, "reason": x.reason} for x in skipped])
 
 
 @app.get("/report/history")

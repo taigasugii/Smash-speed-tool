@@ -588,6 +588,7 @@ App.views.history = {
         ショットの種類の割合の変わり方をまとめます。「基礎打ちの解析」の結果は、練習の種類ごとのテンポ・続いた本数・ばらつきの推移と、
         月ごとのまとめ（練習の回数・時間・前の月との差）にします。新しく解析したら「作り直す」を押してください。</p>
       <p class="small muted" id="hmsg">集めています…</p>
+      <details class="small hidden" id="hskip" style="margin-bottom:10px"><summary></summary><ul style="margin:6px 0 0;padding-left:1.4em"></ul></details>
       <iframe id="hframe" title="記録の推移" style="width:100%;height:75vh;border:1px solid var(--line);border-radius:6px;background:#fff" class="hidden"></iframe></div>`);
     el.appendChild(card);
     const make = async () => {
@@ -599,6 +600,10 @@ App.views.history = {
         ? [r.n_days ? `ショットの一覧 ${r.n_days} 日分（動画 ${r.n_videos} 本）` : "",
            r.n_drills ? `基礎打ち ${r.n_drills} 回（${r.n_drill_months} か月）` : ""].filter(Boolean).join("と") + "をまとめました。"
         : "まだ「ショットの一覧」や「基礎打ちの解析」で解析した動画がありません。解析すると、ここに記録の推移が出ます。";
+      const skip = r.skipped || [], sk = $("#hskip", card);
+      sk.classList.toggle("hidden", !skip.length);
+      $("summary", sk).textContent = `入れなかった記録 ${skip.length} か所（押すと理由が出ます）`;
+      $("ul", sk).innerHTML = skip.map((x) => `<li><span class="mono" style="overflow-wrap:anywhere">${esc(x.where)}</span>：${esc(x.reason)}</li>`).join("");
       const f = $("#hframe", card);
       f.classList.toggle("hidden", !any);
       if (any) f.src = `/report/history?t=${Date.now()}`;
