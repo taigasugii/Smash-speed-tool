@@ -215,6 +215,14 @@ function stackOnPhone(table) {
   }));
 }
 
+/** かかる時間の目安の言葉（分）。 */
+function minutesText(m) {
+  if (m < 1.5) return "約 1 分";
+  if (m < 60) return `約 ${m < 10 ? Math.round(m) : Math.round(m / 5) * 5} 分`;
+  const t = Math.round(m / 10) * 10;
+  return `約 ${Math.floor(t / 60)} 時間${t % 60 ? ` ${t % 60} 分` : ""}`;
+}
+
 /** 長い表は、はじめの n 行だけ出して「残りを出す」を付ける。``view.unfold`` に、開いた表を覚えておく。 */
 function foldRows(table, view, key, n = 20) {
   const rest = $$("tbody tr", table).slice(n);

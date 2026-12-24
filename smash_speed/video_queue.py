@@ -178,6 +178,47 @@ def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:
     return [item_for(p, out_root) for p in sorted(vids, key=lambda p: (p.stat().st_mtime, p.name))]
 
 
+DRILL_FRAMES_PER_S = 15.0    # 基礎打ちの解析が 1 秒に進むコマ数の目安（IMG_5286〜5289 の 4K 30fps で 15〜19）
+SHOTS_FRAMES_PER_S = 12.0    # ショットの一覧（動画の長さの約 2.5 倍。docs/speed.md）
+MIN_FRAMES_TO_LEARN = 3000   # これより短い動画の速さは、準備の時間が混ざるので使わない
+
+
+def drill_speed(out_root: Path) -> float:
+    """基礎打ちの解析が 1 秒に進むコマ数：この PC での前の解析の中央値。まだなければ目安の値。"""
+    v = []
+    for p in (Path(out_root) / "drills").glob(f"*/{DRILL_DONE}"):
+        try:
+            j = json.loads(p.read_text(encoding="utf-8"))
+            n, s = float(j["n_frames"]), float(j["elapsed_s"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if n >= MIN_FRAMES_TO_LEARN and s > 0:
+            v.append(n / s)
+    return sorted(v)[len(v) // 2] if v else DRILL_FRAMES_PER_S
+
+
+def frame_count(video: Path) -> int | None:
+    """動画のコマ数（ファイルの先頭の記録だけを見る。読めなければ None）。"""
+    import cv2
+
+    c = cv2.VideoCapture(str(video))
+    try:
+        n = int(c.get(cv2.CAP_PROP_FRAME_COUNT)) if c.isOpened() else 0
+    finally:
+        c.release()
+    return n if n > 0 else None
+
+
+def minutes_for(item: QueueItem, n_frames: int, speed: float) -> float:
+    """動画 1 本のまだの解析にかかる分の目安。"""
+    m = 0.0
+    if "drill" in item.todo:
+        m += n_frames / speed / 60
+    if "shots" in item.todo:
+        m += n_frames / SHOTS_FRAMES_PER_S / 60
+    return m
+
+
 def commands(item: QueueItem, out_root: Path, cli: Callable[..., list[str]], model: bool = False,
              python: str | None = None, people: bool = False) -> list[list[str]]:
     """動画 1 本のまだの解析のコマンド（基礎打ちの解析 → ショットの一覧の順）。

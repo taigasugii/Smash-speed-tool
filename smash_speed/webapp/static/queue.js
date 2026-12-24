@@ -6,7 +6,7 @@ App.views.queue = {
   async render(el) {
     const r = await api.get("/api/queue");
     const top = h(`<div class="card"><h2>新しい動画を、まとめて順に解析します</h2>
-      <p class="desc">動画のフォルダの中で、まだ解析していない動画を選んで「選んだ動画を順に解析する」を押すと、1 本ずつ続けて解析します（長い動画は 1 本に 20 分以上かかります）。
+      <p class="desc">動画のフォルダの中で、まだ解析していない動画を選んで「選んだ動画を順に解析する」を押すと、1 本ずつ続けて解析します（かかる時間の目安は、選ぶとボタンの横に出ます）。
         基礎打ちの解析（打った数・時刻。コート合わせはいりません）と、その動画のコート合わせを保存してあればショットの一覧も作ります。
         止めるときは画面の下の「中止」。続きは、残りの動画を選んでもう一度押します。押したときだけ動きます。</p>
       <div id="dir"></div>
@@ -27,7 +27,7 @@ App.views.queue = {
     const c = h(`<div class="card"><div class="row" style="margin-bottom:10px">
         <h2 style="margin:0;flex:1">動画（${items.length} 本・まだのもの ${nTodo} 本）</h2>
         <button class="btn sm ghost" id="all">まだのものを全部選ぶ</button>
-        <button class="btn primary" id="go" disabled>選んだ動画を順に解析する</button></div>
+        <span class="muted small" id="eta"></span><button class="btn primary" id="go" disabled>選んだ動画を順に解析する</button></div>
       <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th></th><th>動画</th><th class="r">大きさ</th><th>日時</th>
         <th>基礎打ちの解析</th><th>コート合わせ</th><th>ショットの一覧</th><th></th></tr></thead><tbody></tbody></table></div>
       <p class="muted small" style="margin-top:8px">${r.error ? esc(r.error) : "解析した結果は「設定」の保存先（" + esc(r.out_root || "") + "）に入ります。"}</p></div>`);
@@ -49,14 +49,19 @@ App.views.queue = {
       tb.appendChild(tr);
     }
     // 1 本に数分から数十分かかるので、最初はどれも選ばない。選んだ本数をボタンに出す
+    let mins = null;                 // 動画ごとの目安。調べるのに数秒かかるので、表を出してから取ってくる
     const count = () => {
-      const n = $$("tbody input:checked:not(:disabled)", c).length;
+      const on = $$("tbody input:checked:not(:disabled)", c), n = on.length;
+      const known = on.map((x) => (mins || {})[x.closest("tr").dataset.path]).filter((x) => x != null);
+      $("#eta", c).textContent = !n ? "" : !mins ? "時間を調べています…"
+        : known.length ? `目安 ${minutesText(known.reduce((a, b) => a + b, 0))}${known.length < n ? "以上" : ""}` : "";
       $("#go", c).disabled = !n;
       $("#go", c).textContent = n ? `選んだ ${n} 本を順に解析する` : "解析する動画に印を付けてください";
     };
     tb.onchange = count;
     $("#all", c).onclick = () => { $$("tbody input:not(:disabled)", c).forEach((x) => { x.checked = true; }); count(); };
     count();
+    if (nTodo) api.get("/api/queue/times").then((q) => { mins = q.minutes || {}; count(); }).catch(() => { mins = {}; count(); });
     $("#go", c).onclick = () => {
       const paths = $$("tbody tr", c).filter((tr) => { const x = $("input", tr); return x && x.checked && !x.disabled; })
         .map((tr) => tr.dataset.path);

@@ -1548,6 +1548,30 @@ def queue():
     return ok(videos_dir=d, items=[it.to_dict() for it in items], out_root=str(out_root()))
 
 
+_FRAME_COUNTS: dict[tuple, int | None] = {}   # 動画（場所・大きさ・日時）→ コマ数。開いて調べるので覚えておく
+
+
+@app.get("/api/queue/times")
+def queue_times():
+    """まとめて解析の、動画ごとにかかる分の目安。コマ数を調べるのに動画を 1 本ずつ開くので、一覧とは別に返す。"""
+    from smash_speed import video_queue as vq
+
+    d = videos_dir()
+    if not d or not Path(d).is_dir():
+        return ok(minutes={})
+    speed, out = vq.drill_speed(out_root()), {}
+    for it in vq.list_videos(Path(d), out_root()):
+        if it.done:
+            continue
+        key = (it.path, it.size_mb, it.mtime)
+        if key not in _FRAME_COUNTS:
+            _FRAME_COUNTS[key] = vq.frame_count(Path(it.path))
+        n = _FRAME_COUNTS[key]
+        if n:
+            out[it.path] = round(vq.minutes_for(it, n, speed), 1)
+    return ok(minutes=out)
+
+
 @app.get("/api/task")
 def task_running():
     """いま動いている処理（なければ ``task`` は None）。画面を開き直したとき・別の端末で開いたときに、様子を続けて見る。"""
@@ -2008,13 +2032,14 @@ def drill_result():
     from smash_speed import video_queue as vq
 
     kinds = [{"id": k, "label": v} for k, v in drill.DRILL_KINDS.items()]
+    minutes = round(len(S.meta.timestamps) / vq.drill_speed(out_root()) / 60, 1) if S.meta is not None else None
     d = _drill_out()
     v = S.state.get("video")
     default_kind = drill.load_drill_kind(Path(v).stem) if v else None
     if d is not None:
         _settled(d, drill.STATS_FILE)
     if d is None or not (d / drill.DETECT_INFO_FILE).exists() or not (d / drill.HITS_FILE).exists():
-        return ok(done=False, kinds=kinds, kind=default_kind)
+        return ok(done=False, kinds=kinds, kind=default_kind, minutes=minutes)
     if not (d / drill.STATS_FILE).exists() and _under_out_root(d / drill.HITS_FILE):
         unfinished = (d / vq.DRILL_STARTED).exists()
         drill.summarize_dir(d, progress=lambda m: None)
@@ -2034,7 +2059,7 @@ def drill_result():
             sides = {}
     return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
-              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), highlights=_drill_highlights(d))
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes, highlights=_drill_highlights(d))
 
 
 @app.post("/api/drill/kind")

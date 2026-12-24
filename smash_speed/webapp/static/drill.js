@@ -38,6 +38,7 @@ App.views.drill = {
         どちらが打ったかも分ける（人を探すので、時間が少し長くかかります）</label>
       <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
         <button class="btn ${r.done ? "" : "primary"}" id="run">${r.done ? "解析し直す" : "解析する"}</button>
+        <span class="muted small">${r.minutes ? `目安 ${minutesText(r.minutes)}。解析中もほかの画面は使えます。` : ""}</span>
         <span class="muted small" id="kmsg">${kind ? "" : "練習の種類を選んでください（あとから変えられます）。"}</span></div></div>`);
     el.appendChild(card);
     let chosen = kind;

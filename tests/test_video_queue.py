@@ -197,6 +197,24 @@ def test_home_drill_highlights(tmp_path, monkeypatch):
     assert client.get("/api/home").get_json()["drill"]["highlights"].endswith("highlights.mp4")
 
 
+def test_time_guess_learns_from_past_runs(tmp_path):
+    """時間の目安は、この PC の前の解析の速さから出す。短い動画・壊れた記録は使わない。まだの解析の分だけ足す（N33）。"""
+    assert vq.drill_speed(tmp_path) == vq.DRILL_FRAMES_PER_S
+    for name, text in {"a": '{"n_frames": 18000, "elapsed_s": 900}', "short": '{"n_frames": 300, "elapsed_s": 1}',
+                       "old": '{"elapsed_s": 5}', "bad": "{"}.items():
+        d = vq.drill_dir(tmp_path, name)
+        d.mkdir(parents=True)
+        (d / vq.DRILL_DONE).write_text(text, encoding="utf-8")
+    assert vq.drill_speed(tmp_path) == 20.0
+    it = vq.QueueItem("v.mp4", "v.mp4", 1.0, 0.0, False, True, False, ["drill", "shots"])
+    assert vq.minutes_for(it, 7200, 20.0) == 6.0 + 10.0
+    it.todo = ["drill"]
+    assert vq.minutes_for(it, 7200, 20.0) == 6.0
+    broken = tmp_path / "x.mp4"
+    broken.write_bytes(b"not a video")
+    assert vq.frame_count(broken) is None
+
+
 def test_queue_uses_the_provisional_calibration_without_a_human_one(tmp_path):
     """人の合わせがなく仮の合わせ（``drills/<動画>/calibration_agent.json``）があれば、それでショットの一覧を解析する（H3）。"""
     from smash_speed.calibration.io import agent_calibration_path, human_calibration_path
