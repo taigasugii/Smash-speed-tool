@@ -583,14 +583,23 @@ def footwork_brief(summary: dict[str, Any]) -> dict[str, Any]:
 # =============================================================================
 # 合成データでの確かめ
 # =============================================================================
+# 合成の枠の揺れ（``synth_players.observe_players`` の既定。実動画で測った大きさ）。``noise_scale`` 倍して写す
+NOISE_KW = {"jitter": 0.005, "outlier": 0.04, "drift": 0.01, "swing": 0.12}
+
+
 def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30.0, seed: int = 0,
-                        camera: Camera | None = None, o: FootworkOptions | None = None) -> dict[str, Any]:
+                        camera: Camera | None = None, o: FootworkOptions | None = None,
+                        noise_scale: float = 1.0) -> dict[str, Any]:
     """合成ラリー（``synth_rally_players``）に、スプリットステップ・スマッシュのジャンプ（``session_hops``）を入れて写し、
     正解のショット（打った時刻・打点・着地点は正解）で測った値を、正解の足元で同じ手順で測った値と比べる。
+    正解の足元はならさないので、移動距離・最高の速さ・時間はそのまま正しい値になる。
+
+    ``noise_scale`` は枠の揺れ（``NOISE_KW``）の倍率（0 で揺れなし。低いカメラの奥の選手は 2〜3 倍に近い）。
 
     Returns:
         スプリットステップの再現率・適合率、その時刻のずれ、ジャンプの再現率・適合率と高さのずれ、
-        反応の速さ・移動距離・準備・戻りの時間の、正解との差の中央値・90% 点、確かでないとした行の割合
+        反応の速さ・移動距離・最高の速さ・準備・戻りの時間の、正解との差の中央値・90% 点・平均（``bias``）、
+        確かでないとした行の割合
     """
     from smash_speed.config import load_config
     from smash_speed.physics import PhysicsParams
@@ -615,7 +624,8 @@ def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30
         feet = session_feet(session, [], t, rng, cfg["court"])
         hops = session_hops(session, rng)
         lift = hop_lift(hops, t)
-        obs = ground_jumps(observe_players(t, feet, camera, rng, lift=lift), camera)
+        noise = {k: v * noise_scale for k, v in NOISE_KW.items()}
+        obs = ground_jumps(observe_players(t, feet, camera, rng, lift=lift, **noise), camera)
         table = footwork_table(shots, player_tracks(obs, camera, o=o), cfg["court"], o)
         truth = footwork_table(shots, {(s, 0): truth_track(t, feet[s], lift[s]) for s in ("h", "o")}, cfg["court"], o)
         n_rows += len(table)
@@ -639,7 +649,8 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
     tp = fp = fn = 0
     dt_err, jh_err = [], []
     jtp = jfp = jfn = 0
-    diffs: dict[str, list[float]] = {"reaction_s": [], "move_distance_m": [], "prep_s": [], "recovery_s": []}
+    diffs: dict[str, list[float]] = {"reaction_s": [], "move_distance_m": [], "move_peak_mps": [], "prep_s": [],
+                                     "recovery_s": []}
     for a, b, info in pairs:
         if a["uncertain"]:
             continue
@@ -695,10 +706,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("out_dir", type=Path, nargs="?", help="ショットの一覧の出力先（shots.csv・players.csv があるところ）")
     ap.add_argument("--calib", type=Path, default=None, help="calibration.json（省くと shot_list.json のもの）")
     ap.add_argument("--bench", action="store_true", help="合成データで正解と比べる")
+    ap.add_argument("--noise", default="1", help="--bench の枠の揺れの倍率（カンマで区切ると順に。例 0,1,2,3）")
     ap.add_argument("--config", type=Path, default=None)
     a = ap.parse_args(argv)
     if a.bench:
-        print(json.dumps(synthetic_benchmark(), ensure_ascii=False, indent=1))
+        for s in a.noise.split(","):
+            print(f"揺れ ×{s}", json.dumps(synthetic_benchmark(noise_scale=float(s)), ensure_ascii=False, indent=1))
         return
     if a.out_dir is None:
         ap.error("出力先を指定してください")
