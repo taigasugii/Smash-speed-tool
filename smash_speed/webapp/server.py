@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import http.client
 import io
+import ipaddress
 import json
 import os
 import shutil
@@ -26,7 +27,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import cv2
 import numpy as np
@@ -311,6 +312,32 @@ def _unexpected(e: Exception):
         c = explain.cause(f"{type(e).__name__}: {e}") if isinstance(e, (OSError, MemoryError)) else None
         return err(" ".join(c) if c else f"思わぬ失敗がありました（{type(e).__name__}: {e}）", 500)
     return "Internal Server Error", 500
+
+
+def _own_host(host: str) -> bool:
+    """このアプリを開くときの番地か（この PC・番号の番地・Tailscale の名前）。
+
+    別のサイトが自分の名前をこの PC に向けると、同じサイトのふりをして結果を読めてしまうので、知らない名前は断る。
+    """
+    name = (urlsplit(f"//{host}").hostname or "").rstrip(".")
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return "." not in name or name.endswith((".ts.net", ".localhost"))
+
+
+@app.before_request
+def _own_pages_only():
+    """アプリ自身の画面からの操作だけを受ける（同じブラウザで開いた別のサイトから、解析や削除をさせない）。"""
+    origin = request.headers.get("Origin")
+    try:
+        mine = _own_host(request.host) and (request.method in ("GET", "HEAD") or not origin or urlsplit(origin).netloc == request.host)
+    except ValueError:           # 番地の形をしていない
+        mine = False
+    if mine and (request.method in ("GET", "HEAD") or request.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")):
+        return None
+    return jsonify({"ok": False, "error": "このアプリの画面からの操作ではないため、断りました。"}), 403
 
 
 # 開いている動画と関係のない操作（画面の動画が古くても断らない）

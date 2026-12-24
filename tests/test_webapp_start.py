@@ -107,3 +107,27 @@ print(said[0])
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert "起動できませんでした" in r.stdout and "セットアップ" in r.stdout, r.stderr
     assert (tmp_path / "outputs" / "gui_error.log").exists()
+
+
+@pytest.mark.parametrize("headers, status", [
+    ({}, 200),                                                                           # コマンドからの操作・古いブラウザ
+    ({"Origin": "http://127.0.0.1:8765", "Host": "127.0.0.1:8765", "Sec-Fetch-Site": "same-origin"}, 200),
+    ({"Origin": "http://100.64.0.9:8765", "Host": "100.64.0.9:8765"}, 200),              # スマホ（Tailscale）
+    ({"Origin": "http://desk.tail1.ts.net:8765", "Host": "desk.tail1.ts.net:8765"}, 200),
+    ({"Origin": "https://example.com", "Host": "127.0.0.1:8765"}, 403),
+    ({"Origin": "null", "Host": "127.0.0.1:8765"}, 403),
+    ({"Origin": "http://127.0.0.1:9999", "Host": "127.0.0.1:8765"}, 403),                # この PC の別のアプリ
+    ({"Sec-Fetch-Site": "cross-site", "Host": "127.0.0.1:8765"}, 403),
+    ({"Origin": "http://example.com:8765", "Host": "example.com:8765"}, 403),            # 名前をこの PC に向けた別のサイト
+])
+def test_only_our_own_pages_can_operate(session, headers, status):
+    """別のサイトからの操作は断る（N13）。"""
+    client = server.app.test_client()
+    assert client.post("/api/bye", headers=headers).status_code == status
+    assert session.left == (status == 200)
+
+
+def test_other_names_cannot_read_results(session):
+    client = server.app.test_client()
+    assert client.get("/api/ping", headers={"Host": "example.com"}).status_code == 403
+    assert client.get("/api/ping", headers={"Host": "[::1]:8765"}).status_code == 200
