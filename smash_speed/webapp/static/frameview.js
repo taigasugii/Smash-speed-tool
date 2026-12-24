@@ -23,6 +23,7 @@ class FrameView {
     this.hud = $(".hud", this.el);
     this.tipEl = $(".tip", this.el);
     this.img = null; this.index = -1; this.want = -1; this.loading = false;
+    this.still = null;      // コマの代わりに出す画像（人を消した画像など）。コマを動かすと元に戻る
     this.zoom = 1; this.cx = null; this.cy = null;
     this.mouse = null; this.dragStart = null; this.panStart = null; this.mode = "click";
     const [zin, zout, zfit] = $$(".zoomctl button", this.el);
@@ -37,6 +38,7 @@ class FrameView {
 
   show(i) {
     if (!App.meta) return;
+    this.setStill(null);
     i = Math.max(0, Math.min(App.meta.n_frames - 1, Math.round(i)));
     this.want = i;
     if (!this.loading) this._load();
@@ -55,6 +57,15 @@ class FrameView {
     img.onerror = () => { this.loading = false; };
     img.src = `/api/frame?i=${i}&w=${w}`;
   }
+
+  /** コマの代わりに画像を出す（null でコマに戻す）。拡大している位置はそのまま。 */
+  setStill(img) {
+    if (this.still === img) return;
+    this.still = img;
+    this.redraw();
+    if (this.opt.onStill) this.opt.onStill(!!img);
+  }
+  get shown() { return this.still || this.img; }
 
   // ---- 座標変換 ----
   get base() { const r = this.canvas.getBoundingClientRect(); return Math.min(r.width / this.W, r.height / this.H); }
@@ -96,15 +107,16 @@ class FrameView {
     const ctx = this.ctx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#111318"; ctx.fillRect(0, 0, r.width, r.height);
-    if (!this.img) {
+    const img = this.shown;
+    if (!img) {
       ctx.fillStyle = "#9aa1ad"; ctx.font = "14px sans-serif"; ctx.textAlign = "center";
       ctx.fillText(App.meta ? "読み込み中…" : "動画が開かれていません", r.width / 2, r.height / 2);
       return;
     }
-    const k = this.img.naturalWidth / this.W;  // 元の動画 px → 取得した画像 px
+    const k = img.naturalWidth / this.W;  // 元の動画 px → 取得した画像 px
     const [ox, oy] = this.origin, s = this.scale;
     ctx.imageSmoothingEnabled = this.zoom < 4;
-    ctx.drawImage(this.img, 0, 0, this.img.naturalWidth, this.img.naturalHeight, -ox * s, -oy * s, this.W * s, this.H * s);
+    ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, -ox * s, -oy * s, this.W * s, this.H * s);
     if (this.opt.draw) this.opt.draw(ctx, this);
     if (this.dragStart && this.mouse && this.mode === "rect") {
       ctx.strokeStyle = "#22d3ee"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
@@ -116,7 +128,7 @@ class FrameView {
   }
 
   _drawLoupe(k) {
-    if (!this.opt.loupe || !this.mouse || !this.img || this.panStart) { this.loupe.style.display = "none"; return; }
+    if (!this.opt.loupe || !this.mouse || !this.shown || this.panStart) { this.loupe.style.display = "none"; return; }
     const [x, y] = this.mouse;
     const [u, v] = this.toImage(x, y);
     if (u < 0 || v < 0 || u > this.W || v > this.H) { this.loupe.style.display = "none"; return; }
@@ -125,7 +137,7 @@ class FrameView {
     const lc = this.lctx;
     lc.imageSmoothingEnabled = false;
     lc.fillStyle = "#000"; lc.fillRect(0, 0, L, L);
-    lc.drawImage(this.img, (u - half) * k, (v - half) * k, 2 * half * k, 2 * half * k, 0, 0, L, L);
+    lc.drawImage(this.shown, (u - half) * k, (v - half) * k, 2 * half * k, 2 * half * k, 0, 0, L, L);
     if (this.opt.drawLoupe) this.opt.drawLoupe(lc, u, v, mag, L);
     lc.strokeStyle = "#ef4444"; lc.lineWidth = 2;
     lc.beginPath(); lc.moveTo(L / 2, L / 2 - 26); lc.lineTo(L / 2, L / 2 - 6); lc.moveTo(L / 2, L / 2 + 6); lc.lineTo(L / 2, L / 2 + 26);

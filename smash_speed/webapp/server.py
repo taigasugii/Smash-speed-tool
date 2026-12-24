@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import signal
@@ -19,6 +20,7 @@ import webbrowser
 import zipfile
 import zlib
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -29,6 +31,7 @@ import pandas as pd
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 from smash_speed.calibration import calibrate, landmark_table, load_calibration, save_calibration
+from smash_speed.calibration.io import (accept_provisional, agent_calibration_path, calib_hints, human_calibration_path)
 from smash_speed.calibration.solve import net_top_curve
 from smash_speed.camera import Camera
 from smash_speed.config import PROJECT_ROOT, load_config
@@ -70,6 +73,7 @@ class Session:
         self.pos = -1
         self.cache: OrderedDict[tuple[int, int], bytes] = OrderedDict()
         self.camera: Camera | None = None
+        self.background: Background | None = None   # 人を消した画像（コート合わせの画面）
         self.state: dict[str, Any] = {"out_root": str(PROJECT_ROOT / "outputs")}
         self.last_ping = 0.0
         if STATE_FILE.exists():
@@ -364,9 +368,11 @@ def load_camera() -> dict[str, Any] | None:
     except (ValueError, AnalysisError):
         return {"error": "この動画とキャリブレーションの画像サイズが合いません"}
     pts = data.get("points", [])
+    k = S.meta.width / cam.width
     return {"rmse_px": data.get("rmse_px"), "n_points": sum(1 for q in pts if not q.get("excluded")),
             "excluded": [q["name"] for q in pts if q.get("excluded")],
-            "points": {q["name"]: q["image_px"] for q in data.get("points", [])},
+            "points": {q["name"]: [v * k for v in q["image_px"]] for q in data.get("points", [])},
+            "hints": calib_hints(data, k), "accepted": data.get("source") == "agent_accepted",
             "camera_center": S.camera.center.round(2).tolist(), "warnings": data.get("warnings", []),
             "view": data.get("meta", {}).get("view")}
 
@@ -597,7 +603,7 @@ def open_video():
     if S.state.get("video") != path:
         stem = output_name(path, out_root())
         S.state.update(video=path, start=None, end=None, shot="", hitter=None, landing=None, roi=None, draft_points={}, draft_auto={},
-                       draft_skipped=[], calib_view=None, last_result_ok=False, last_result=None, audio=None,
+                       draft_hints=None, draft_skipped=[], calib_view=None, last_result_ok=False, last_result=None, audio=None,
                        calib=S.state.get("calib") if S.state.get("calib_video") == path else
                        str(out_root() / f"{stem}_calibration.json"))
         bd = out_root() / f"{stem}_smashes"  # この動画で前に探したスマッシュの候補があれば続きから
@@ -650,6 +656,17 @@ def landmarks():
               court=cfg["court"])
 
 
+def _hint_args(hints: dict[str, Any] | None) -> dict[str, Any]:
+    """画面から来た手がかり（``calib_hints`` の形）を ``calibrate`` の引数にする。"""
+    h = hints or {}
+    out: dict[str, Any] = {}
+    if h.get("net_band"):
+        out["net_band"] = np.array(h["net_band"], float).reshape(-1, 2)
+    if h.get("principal_point"):
+        out["principal_point"] = (float(h["principal_point"][0]), float(h["principal_point"][1]))
+    return out
+
+
 @app.post("/api/calib/solve")
 def calib_solve():
     """クリックした点からカメラを推定し、重ね描き用の線と、全ランドマークの予測位置を返す（保存はしない）。"""
@@ -665,7 +682,7 @@ def calib_solve():
     try:
         res = calibrate(names, np.array([table[n] for n in names]), np.array([pts[n] for n in names]),
                         S.meta.width, S.meta.height, estimate_k1=bool(b.get("k1")),
-                        warn_px=cfg["calibration"]["reproj_warn_px"])
+                        warn_px=cfg["calibration"]["reproj_warn_px"], **_hint_args(b.get("hints")))
     except (RuntimeError, ValueError) as e:
         return err(str(e))
     pred = {}
@@ -682,6 +699,73 @@ def calib_solve():
               warn_px=cfg["calibration"]["reproj_warn_px"])
 
 
+@dataclass
+class Background:
+    """動く人を消した画像（コート合わせの画面に出す）。最後に作った 1 枚だけを持つ。"""
+
+    id: str
+    video: str
+    frame: int
+    n: int              # 重ねたコマの数
+    image: np.ndarray
+
+
+@app.post("/api/calib/background")
+def calib_background():
+    """今のコマの前後を重ねて、動く人を消した画像を作る（4K で 10〜30 秒）。
+
+    カメラが動いていて重ねられないとき（``propose.background_frame`` が今のコマをそのまま返すとき）は、理由を返す。
+    """
+    from smash_speed.calibration.propose import background_frame
+    from smash_speed.video_io import VideoReader
+
+    meta = S.meta
+    if meta is None:
+        return err("動画を開いてください")
+    i = int(np.clip(int(body().get("frame", 0)), 0, meta.n_frames - 1))
+    bg = S.background
+    if bg is None or bg.video != meta.path or bg.frame != i:
+        try:
+            # 画面のコマの表示を止めないよう、別に動画を開いて読む
+            with VideoReader(meta) as reader:
+                img, n = background_frame(reader, i)
+        except (OSError, IndexError):
+            return err("コマを読めませんでした")
+        if n < 2:
+            return err("この辺りではカメラが動いているか動画が短いため、人を消した画像を作れませんでした。"
+                       "選手でラインが隠れていないコマを選んでください。")
+        bg = S.background = Background(f"{i}-{time.time_ns()}", meta.path, i, n, img)
+    return ok(id=bg.id, frame=bg.frame, time=round(float(meta.timestamps[bg.frame]), 3), n=bg.n)
+
+
+def _background(bg_id: Any) -> Background | None:
+    bg = S.background
+    return bg if bg and S.meta is not None and bg.id == bg_id and bg.video == S.meta.path else None
+
+
+@app.get("/api/calib/background_image")
+def calib_background_image():
+    bg = _background(request.args.get("id"))
+    if bg is None:
+        abort(404)
+    img, w = bg.image, int(request.args.get("w", 1280))
+    if w and w < img.shape[1]:
+        img = cv2.resize(img, (w, int(round(img.shape[0] * w / img.shape[1]))), interpolation=cv2.INTER_AREA)
+    return send_file(io.BytesIO(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()), mimetype="image/jpeg")
+
+
+def _calib_image(b: dict[str, Any]) -> np.ndarray | None:
+    """自動で合わせるのに使う画像。人を消した画像を見ていたらそれを、そうでなければ ``frame`` のコマを使う。"""
+    bg = _background(b.get("background"))
+    if bg is not None:
+        return bg.image
+    i = int(np.clip(int(b.get("frame", 0)), 0, S.meta.n_frames - 1))
+    with S.lock:
+        img = seek_read(S.cap, S.meta, i)
+        S.pos = i if img is not None else -1
+    return img
+
+
 @app.post("/api/calib/snap")
 def calib_snap():
     """クリックした床の点（4 点以上、おおよそでよい）から、コートのラインに吸い付けて全ランドマークの位置を返す。"""
@@ -691,10 +775,7 @@ def calib_snap():
         return err("動画を開いてください")
     b = body()
     pts = {k: v for k, v in (b.get("points") or {}).items() if v}
-    i = int(np.clip(int(b.get("frame", 0)), 0, S.meta.n_frames - 1))
-    with S.lock:
-        img = seek_read(S.cap, S.meta, i)
-        S.pos = i if img is not None else -1
+    img = _calib_image(b)
     if img is None:
         return err("コマを読めませんでした")
     try:
@@ -759,10 +840,7 @@ def calib_oneclick():
     name, pt = b.get("name"), b.get("point")
     if not name or not pt:
         return err("コートの角を 1 点クリックしてください")
-    i = int(np.clip(int(b.get("frame", 0)), 0, S.meta.n_frames - 1))
-    with S.lock:
-        img = seek_read(S.cap, S.meta, i)
-        S.pos = i if img is not None else -1
+    img = _calib_image(b)
     if img is None:
         return err("コマを読めませんでした")
     cam = view_cam_xy(b.get("view") or S.state.get("calib_view") or {})
@@ -786,17 +864,74 @@ def calib_save():
     path = b.get("path") or S.state.get("calib")
     if not path:
         return err("保存先がありません")
+    hints = _hint_args(b.get("hints"))
     try:
         res = calibrate(names, np.array([table[n] for n in names]), np.array([pts[n] for n in names]),
                         S.meta.width, S.meta.height, estimate_k1=bool(b.get("k1")),
-                        warn_px=cfg["calibration"]["reproj_warn_px"])
+                        warn_px=cfg["calibration"]["reproj_warn_px"], **hints)
     except (RuntimeError, ValueError) as e:
         return err(str(e))
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    save_calibration(res, path, video=S.meta.path, frame_time_s=b.get("time"), extra={"view": b.get("view")})
-    S.state.update(calib=path, calib_video=S.meta.path, draft_points={}, draft_auto={})
+    fields = {"net_band": {"image_px": hints["net_band"].tolist(), "error_px": [float(e) for e in res.net_band_px]}} \
+        if "net_band" in hints and res.net_band_px is not None else None
+    save_calibration(res, path, video=S.meta.path, frame_time_s=b.get("time"), extra={"view": b.get("view")}, fields=fields)
+    S.state.update(calib=path, calib_video=S.meta.path, draft_points={}, draft_auto={}, draft_hints=None)
     S.save()
     return ok(calib=load_camera(), path=path)
+
+
+def _provisional_path() -> Path | None:
+    """開いている動画の仮の合わせ（モデルが作ったもの。なければ None）。"""
+    if S.meta is None:
+        return None
+    p = agent_calibration_path(out_root(), Path(S.meta.path).stem)
+    return p if p.exists() else None
+
+
+@app.get("/api/calib/provisional")
+def calib_provisional():
+    """開いている動画の仮の合わせを、重ね描き用の線・点・使った手がかりつきで返す（なければ ``provisional`` は None）。
+
+    ``human_exists`` が真なら、人の合わせがもうある（使うときは上書きになる）。
+    """
+    from smash_speed.pipeline import _camera_for_video
+
+    p = _provisional_path()
+    if p is None:
+        return ok(provisional=None)
+    try:
+        cam, data = load_calibration(p)
+        cam2 = _camera_for_video(cam, S.meta)
+    except (OSError, ValueError, KeyError, AnalysisError):   # 壊れている・動画と画像の縦横比が違う
+        return ok(provisional=None)
+    k = S.meta.width / cam.width
+    table = landmark_table(S.cfg())
+    pts = {q["name"]: q for q in data.get("points", []) if q["name"] in table}
+    return ok(provisional={
+        "points": {n: [round(float(v) * k, 1) for v in q["image_px"]] for n, q in pts.items()},
+        "errors": {n: q.get("error_px") for n, q in pts.items()}, "n_points": len(pts), "rmse_px": data.get("rmse_px"),
+        "hints": calib_hints(data, k), "overlay": project_court(cam2, S.cfg()),
+        "camera_center": cam2.center.round(2).tolist(), "time": data.get("frame_time_s"), "note": data.get("note"),
+        "human_exists": human_calibration_path(out_root(), Path(S.meta.path).stem).exists()})
+
+
+@app.post("/api/calib/accept_provisional")
+def calib_accept_provisional():
+    """仮の合わせを、人の合わせとして保存する（人が「この合わせを使う」を押したときだけ）。
+
+    人の合わせがもうあるときは、``overwrite`` を付けないと保存せず、``exists`` を返す（画面で確かめてから付ける）。
+    """
+    p = _provisional_path()
+    if p is None:
+        return err("この動画の仮の合わせがありません")
+    human = human_calibration_path(out_root(), Path(S.meta.path).stem)
+    try:
+        accept_provisional(p, human, video=S.meta.path, overwrite=bool(body().get("overwrite")))
+    except FileExistsError:
+        return jsonify({"ok": False, "exists": True, "error": "この動画には、保存したコート合わせがもうあります。"}), 409
+    S.state.update(calib=str(human), calib_video=S.meta.path, draft_points={}, draft_auto={}, draft_hints=None)
+    S.save()
+    return ok(calib=load_camera(), path=str(human))
 
 
 @app.post("/api/calib/load")
@@ -1097,7 +1232,7 @@ def home_status() -> dict[str, Any]:
     from smash_speed import video_queue as vq
     from smash_speed.shot_list import SHOT_LIST_FILE
 
-    out: dict[str, Any] = {"video": None, "calibrated": False, "drill": {"done": False}, "shots": {"done": False},
+    out: dict[str, Any] = {"video": None, "calibrated": False, "provisional": False, "drill": {"done": False}, "shots": {"done": False},
                            "next": "video"}
     v = S.state.get("video")
     if S.meta is None or not v:
@@ -1107,6 +1242,7 @@ def home_status() -> dict[str, Any]:
     out["other_name"] = stem if stem != Path(v).stem else None   # 同じ名前の別の動画の結果がある
     cam = load_camera()
     out["calibrated"] = bool(cam and not cam.get("error"))
+    out["provisional"] = not out["calibrated"] and _provisional_path() is not None   # 確かめるだけでよい
     dd = vq.drill_dir(out_root(), stem)
     _settled(dd, "drill_stats.json")
     if (dd / vq.DRILL_DONE).exists():
