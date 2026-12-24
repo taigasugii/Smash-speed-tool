@@ -91,3 +91,17 @@ def test_failed_redo_keeps_the_previous_result(client, analyze):  # noqa: F811
     s = client.get("/api/state").get_json()["state"]
     assert s["last_result"] == d and s["last_result_ok"]
     assert client.get("/api/result").get_json()["row"]["t_impact_s"] == 1.4
+
+
+def test_hit_sounds_belong_to_their_own_video(client, tmp_path, monkeypatch):  # noqa: F811
+    """打球音を探している間に別の動画を開いたら、その動画の候補にしない（N24）。"""
+    _open(client, tmp_path / "A.mp4")
+    monkeypatch.setattr(server, "cli", lambda *x: [sys.executable, "-c", "print('1.5,30')"])
+    tid = client.post("/api/run/onsets", json={}).get_json()["task"]
+    assert _finish(server.TASKS[tid]) == "done"
+    _open(client, tmp_path / "B.mp4")
+    assert client.get(f"/api/onsets?task={tid}").get_json()["rows"] == [[1.5, 30.0]]
+    assert not server.S.state.get("onsets")
+    _open(client, tmp_path / "A.mp4")
+    client.get(f"/api/onsets?task={tid}")
+    assert server.S.state["onsets"] == {"video": server.S.meta.path, "rows": [[1.5, 30.0]]}

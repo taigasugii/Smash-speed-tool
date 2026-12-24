@@ -54,7 +54,7 @@ App.views.drill = {
     });
     $("#run", card).onclick = () => Task.start("drill", { kind: chosen || null, people: $("#people", card).checked }, (okk) => {
       toast(okk ? "基礎打ちの解析が終わりました" : "解析できませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
-      if (App.current === "drill") go("drill");
+      Task.finished(okk, "drill");
     }, "基礎打ちの解析");
   },
 
@@ -111,7 +111,7 @@ App.views.drill = {
         <span class="muted small" style="flex:1;min-width:200px">2 人の数を分けて数えます。人だけを探すので、はじめから解析し直すより早く終わります。</span></div>`));
       $("button", b).onclick = () => Task.start("drill", { kind: r.kind || null, sides_only: true }, (okk) => {
         toast(okk ? "どちらが打ったかを分けました" : "分けられませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
-        if (App.current === "drill") go("drill");
+        Task.finished(okk, "drill");
       }, "どちらが打ったかを分ける");
     }
     if (sided) $("#swap", card).onclick = () => this.swapSides();

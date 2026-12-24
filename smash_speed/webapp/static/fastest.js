@@ -39,7 +39,7 @@ App.views.fastest = {
       if (cands.some((c) => c.confirmed || c.result) && !confirm("探し直すと、確認した打つ人・着地点と詳しい解析の結果が消えます。よろしいですか？")) return;
       const useRoi = !!($("#useroi", intro) && $("#useroi", intro).checked);
       const players = $("#players", intro).checked;
-      Task.start("batch_find", { select: 8, use_roi: useRoi, players }, (okk) => { if (okk) toast("候補を探し終わりました", "ok"); go("fastest"); }, "スマッシュの候補を探しています");
+      Task.start("batch_find", { select: 8, use_roi: useRoi, players }, (okk) => { if (okk) toast("候補を探し終わりました", "ok"); Task.finished(okk, "fastest"); }, "スマッシュの候補を探しています");
     };
     if (!cands.length) return;
 
@@ -128,7 +128,7 @@ App.views.fastest = {
       if (btn) btn.onclick = () => { this.editing = c.id; go("fastest"); };
       tb.appendChild(tr);
     }
-    $("#run", card).onclick = () => Task.start("batch_analyze", {}, (okk) => { toast(okk ? "詳しい解析が終わりました" : "一部の候補を解析できませんでした", okk ? "ok" : "bad"); go("fastest"); }, "選んだ候補を詳しく解析しています");
+    $("#run", card).onclick = () => Task.start("batch_analyze", {}, (okk) => { toast(okk ? "詳しい解析が終わりました" : "一部の候補を解析できませんでした", okk ? "ok" : "bad"); Task.finished(true, "fastest"); }, "選んだ候補を詳しく解析しています");
     stackOnPhone($("table", card));
     el.appendChild(card);
   },

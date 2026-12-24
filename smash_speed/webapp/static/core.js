@@ -232,15 +232,33 @@ function requireCalib(container) {
 const SHOWS_RESULTS = ["home", "drill", "shots", "queue", "list", "fastest", "result"];
 
 const Task = {
-  id: null, n: 0, timer: null, onDone: null, running: false, polling: false, stopping: false,
+  id: null, n: 0, video: null, timer: null, onDone: null, running: false, polling: false, stopping: false,
   async start(kind, data = {}, onDone = null, title = "") {
     const r = await api.post(`/api/run/${kind}`, data);
     if (!r.ok) { toast(r.error, "bad"); return false; }
     this.watch(r.task, title, onDone);
     return true;
   },
+  /**
+   * 処理が終わったときに、結果の画面 ``view`` を出す。始めたときの画面 ``from`` を見ていなければ、見ている画面は変えず、下の帯に行くボタンを出す
+   * （長い解析の間にほかの作業をしていて、書きかけの画面が急に消えないように）。
+   */
+  finished(okk, view, from = view) {
+    const same = !this.video || !App.meta || App.meta.path === this.video;
+    if (App.current === from && same) return go(view);
+    if (!okk) return;
+    const b = $("#task-open"), video = this.video;
+    b.onclick = async () => {
+      b.classList.add("hidden");
+      if (video && App.meta && App.meta.path !== video && !(await openVideo(video))) return;
+      go(view);
+    };
+    b.classList.remove("hidden");
+  },
   /** 動いている処理の様子を、下の帯に出し続ける。 */
   watch(id, title, onDone) {
+    this.video = App.meta ? App.meta.path : null;     // この処理を始めたときの動画
+    $("#task-open").classList.add("hidden");
     this.id = id; this.n = 0; this.onDone = onDone; this.running = true;
     const bar = $("#taskbar");
     bar.classList.remove("hidden", "done", "failed");

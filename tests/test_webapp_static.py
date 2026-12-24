@@ -92,3 +92,10 @@ def test_same_page_again_keeps_the_place():
     """絞り込み・並べかえで同じ画面を出し直すときは、見ていた所を覚えて戻す（N23）。"""
     js = _js("core.js")
     assert "id === App.current ? boxes.map((b) => b.scrollTop)" in js
+
+
+def test_a_finished_task_does_not_take_over_another_screen():
+    """終わったときに画面を移すのは ``Task.finished`` だけ（始めた画面を見ていなければ、移らずにボタンを出す）（N24）。"""
+    for name in ("drill.js", "fastest.js", "form.js", "queue.js", "shots.js"):
+        for k in re.finditer(r"Task\.start\(.*?\n    [};]", _js(name), re.S):
+            assert not re.search(r"[^.]go\(", k[0].split("okk) =>", 1)[-1].split("onclick", 1)[0]), (name, k[0][:300])

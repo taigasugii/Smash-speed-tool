@@ -113,6 +113,7 @@ class Task:
         self.commands = commands
         self.keep_going = keep_going   # 真なら、失敗したコマンドがあっても次へ進む（まとめて解析。最後は failed）
         self.keep = keep               # 解析し直す出力先。止まった・失敗したら前の結果に戻す（``keep``）
+        self.video: str | None = None  # どの動画の処理か（結果を、その動画だけに付けるため）
         self.on_end = on_end           # 終わったとき（画面が閉じていても）にすること。引数は status
         self.lines: list[str] = []
         self.status = "running"   # running | done | failed | cancelled
@@ -1268,6 +1269,7 @@ def run(kind: str):
         if st.get("audio"):
             args += ["--audio", st["audio"]]
         t = start_task("打球音を探す", [cli(*args)])
+        t.video = st.get("video")
     elif kind == "analyze":
         out = _result_dir(root, _file_name(st.get("shot") or "") or f"{_name()}_{float(st['start']):.1f}s", st["video"],
                           float(st["start"]), float(st["end"]))
@@ -1589,7 +1591,8 @@ def onsets_result():
                 rows.append([float(parts[0]), float(parts[1])])
             except ValueError:
                 pass
-    if S.meta is not None:
+    video = t.video if t else None
+    if S.meta is not None and video == S.state.get("video"):       # 探している間に別の動画を開いたら、その動画の候補にしない
         S.state["onsets"] = {"video": S.meta.path, "rows": rows}
         S.save()
     return ok(rows=rows)

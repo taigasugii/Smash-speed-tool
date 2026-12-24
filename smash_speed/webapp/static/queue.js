@@ -63,7 +63,8 @@ App.views.queue = {
       if (!paths.length) return toast("解析する動画を選んでください", "bad");
       Task.start("queue", { paths, model: $("#model", top).checked, people: $("#people", top).checked }, (okk) => {
         toast(okk ? "まとめて解析が終わりました" : "止めたか、うまくいかなかった動画があります（理由は画面の下に出ています）", okk ? "ok" : "bad");
-        if (App.current === "queue") go("queue");
+        Task.video = null;          // 動画ごとの画面ではない
+        Task.finished(true, "queue");
       }, `まとめて解析（${paths.length} 本）`);
     };
   },

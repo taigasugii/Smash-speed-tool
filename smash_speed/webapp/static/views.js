@@ -181,7 +181,7 @@ App.views.clip = {
         <div><div class="muted small">終了</div><div class="v" id="v1">—</div><button class="btn sm block" id="set1">今の位置を終了に</button></div>
       </div>
       <div class="row" style="margin-top:10px"><button class="btn sm" id="play">▶ この区間を再生</button><span class="muted small" id="len"></span></div>
-      <div class="field" style="margin-top:10px"><label>この解析の名前（結果のフォルダ名。空欄なら自動）</label><input class="input" id="shot" value="${esc(st.shot || "")}" placeholder="例 sugii_smash_01"></div>
+      <div class="field" style="margin-top:10px"><label>この解析の名前（結果のフォルダ名。空欄なら自動）</label><input class="input" id="shot" value="${esc(st.shot || "")}" placeholder="例 朝の練習_1"></div>
       <button class="btn primary block" id="next" style="margin-top:12px">次へ：コートを合わせる →</button></div>`);
     side.appendChild(range);
     const upd = () => {
@@ -221,10 +221,12 @@ App.views.clip = {
     $("#mins", ons).oninput = fill;
     $("#find", ons).onclick = () => {
       if (!App.meta.has_audio && !st.audio) return toast("この動画には音声がありません。動画を見て区間を決めてください。", "bad");
+      const video = App.meta.path;
       Task.start("onsets", {}, async (okk, id) => {
         if (!okk) return;
         const r = await api.get(`/api/onsets?task=${id}`);
-        st.onsets = { video: App.meta.path, rows: r.rows };
+        if (App.meta.path !== video) return;     // 探している間に別の動画を開いた
+        st.onsets = { video, rows: r.rows };
         fill();
         toast(`打球音の候補が ${r.rows.length} 個見つかりました`, "ok");
       }, "打球音を探しています");
@@ -414,10 +416,10 @@ App.views.analyze = {
     const errBox = h(`<div></div>`);
     el.appendChild(errBox);
     $("#run", runCard).onclick = () => { errBox.innerHTML = ""; const video = App.meta.path; Task.start("analyze", {}, async (okk, id, status) => {
-      if (App.meta.path !== video) return;       // 解析の間に別の動画を開いた（下の帯に「完了しました」と出る。結果は一覧から見られる）
+      if (App.meta.path !== video) return Task.finished(okk, "result", "analyze");       // 解析の間に別の動画を開いた
       App.state = (await api.get("/api/state")).state;
       refreshNav();
-      if (okk) { toast("解析が終わりました", "ok"); go("result"); return; }
+      if (okk) { toast("解析が終わりました", "ok"); Task.finished(true, "result", "analyze"); return; }
       if (status === "cancelled") return;
       const why = (await api.get(`/api/task/${id}`)).why || {};
       const msg = why.message ? [why.message] : [], hints = why.hints || [];
