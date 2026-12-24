@@ -12,6 +12,7 @@
     q.onclick = async () => { await fetch("/logout", { method: "POST" }); location.href = "/login"; };
     document.body.classList.add("remote");
   }
+  Task.resume();                   // 前に始めた処理がまだ動いていれば、様子を続けて出す
   App.landmarks = await api.get("/api/landmarks");
   const start = location.hash.replace("#", "");
   const first = App.views[start] ? start : "home";

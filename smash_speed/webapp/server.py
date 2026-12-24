@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -96,9 +97,20 @@ class Task:
         self.status = "running"   # running | done | failed | cancelled
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
+        self.started = time.monotonic()
+        self.ended: float | None = None
+        # まとめて解析の進み具合（「▶ 動画の名前」の行で 1 本進む）
+        self.n_items = sum(1 for c in commands if c[1:2] == ["-c"])
+        self.item, self.item_name = 0, ""
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self) -> None:
+        try:
+            self._run_commands()
+        finally:
+            self.ended = time.monotonic()
+
+    def _run_commands(self) -> None:
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         failed = False
@@ -111,13 +123,18 @@ class Task:
                 self.lines.append("$ python -m " + " ".join(cmd[2:]))
             try:
                 self.proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                             env=env, creationflags=flags, text=True, encoding="utf-8", errors="replace")
+                                             env=env, creationflags=flags, start_new_session=os.name != "nt",
+                                             text=True, encoding="utf-8", errors="replace")
             except OSError as e:
                 self.lines.append(f"起動できませんでした: {e}")
                 self.status = "failed"
                 return
+            if self.cancelled:          # 始めるのと同時に「中止」が押された
+                _kill_tree(self.proc)
             for line in self.proc.stdout:
                 self.lines.append(line.rstrip("\n"))
+                if self.n_items and line.startswith("▶ "):
+                    self.item, self.item_name = self.item + 1, line[2:].strip()
             if self.proc.wait() != 0:
                 if self.keep_going and not self.cancelled:
                     failed = True
@@ -130,10 +147,38 @@ class Task:
     def cancel(self) -> None:
         self.cancelled = True
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            _kill_tree(self.proc)
+
+    def info(self) -> dict[str, Any]:
+        """画面に出す進み具合（ログの行は除く）。"""
+        return {"id": self.id, "title": self.title, "status": self.status,
+                "elapsed_s": round((self.ended or time.monotonic()) - self.started, 1),
+                "item": self.item, "n_items": self.n_items, "item_name": self.item_name}
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """コマンドを、そこから始まった計算用のプロセスごと止める。
+
+    コマンドだけを止めると、計算用のプロセスが残って CPU を使い続け、出力の口も開いたままなので「中止」が終わらない。
+    """
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if proc.poll() is None:
+        proc.terminate()
 
 
 TASKS: dict[str, Task] = {}
+_START_LOCK = threading.Lock()
+
+
+class TaskBusy(Exception):
+    """ほかの処理が動いている（2 つの画面から同時に始めようとしたときなど）。"""
 
 
 def python_exe() -> str:
@@ -152,18 +197,28 @@ def cli(*args: Any) -> list[str]:
 
 
 def start_task(title: str, commands: list[list[str]], keep_going: bool = False) -> Task:
-    t = Task(title, commands, keep_going)
-    TASKS[t.id] = t
+    with _START_LOCK:           # 確かめてから始めるまでの間に、別の画面から始められないようにする
+        if busy():
+            raise TaskBusy
+        t = Task(title, commands, keep_going)
+        TASKS[t.id] = t
     return t
 
 
+def running_task() -> Task | None:
+    return next((t for t in reversed(list(TASKS.values())) if t.status == "running"), None)
+
+
 def busy() -> bool:
-    return any(t.status == "running" for t in TASKS.values())
+    return running_task() is not None
 
 
 # =============================================================================
 # 共通
 # =============================================================================
+BUSY_MESSAGE = "ほかの処理が実行中です。終わるまで待つか、画面の下の「中止」を押してください。"
+
+
 def ok(**kw: Any):
     return jsonify({"ok": True, **kw})
 
@@ -183,6 +238,8 @@ def _unexpected(e: Exception):
 
     if isinstance(e, HTTPException):
         return e
+    if isinstance(e, TaskBusy):
+        return err(BUSY_MESSAGE, 409)
     app.logger.exception("%s で失敗しました", request.path)
     if request.path.startswith("/api/"):
         return err(f"思わぬ失敗がありました（{type(e).__name__}: {e}）", 500)
@@ -270,7 +327,8 @@ def file():
 @app.get("/api/ping")
 def ping():
     S.last_ping = time.time()
-    return ok(app=APP_ID, busy=busy())
+    t = running_task()
+    return ok(app=APP_ID, busy=busy(), task=t.id if t else None)
 
 
 @app.post("/api/shutdown")
@@ -726,7 +784,7 @@ def project_points():
 @app.post("/api/run/<kind>")
 def run(kind: str):
     if busy():
-        return err("ほかの処理が実行中です。終わるまで待つか「中止」を押してください。")
+        return err(BUSY_MESSAGE)
     b = body()
     st = S.state
     root = out_root()
@@ -1002,13 +1060,21 @@ def queue():
     return ok(videos_dir=d, items=[it.to_dict() for it in items], out_root=str(out_root()))
 
 
+@app.get("/api/task")
+def task_running():
+    """いま動いている処理（なければ ``task`` は None）。画面を開き直したとき・別の端末で開いたときに、様子を続けて見る。"""
+    t = running_task()
+    return ok(task=t.info() if t else None)
+
+
 @app.get("/api/task/<tid>")
 def task(tid: str):
     t = TASKS.get(tid)
     if t is None:
         return err("ありません", 404)
     since = int(request.args.get("since", 0))
-    return ok(status=t.status, title=t.title, lines=t.lines[since:], n=len(t.lines))
+    lines = t.lines[since:]
+    return ok(**t.info(), lines=lines, n=since + len(lines))
 
 
 @app.post("/api/task/<tid>/cancel")

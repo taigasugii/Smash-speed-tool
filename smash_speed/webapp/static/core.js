@@ -161,26 +161,69 @@ function requireCalib(container) {
 }
 
 // ---------------- 処理パネル（下） ----------------
+// 結果を出す画面（作りかけの入力がないので、別の画面で始めた処理が終わったら出し直す）
+const SHOWS_RESULTS = ["home", "drill", "shots", "queue", "list", "fastest", "result"];
+
 const Task = {
-  id: null, n: 0, timer: null, onDone: null,
+  id: null, n: 0, timer: null, onDone: null, running: false, polling: false,
   async start(kind, data = {}, onDone = null, title = "") {
     const r = await api.post(`/api/run/${kind}`, data);
     if (!r.ok) { toast(r.error, "bad"); return false; }
-    this.id = r.task; this.n = 0; this.onDone = onDone;
+    this.watch(r.task, title, onDone);
+    return true;
+  },
+  /** 動いている処理の様子を、下の帯に出し続ける。 */
+  watch(id, title, onDone) {
+    this.id = id; this.n = 0; this.onDone = onDone; this.running = true;
     const bar = $("#taskbar");
     bar.classList.remove("hidden", "done", "failed");
     $("#task-title").textContent = title || "処理中…";
     $("#task-status").textContent = "実行中";
+    $("#task-time").textContent = "";
     $("#task-log").textContent = "";
     $("#task-cancel").classList.remove("hidden");
+    $("#task-cancel").disabled = false;
+    this.pageTitle("⏳ ");
     clearInterval(this.timer);
     this.timer = setInterval(() => this.poll(), 500);
-    return true;
+  },
+  /** 画面を開き直したとき・別の端末や別のタブで始めたときに、動いている処理の様子を続けて出す。 */
+  async resume() {
+    if (this.running) return;
+    const r = await api.get("/api/task");
+    if (!r.task || this.running) return;
+    this.watch(r.task.id, r.task.title, (okk, id, status) => {
+      if (status === "cancelled") toast(`「${r.task.title}」を中止しました`);
+      else toast(okk ? `「${r.task.title}」が終わりました` : `「${r.task.title}」はうまくいきませんでした（ログを見てください）`, okk ? "ok" : "bad");
+      if (SHOWS_RESULTS.includes(App.current)) go(App.current);
+    });
+  },
+  /** ほかのタブを見ていても、動いているか・終わったかが分かるように、タブの名前に印を付ける。 */
+  pageTitle(mark) { document.title = mark + document.title.replace(/^[⏳✓✕] /u, ""); },
+  /** 「3/10 本目」と、始めてからの時間。 */
+  timeText(r) {
+    const s = Math.floor(r.elapsed_s || 0), m = Math.floor(s / 60);
+    const t = m >= 60 ? `${Math.floor(m / 60)} 時間 ${m % 60} 分` : m ? `${m} 分 ${s % 60} 秒` : `${s} 秒`;
+    return (r.n_items > 1 && r.item ? `${r.item}/${r.n_items} 本目・` : "") + t;
   },
   async poll() {
-    const r = await api.get(`/api/task/${this.id}?since=${this.n}`);
-    if (!r.ok) return;
+    if (this.polling) return;     // 返事が遅いときに重ねて聞くと、同じログが 2 回出る
+    this.polling = true;
+    const id = this.id;
+    let r;
+    try { r = await api.get(`/api/task/${id}?since=${this.n}`); } catch (e) { return; } finally { this.polling = false; }
+    if (id !== this.id) return;
+    if (!r.ok) {                  // アプリが開き直されて、処理の記録がなくなった
+      clearInterval(this.timer);
+      this.running = false; this.onDone = null;
+      this.pageTitle("");
+      $("#taskbar").classList.add("failed");
+      $("#task-status").textContent = "アプリが開き直されたため、続きの様子が分かりません。結果の画面を開いて確かめてください";
+      $("#task-cancel").classList.add("hidden");
+      return;
+    }
     this.n = r.n;
+    $("#task-time").textContent = this.timeText(r);
     if (r.lines.length) {
       const pre = $("#task-log");
       pre.textContent += r.lines.join("\n") + "\n";
@@ -190,6 +233,8 @@ const Task = {
     }
     if (r.status !== "running") {
       clearInterval(this.timer);
+      this.running = false;
+      this.pageTitle(r.status === "done" ? "✓ " : "✕ ");
       const bar = $("#taskbar");
       bar.classList.add(r.status === "done" ? "done" : "failed");
       $("#task-title").textContent = (r.status === "done" ? "✓ " : "✕ ") + r.title;
@@ -197,13 +242,18 @@ const Task = {
       $("#task-cancel").classList.add("hidden");
       if (r.status !== "done") $("#task-log").classList.remove("hidden");
       const cb = this.onDone; this.onDone = null;
-      if (cb) cb(r.status === "done", this.id);
+      if (cb) cb(r.status === "done", this.id, r.status);
     }
   },
 };
 
-$("#task-cancel").onclick = () => Task.id && api.post(`/api/task/${Task.id}/cancel`);
-$("#task-close").onclick = () => $("#taskbar").classList.add("hidden");
+$("#task-cancel").onclick = async () => {
+  if (!Task.id) return;
+  $("#task-cancel").disabled = true;
+  $("#task-status").textContent = "止めています…";
+  await api.post(`/api/task/${Task.id}/cancel`);
+};
+$("#task-close").onclick = () => { $("#taskbar").classList.add("hidden"); if (!Task.running) Task.pageTitle(""); };
 $("#task-log-toggle").onclick = () => {
   const pre = $("#task-log");
   pre.classList.toggle("hidden");
@@ -315,5 +365,5 @@ function pathField(label, key, kind = "file", opts = {}) {
 
 // 生存確認（ブラウザを閉じるとサーバーが自動で止まる）
 let pingMiss = 0;
-setInterval(() => fetch("/api/ping").then(() => { pingMiss = 0; }, () => { pingMiss++; })
+setInterval(() => api.get("/api/ping").then((r) => { pingMiss = 0; if (r.task && !Task.running) return Task.resume(); }, () => { pingMiss++; })
   .then(() => { const o = $("#offline"); if (o) o.classList.toggle("hidden", pingMiss < 2); }), 10000);
