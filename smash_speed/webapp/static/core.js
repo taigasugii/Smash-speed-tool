@@ -387,7 +387,7 @@ const Task = {
       while (pre.childNodes.length > 2000) pre.firstChild.remove();      // 何時間も続く解析で、画面が重くならないように
       pre.scrollTop = pre.scrollHeight;
       const last = r.lines.filter((l) => l.trim() && !l.startsWith("$")).pop();
-      if (last) $("#task-status").textContent = last.slice(0, 90);
+      if (last) $("#task-status").textContent = last.replace(/^\[進行\] /, "").slice(0, 90);
     }
     if (r.status !== "running") {
       clearInterval(this.timer);

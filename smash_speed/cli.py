@@ -209,7 +209,7 @@ def cmd_analyze(a: argparse.Namespace, cfg: dict) -> int:
         audio_path=Path(a.audio) if a.audio else None, ci_method=a.ci, overlay=not a.no_overlay,
         force=a.force, name=a.name, roi=[float(v) for v in a.roi.split(",")] if a.roi else None,
     )
-    row = analyze(o, cfg)
+    row = analyze(o, cfg, progress=lambda m: print(m, flush=True))
     lo, hi = row["speed_initial_ci_low_kmh"], row["speed_initial_ci_high_kmh"]
     print(f"\n初速      {row['speed_initial_kmh']:.1f} km/h（{row['speed_initial_mps']:.1f} m/s）"
           f"  95%CI {lo:.0f}–{hi:.0f} km/h")

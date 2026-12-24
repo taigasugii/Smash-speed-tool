@@ -82,6 +82,8 @@ def test_analyze_task_and_result(client, session):
             break
         time.sleep(0.5)
     assert st["status"] == "done", "\n".join(client.get(f"/api/task/{tid}").get_json()["lines"])
+    steps = [ln[5:8] for ln in st["lines"] if ln.startswith("[進行] ")]
+    assert steps == ["1/4", "2/4", "3/4", "4/4"]          # 今の段階を、画面の下に出す（N40）
     res = client.get("/api/result").get_json()
     assert res["ok"] and res["row"]["speed_initial_mps"] == pytest.approx(75.0, rel=0.05)
     assert "image_fit" in res["files"]
