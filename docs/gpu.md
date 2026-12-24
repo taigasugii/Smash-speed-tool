@@ -444,7 +444,7 @@ onnxruntime があれば既定の ft1 で検出する（`shot_list.choose_trackn
 - モデル（`model_ft1.pt`）はあるのに動かせない PC（torch・`.venv-train`・`.onnx` のどれもない）では、今の検出で探し、書き出し方
   （`.venv-train\Scripts\python.exe -m smash_speed.train.onnx_export ckpts\shuttle\model_ft1.pt`、または作った `.onnx` を置く）を
   進み具合に出し、`drill_detect.json` の `detector_hint` に残す（`shot_list.tracknet_hint`）。GUI の「ショットの一覧」の画面にも、
-  「練習させた見つけ方」の選択肢の代わりに同じ文を出す。GUI の「基礎打ちの解析」（G6）はまだないので、そこには出していない。
+  「練習させた見つけ方」の選択肢の代わりに同じ文を出す。GUI の「基礎打ちの解析」では、進み具合にだけ出る。
 - 同じ点が出るか（ft1、`.agent/tmp/k1/eq.py`）：答え合わせ用の 112 区間・895 コマで、熱の地図の差は最大 1（0〜255、0.0002% の画素）、
   見つかったコマ・見つからないコマはすべて同じ、両方で見つかった 557 コマの点の差は 0 px（重み付きの中心でも 0.006 px 以内）。
   IMG_5287（4K の練習の動画）の 60〜120 s では、`detections.csv`・`hits.csv` が torch と 1 バイトも同じ（打球 90 本）。
