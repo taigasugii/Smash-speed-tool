@@ -27,6 +27,7 @@ from smash_speed.hits import Hit, find_hits, match_hits
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, ShotListOptions, TrackFilter, choose_tracknet,
                                    detect_all, hit_onsets, load_detections, one_per_frame, recorded_at, select_tracks,
                                    tracknet_detections, tracknet_hint)
+from smash_speed.slow_motion import warn_if_slow
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import check_video, probe
 
@@ -342,6 +343,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     hint = None
     if det_path is not None:
         det = load_detections(det_path, meta, o.start_s, o.end_s)
+        warn_if_slow(det, meta, progress)
     else:
         # 既定のモデルのファイルはあるのに、この PC で動かせないとき（torch も .onnx もない）は、書き出し方を出す（K1）
         hint = tracknet_hint(cfg)
