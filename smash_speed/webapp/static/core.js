@@ -52,6 +52,7 @@ function videoChanged(path) {
 }
 
 function toast(msg, kind = "") {
+  if (kind === "bad" && Task.stopping) { msg = "中止しました"; kind = ""; }     // 自分で止めたのは失敗ではない
   const t = h(`<div class="toast ${kind}">${esc(msg)}</div>`);
   document.body.appendChild(t);
   setTimeout(() => t.remove(), kind === "bad" ? 6000 : 3500);
@@ -187,7 +188,7 @@ function requireCalib(container) {
 const SHOWS_RESULTS = ["home", "drill", "shots", "queue", "list", "fastest", "result"];
 
 const Task = {
-  id: null, n: 0, timer: null, onDone: null, running: false, polling: false,
+  id: null, n: 0, timer: null, onDone: null, running: false, polling: false, stopping: false,
   async start(kind, data = {}, onDone = null, title = "") {
     const r = await api.post(`/api/run/${kind}`, data);
     if (!r.ok) { toast(r.error, "bad"); return false; }
@@ -203,6 +204,7 @@ const Task = {
     $("#task-status").textContent = "実行中";
     $("#task-time").textContent = "";
     $("#task-log").textContent = "";
+    $("#task-why").classList.add("hidden");
     $("#task-cancel").classList.remove("hidden");
     $("#task-cancel").disabled = false;
     this.pageTitle("⏳ ");
@@ -216,7 +218,7 @@ const Task = {
     if (!r.task || this.running) return;
     this.watch(r.task.id, r.task.title, (okk, id, status) => {
       if (status === "cancelled") toast(`「${r.task.title}」を中止しました`);
-      else toast(okk ? `「${r.task.title}」が終わりました` : `「${r.task.title}」はうまくいきませんでした（ログを見てください）`, okk ? "ok" : "bad");
+      else toast(okk ? `「${r.task.title}」が終わりました` : `「${r.task.title}」はうまくいきませんでした（理由は画面の下に出ています）`, okk ? "ok" : "bad");
       if (SHOWS_RESULTS.includes(App.current)) go(App.current);
     });
   },
@@ -260,11 +262,16 @@ const Task = {
       const bar = $("#taskbar");
       bar.classList.add(r.status === "done" ? "done" : "failed");
       $("#task-title").textContent = (r.status === "done" ? "✓ " : "✕ ") + r.title;
-      $("#task-status").textContent = { done: "完了しました", failed: "失敗しました（ログを確認してください）", cancelled: "中止しました" }[r.status];
+      $("#task-status").textContent = { done: "完了しました", failed: "うまくいきませんでした", cancelled: "中止しました" }[r.status];
       $("#task-cancel").classList.add("hidden");
-      if (r.status !== "done") $("#task-log").classList.remove("hidden");
+      if (r.why) {              // 何が起きて、何をすればよいか。くわしいことはログに
+        $("#task-why").innerHTML = `<b>${esc(r.why.message)}</b>${(r.why.hints || []).map((x) => `<div>→ ${esc(x)}</div>`).join("")}`;
+        $("#task-why").classList.remove("hidden");
+      }
       const cb = this.onDone; this.onDone = null;
+      this.stopping = r.status === "cancelled";
       if (cb) cb(r.status === "done", this.id, r.status);
+      this.stopping = false;
     }
   },
 };

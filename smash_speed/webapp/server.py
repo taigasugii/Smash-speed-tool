@@ -33,10 +33,11 @@ from smash_speed.calibration.solve import net_top_curve
 from smash_speed.camera import Camera
 from smash_speed.config import PROJECT_ROOT, load_config
 from smash_speed.court import court_segments
+from smash_speed.errors import AnalysisError
 from smash_speed.geometry import floor_point
 from smash_speed.safe_file import write_text
 from smash_speed.video_io import VideoMeta, probe, seek_read
-from smash_speed.webapp import agent, form_api, keep, label_api
+from smash_speed.webapp import agent, explain, form_api, keep, label_api
 from smash_speed.webapp.remote import CONFIG_FILE as _REMOTE_CONFIG
 from smash_speed.webapp.remote import REMOTE
 
@@ -107,6 +108,7 @@ class Task:
         # まとめて解析の進み具合（「▶ 動画の名前」の行で 1 本進む）
         self.n_items = sum(1 for c in commands if c[1:2] == ["-c"])
         self.item, self.item_name = 0, ""
+        self.problems: list[str] = []  # うまくいかなかった動画と理由（まとめて解析）
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self) -> None:
@@ -139,6 +141,7 @@ class Task:
                 self.lines.append("$ smash-speed " + " ".join(cmd[3:]))
             elif cmd[1:2] == ["-m"]:
                 self.lines.append("$ python -m " + " ".join(cmd[2:]))
+            n0 = len(self.lines)
             try:
                 self.proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                              env=env, creationflags=flags, start_new_session=os.name != "nt",
@@ -155,6 +158,8 @@ class Task:
             if self.proc.wait() != 0:
                 if self.keep_going and not self.cancelled:
                     failed = True
+                    why = explain.failure(self.lines[n0:])
+                    self.problems.append(f"{self.item_name}：{why['message']}" + (why["hints"][0] if why["hints"] else ""))
                     self.lines.append("（失敗しました。次へ進みます）")
                     continue
                 return "cancelled" if self.cancelled else "failed"
@@ -169,7 +174,14 @@ class Task:
         """画面に出す進み具合（ログの行は除く）。"""
         return {"id": self.id, "title": self.title, "status": self.status,
                 "elapsed_s": round((self.ended or time.monotonic()) - self.started, 1),
-                "item": self.item, "n_items": self.n_items, "item_name": self.item_name}
+                "item": self.item, "n_items": self.n_items, "item_name": self.item_name,
+                "why": self._why() if self.status == "failed" else None}
+
+    def _why(self) -> dict[str, Any]:
+        if self.problems:
+            return {"message": f"うまくいかなかった所が {len(self.problems)} つあります。ほかの動画は最後まで進みました。",
+                    "hints": self.problems}
+        return explain.failure(self.lines)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -269,7 +281,8 @@ def _unexpected(e: Exception):
         return err(BUSY_MESSAGE, 409)
     app.logger.exception("%s で失敗しました", request.path)
     if request.path.startswith("/api/"):
-        return err(f"思わぬ失敗がありました（{type(e).__name__}: {e}）", 500)
+        c = explain.cause(f"{type(e).__name__}: {e}") if isinstance(e, (OSError, MemoryError)) else None
+        return err(" ".join(c) if c else f"思わぬ失敗がありました（{type(e).__name__}: {e}）", 500)
     return "Internal Server Error", 500
 
 
@@ -318,10 +331,13 @@ def load_camera() -> dict[str, Any] | None:
     if not p or not Path(p).exists() or S.meta is None:
         return None
     from smash_speed.pipeline import _camera_for_video
-    cam, data = load_calibration(p)
+    try:
+        cam, data = load_calibration(p)
+    except (OSError, ValueError, KeyError, TypeError):   # 壊れたファイル。動画は開けるようにして、合わせ直してもらう
+        return {"error": "保存したコート合わせのファイルが壊れています。もう一度合わせて保存してください"}
     try:
         S.camera = _camera_for_video(cam, S.meta)
-    except ValueError:
+    except (ValueError, AnalysisError):
         return {"error": "この動画とキャリブレーションの画像サイズが合いません"}
     pts = data.get("points", [])
     return {"rmse_px": data.get("rmse_px"), "n_points": sum(1 for q in pts if not q.get("excluded")),
@@ -540,13 +556,15 @@ def open_video():
     b = body()
     path = b.get("path") or S.state.get("video")
     if not path or not Path(path).exists():
-        return err("動画が見つかりません")
+        return err(VIDEO_GONE if path else "動画が選ばれていません")
     fps = b.get("capture_fps", S.state.get("capture_fps"))
     fps = float(fps) if fps not in (None, "", 0) else None
     try:
         meta = _probe_cached(path, fps)
     except Exception as e:  # noqa: BLE001
-        return err(f"動画を読み込めませんでした: {e}")
+        app.logger.exception("動画を開けませんでした：%s", path)
+        c = explain.cause(f"{type(e).__name__}: {e}")
+        return err(" ".join(c) if c else f"動画を読み込めませんでした: {e}")
     with S.lock:
         if S.cap is not None:
             S.cap.release()
@@ -828,12 +846,19 @@ def project_points():
 # =============================================================================
 # 処理の実行
 # =============================================================================
+VIDEO_GONE = "動画のファイルが見つかりません。動かしたり名前を変えたりしたときは、ホームで選び直してください。"
+READS_VIDEO = ("onsets", "analyze", "batch_find", "batch_analyze", "shots", "overlay", "drill_highlights", "drill", "propose_calib",
+               "lowfps")
+
+
 @app.post("/api/run/<kind>")
 def run(kind: str):
     if busy():
         return err(BUSY_MESSAGE)
     b = body()
     st = S.state
+    if kind in READS_VIDEO and st.get("video") and not Path(st["video"]).exists():
+        return err(VIDEO_GONE)
     root = out_root()
     if kind == "onsets":
         args = ["onsets", *video_args()]

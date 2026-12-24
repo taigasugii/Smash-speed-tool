@@ -56,7 +56,7 @@ App.views.form = {
         const distance = +$("#dist", card).value || 7;
         await App.save({ form_left_handed: left, form_distance: distance, form_model: model });
         Task.start("form", { left_handed: left, distance, model },
-          (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（ログを見てください）", okk ? "ok" : "bad"); go("form"); },
+          (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); go("form"); },
           "スイングを解析しています");
       };
     }

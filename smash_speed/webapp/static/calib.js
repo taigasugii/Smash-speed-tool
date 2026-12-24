@@ -22,6 +22,7 @@ App.views.calib = {
 
   async render(el, opts = {}) {
     if (!requireVideo(el)) return;
+    if (App.calib && App.calib.error) toast(App.calib.error, "bad");
     if (!App.landmarks) App.landmarks = await api.get("/api/landmarks");
     this.el = el;
     const st = App.state;
@@ -338,7 +339,7 @@ App.views.calib = {
     const frame = this.frameIdx ?? nearestFrame(App.state.start ?? 0);
     const started = await Task.start("propose_calib", { frame, view: this.view }, async (okk) => {
       this.proposing = false;
-      if (!okk) { toast("候補を出せませんでした（下のログを見てください）", "bad"); if (this.fv && this.fv.el.isConnected) refresh(); return; }
+      if (!okk) { toast("候補を出せませんでした（理由は画面の下に出ています）", "bad"); if (this.fv && this.fv.el.isConnected) refresh(); return; }
       const r = await api.get("/api/calib/proposals");
       const list = (r.ok && r.proposals) || [];
       if (!list.length) {

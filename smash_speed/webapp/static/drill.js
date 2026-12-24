@@ -53,7 +53,7 @@ App.views.drill = {
       };
     });
     $("#run", card).onclick = () => Task.start("drill", { kind: chosen || null, people: $("#people", card).checked }, (okk) => {
-      toast(okk ? "基礎打ちの解析が終わりました" : "解析できませんでした（ログを見てください）", okk ? "ok" : "bad");
+      toast(okk ? "基礎打ちの解析が終わりました" : "解析できませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
       if (App.current === "drill") go("drill");
     }, "基礎打ちの解析");
   },

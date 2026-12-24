@@ -71,14 +71,14 @@ App.views.shots = {
     $("#xgo", card).onclick = () => {
       const data = { mode: "video" };
       if (part) { data.start = +$("#x0", card).value; data.end = +$("#x1", card).value; }
-      Task.start("overlay", data, (okk) => { toast(okk ? "動画を書き出しました" : "書き出せませんでした（ログを見てください）", okk ? "ok" : "bad"); go("shots"); },
+      Task.start("overlay", data, (okk) => { toast(okk ? "動画を書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); go("shots"); },
         "速さを重ねた動画を書き出しています");
     };
     $("#hgo", card).onclick = () => {
       const top = +$("#htop", card).value || 0, rallies = +$("#hral", card).value || 0;
       if (top + rallies <= 0) return toast("本数を 1 本以上にしてください", "bad");
       Task.start("overlay", { mode: "highlights", type: $("#htype", card).value, top, rallies },
-        (okk) => { toast(okk ? "見どころの動画を作りました" : "作れませんでした（ログを見てください）", okk ? "ok" : "bad"); go("shots"); },
+        (okk) => { toast(okk ? "見どころの動画を作りました" : "作れませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); go("shots"); },
         "見どころの動画を作っています");
     };
     if (files.overlay) $("#xopen", card).onclick = () => open(files.overlay);
@@ -141,7 +141,7 @@ App.views.shots = {
         data.end = +$("#s1", card).value;
         if (!(data.end > data.start)) return toast("終わりの時刻を始まりより後にしてください", "bad");
       }
-      Task.start("shots", data, (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（ログを見てください）", okk ? "ok" : "bad"); go("shots"); },
+      Task.start("shots", data, (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); go("shots"); },
         "すべてのショットを解析しています");
     };
     el.appendChild(card);

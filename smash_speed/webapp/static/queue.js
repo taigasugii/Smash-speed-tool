@@ -54,7 +54,7 @@ App.views.queue = {
         .map((tr) => tr.dataset.path);
       if (!paths.length) return toast("解析する動画を選んでください", "bad");
       Task.start("queue", { paths, model: $("#model", top).checked }, (okk) => {
-        toast(okk ? "まとめて解析が終わりました" : "止めたか、うまくいかなかった動画があります（ログを見てください）", okk ? "ok" : "bad");
+        toast(okk ? "まとめて解析が終わりました" : "止めたか、うまくいかなかった動画があります（理由は画面の下に出ています）", okk ? "ok" : "bad");
         if (App.current === "queue") go("queue");
       }, `まとめて解析（${paths.length} 本）`);
     };

@@ -56,7 +56,7 @@ App.views.home = {
     if ($("#hs-dview", card)) $("#hs-dview", card).onclick = () => go("drill");
     // 基礎打ちの見どころ：長く続いた打ち合いの上位 3 本（シャトルの通り道・打球の印・続いた本数を重ねる）
     if ($("#hs-hl", card)) $("#hs-hl", card).onclick = () => Task.start("drill_highlights", { n: 3 }, (okk) => {
-      toast(okk ? "見どころを書き出しました" : "書き出せませんでした（ログを見てください）", okk ? "ok" : "bad");
+      toast(okk ? "見どころを書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
       if (App.current === "home") go("home");
     }, "基礎打ちの見どころを書き出しています");
     if ($("#hs-hlopen", card)) $("#hs-hlopen", card).onclick = () =>
@@ -400,13 +400,12 @@ App.views.analyze = {
     el.appendChild(runCard);
     const errBox = h(`<div></div>`);
     el.appendChild(errBox);
-    $("#run", runCard).onclick = () => { errBox.innerHTML = ""; Task.start("analyze", {}, async (okk, id) => {
+    $("#run", runCard).onclick = () => { errBox.innerHTML = ""; Task.start("analyze", {}, async (okk, id, status) => {
       await App.save({ last_result_ok: okk });
       if (okk) { toast("解析が終わりました", "ok"); go("result"); return; }
-      // 失敗の理由（[エラー]）と対処（[対処]）をログから取り出して、画面に出す
-      const lines = ((await api.get(`/api/task/${id}?since=0`)).lines || []);
-      const msg = lines.filter((l) => l.startsWith("[エラー]")).map((l) => l.slice(5).trim());
-      const hints = lines.filter((l) => l.startsWith("[対処]")).map((l) => l.slice(4).trim());
+      if (status === "cancelled") return;
+      const why = (await api.get(`/api/task/${id}`)).why || {};
+      const msg = why.message ? [why.message] : [], hints = why.hints || [];
       errBox.appendChild(h(`<div class="callout bad" style="margin-top:16px"><b>解析できませんでした。</b>
         ${msg.length ? `<p style="margin:6px 0">${esc(msg.join(" "))}</p>` : `<p style="margin:6px 0">画面の下の「ログを表示」で詳細を確認してください。</p>`}
         ${hints.length ? `<b>次のことを試してください</b><ol style="margin:6px 0 0;padding-left:20px">${hints.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}</div>`));
