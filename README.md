@@ -207,17 +207,23 @@ smash-speed analyze-smashes --batch out/IMG_4397_smashes
 | `t_hit_s` | 打った時刻（映像の時刻）[s] |
 | `side` | 打った側。`h` = x < 0 の側、`o` = x > 0 の側（座標系とランドマークの名前と同じ） |
 | `shot_type` | `smash` `clear` `drop` `drive` `lob` `net` `push` `serve` `unknown` |
-| `speed_kmh`, `speed_ci_low_kmh`, `speed_ci_high_kmh` | 初速と 95% 信頼区間 [km/h] |
+| `speed_kmh`, `speed_ci_low_kmh`, `speed_ci_high_kmh` | 初速と、本当の初速が 95% の見込みで入る範囲 [km/h]（下の「初速の範囲と確かさ」）。範囲が 1/3〜3 倍より広いときは空 |
 | `hit_x_m`, `hit_y_m`, `hit_z_m` | 打点 [m] |
 | `land_x_m`, `land_y_m`, `t_land_s` | 着地点 [m] と着地した時刻 [s] |
 | `v0_x_mps`, `v0_y_mps`, `v0_z_mps`, `terminal_velocity_mps` | 打点での速度と終端速度。軌道はこれと打点から描き直す（`Shot.trajectory`） |
-| `confidence` | 信頼度 0〜1。いまは「1 −（初速の信頼区間の幅 ÷ 初速）」 |
+| `confidence` | 確かさ 0〜1。本当の初速が、出した値の ±10% の中にある見込み |
 | `rally_id`, `index_in_rally` | 属するラリーと、その中で何本目か |
 | `source`, `ref`, `note` | どの解析から来たか、元の結果の場所、メモ |
 
 `rallies.csv` は `rally_id`・`t_start_s`・`t_end_s`・`n_shots`・`winner_side`（得点した側）・
 `end_reason`（`in` `out` `net` `fault`）・`score_h`・`score_o`（ラリーの後の得点）・`note`。
 知らない列は読み飛ばすので、表計算ソフトで列を足しても読み込める。
+
+**初速の範囲と確かさ**（`smash_speed/speed_range.py`）：当てはめの誤差だけから出した範囲は狭すぎて、本当の初速をほとんど含まない
+（合成で 12〜14%）。そこで、打った時刻のずれ・シャトルの落ちる速さ（番手や気温）・画像の上のずれの分も足して広げている。
+決めるのに使わなかった合成の撮影 96 回・1895 本では、範囲が正解を 97% 含んだ（カメラ・fps・種類のどれで分けても 92% 以上）。
+範囲はふつう ±4 割くらいと広い（多くのショットのずれは 1 割より小さいが、ときどき大きく外れるため）。
+1 本ずつの初速の細かい差は読まず、何本かの中央値で見るのがよい。
 
 ### 2. キャリブレーション（カメラごとに1回）
 
@@ -1221,6 +1227,7 @@ smash_speed/
   rally_stats.py        ラリーの統計（長さ・種類の割合・種類ごとの速さ・着地点の分布図）
   session_compare.py    前回の同じ種類の基礎打ちとの比べ（テンポ・続いた本数）
   practice_summary.py   1 枚の練習まとめ（summary.html）と、数字の裏付けがある「次に取り組むこと」
+  speed_range.py        初速の 95% の範囲と確かさ
   session_change.py     1 回の練習の中のばらつきと、始めから終わりへの変化
 
   shot_patterns.py      打った人ごとの配球（落とした所・打たされた所）と、相手のショットごとの返球

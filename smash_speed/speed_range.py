@@ -32,6 +32,7 @@ MAX_FIT_SD = 0.5           # 当てはめの標準偏差が出ないとき・こ
 REF_WIDTH = 1920.0
 # |ln(推定 / 正解)| ÷ 上の大きさ、の分布：（割合, その割合が収まる値）
 Z_TABLE = ((0.1, 0.12), (0.2, 0.27), (0.3, 0.41), (0.4, 0.60), (0.5, 0.80), (0.6, 1.08), (0.7, 1.46), (0.8, 2.03), (0.9, 3.20), (0.95, 4.45))
+MAX_FACTOR = 3.0           # 範囲が「1/3 倍〜3 倍」より広いときは、範囲としては出さない（確かさは低いまま残す）
 NEAR = 0.10                # 確かさ：本当の初速が、出した値のこの割合の中にある見込み
 
 
@@ -45,10 +46,10 @@ def relative_sigma(speed_mps: float, sd_fit_mps: float | None, mean_dist_m: floa
     return math.sqrt(sum(p * p for p in parts))
 
 
-def range_of(speed: float, sigma: float) -> tuple[float, float]:
-    """95% の範囲（単位は ``speed`` と同じ）。掛け算の幅なので、上の方が広い。"""
-    f = math.exp(min(Z_TABLE[-1][1] * sigma, 3.0))
-    return speed / f, speed * f
+def range_of(speed: float, sigma: float) -> tuple[float, float] | None:
+    """95% の範囲（単位は ``speed`` と同じ）。掛け算の幅なので、上の方が広い。広すぎて意味がないときは None。"""
+    x = Z_TABLE[-1][1] * sigma
+    return None if x > math.log(MAX_FACTOR) else (speed / math.exp(x), speed * math.exp(x))
 
 
 def confidence_of(sigma: float) -> float:
@@ -57,8 +58,11 @@ def confidence_of(sigma: float) -> float:
     return float(np.interp(math.log(1.0 + NEAR) / sigma, (0.0, *z), (0.0, *p)))
 
 
-def fit_range(fit, obs, phys) -> tuple[float, float, float] | None:
-    """当てはめ（``physics.FitResult``）と使った観測から、95% の範囲 [m/s] と確かさ。出せなければ None。"""
+def fit_range(fit, obs, phys) -> tuple[float | None, float | None, float] | None:
+    """当てはめ（``physics.FitResult``）と使った観測から、95% の範囲 [m/s] と確かさ。
+
+    範囲が広すぎるときは下と上が None。計算できないときは全体が None。
+    """
     from smash_speed.physics import simulate
 
     if fit is None or obs is None or not len(obs.t) or not 0 < fit.speed0 < 1e4:
@@ -69,4 +73,4 @@ def fit_range(fit, obs, phys) -> tuple[float, float, float] | None:
     if not math.isfinite(dist):
         return None
     s = relative_sigma(fit.speed0, fit.speed0_sd_fit, dist, fit.rms_px, ph.k, float(obs.camera.width))
-    return (*range_of(fit.speed0, s), confidence_of(s))
+    return (*(range_of(fit.speed0, s) or (None, None)), confidence_of(s))

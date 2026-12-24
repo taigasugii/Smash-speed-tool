@@ -99,7 +99,7 @@ def launch_angle_deg(s: Shot) -> float | None:
 def _usable(s: Shot) -> bool:
     if s.speed_kmh is None or not math.isfinite(s.speed_kmh) or s.speed_kmh > MAX_KMH:
         return False
-    return s.speed_ci_low_kmh is None or s.confidence is None or s.confidence >= MIN_CONFIDENCE
+    return s.confidence is None or s.confidence >= MIN_CONFIDENCE
 
 
 def shot_consistency(shots: list[Shot]) -> list[dict[str, Any]]:

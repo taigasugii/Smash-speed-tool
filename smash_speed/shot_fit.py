@@ -1030,7 +1030,8 @@ def shot_fits_to_shots(fits: list[ShotFit], phys: PhysicsParams, source: str = "
             continue
         kmh = f.speed0 * MPS_TO_KMH
         rng = None if f.ci_method in (None, "none") else fit_range(f, sf.obs, phys)     # 当てはめの幅だけでは狭すぎる
-        lo, hi, conf = (None, None, None) if rng is None else (rng[0] * MPS_TO_KMH, rng[1] * MPS_TO_KMH, rng[2])
+        lo, hi = (None if rng is None or v is None else v * MPS_TO_KMH for v in (rng or (None, None))[:2])
+        conf = None if rng is None else rng[2]
         tr = simulate_until_ground(f.p0, f.v0, f.t_ref, f.phys(phys), n_dense=2)
         t_land = float(tr["t_land"]) if np.isfinite(tr["t_land"]) else None
         out.append(Shot(

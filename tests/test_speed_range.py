@@ -33,6 +33,7 @@ def test_missing_or_broken_numbers_give_a_wide_range():
 def test_range_and_confidence_follow_sigma():
     lo, hi = range_of(200.0, 0.05)
     assert lo < 200 < hi and lo * hi == pytest.approx(200.0**2)
+    assert range_of(200.0, 0.2) is not None and range_of(200.0, 0.3) is None        # 広すぎる範囲は出さない
     c = [confidence_of(s) for s in (0.03, 0.06, 0.12, 0.3)]
     assert c == sorted(c, reverse=True) and 0 < c[-1] < 0.3 and 0.7 < c[0] <= 0.95
     assert list(Z_TABLE) == sorted(Z_TABLE)
