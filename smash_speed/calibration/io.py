@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,12 @@ from smash_speed.repro import run_metadata
 
 
 def save_calibration(result: CalibrationResult, path: str | Path, video: str | None = None,
-                     frame_time_s: float | None = None, extra: dict[str, Any] | None = None) -> None:
-    """推定結果を JSON に保存する。カメラを固定した撮影なら次の動画でも再利用できる。"""
+                     frame_time_s: float | None = None, extra: dict[str, Any] | None = None,
+                     fields: dict[str, Any] | None = None) -> None:
+    """推定結果を JSON に保存する。カメラを固定した撮影なら次の動画でも再利用できる。
+
+    ``fields`` は、いちばん外側に足す項目（点のほかに使った手がかりなど。``calib_hints`` が読む）。
+    """
     data = {
         "camera": result.camera.to_dict(),
         "method": result.method,
@@ -31,6 +36,7 @@ def save_calibration(result: CalibrationResult, path: str | Path, video: str | N
         "video": video,
         "frame_time_s": frame_time_s,
         "meta": run_metadata(extra),
+        **(fields or {}),
     }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,6 +77,44 @@ def find_calibration(out_root: str | Path, stem: str) -> tuple[Path | None, bool
 def is_provisional(data: dict[str, Any]) -> bool:
     """保存したコート合わせが仮の合わせか（``provisional`` が真）。"""
     return bool(data.get("provisional"))
+
+
+def calib_hints(data: dict[str, Any], scale: float = 1.0) -> dict[str, Any]:
+    """保存したコート合わせが、点のほかに使った手がかり（点を直して合わせ直すときにも使う）。
+
+    - ``net_band``：ネットの上の帯の上の画像の点 [px]
+    - ``principal_point``：画像の中央ではない主点 [px]（画面の端を切ってある動画）
+
+    ``scale`` は、保存した画像の大きさから動画の大きさへの倍率。
+    """
+    out: dict[str, Any] = {}
+    band = (data.get("net_band") or {}).get("image_px")
+    if band:
+        out["net_band"] = [[float(u) * scale, float(v) * scale] for u, v in band]
+    c = data.get("camera") or {}
+    if {"cx_px", "cy_px", "width", "height"} <= set(c):
+        cx, cy = float(c["cx_px"]), float(c["cy_px"])
+        if abs(cx - c["width"] / 2) > 1.0 or abs(cy - c["height"] / 2) > 1.0:
+            out["principal_point"] = [cx * scale, cy * scale]
+    return out
+
+
+def accept_provisional(agent: str | Path, human: str | Path, video: str | None = None, overwrite: bool = False) -> Path:
+    """仮の合わせを、人が確かめた合わせとして ``human`` に写す（カメラは仮の合わせのまま。元のファイルは残す）。
+
+    人の合わせがもうあるときは、``overwrite`` が真でなければ ``FileExistsError``。
+    """
+    human = Path(human)
+    if human.exists() and not overwrite:
+        raise FileExistsError(str(human))
+    data = json.loads(Path(agent).read_text(encoding="utf-8"))
+    data.pop("label", None)
+    data.update(provisional=False, source="agent_accepted", accepted_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    if video:
+        data["video"] = video
+    human.parent.mkdir(parents=True, exist_ok=True)
+    human.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    return human
 
 
 def provisional_fields(calib: str | Path) -> dict[str, Any]:

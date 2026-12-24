@@ -171,7 +171,8 @@ def _pnp(world: np.ndarray, image: np.ndarray, f: float, cx: float, cy: float,
 def calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int, height: int,
               intrinsics: Intrinsics | None = None, estimate_k1: bool = False,
               warn_px: float = 5.0, reject_outliers: bool = True,
-              net_band: np.ndarray | None = None, center_on_band: bool = True) -> CalibrationResult:
+              net_band: np.ndarray | None = None, center_on_band: bool = True,
+              principal_point: tuple[float, float] | None = None) -> CalibrationResult:
     """ランドマークの対応からカメラを推定する。
 
     ``reject_outliers`` が真なら、ほかの点と明らかに合わない点（別の場所をクリックした点）を
@@ -183,12 +184,14 @@ def calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int
 
     ``center_on_band`` が真なら、``net_top_center`` は左右の位置を使わず、帯の線との距離だけを使う（ほかの点が
     4 点以上あるとき。内部パラメータを渡したときは推定に使わない）。ずれもその距離になり、点の名前は ``band_names`` に入る。
+
+    ``principal_point``：主点 (cx, cy) [px]。既定は画像の中央。画面の端を切ってある動画では、切る前の中央を渡す。
     """
     band = None if net_band is None or len(net_band) == 0 else np.asarray(net_band, float).reshape(-1, 2)
     on_band = np.array([center_on_band and n in BAND_LANDMARKS for n in names], bool)
     if len(on_band) - on_band.sum() < 4:    # ほかの点が足りなければ、ふつうの点として使う
         on_band[:] = False
-    res = _calibrate(names, world, image, width, height, intrinsics, estimate_k1, warn_px, band, on_band)
+    res = _calibrate(names, world, image, width, height, intrinsics, estimate_k1, warn_px, band, on_band, principal_point)
     if not reject_outliers:
         return res
     world, image, names = np.asarray(world, float), np.asarray(image, float), list(names)
@@ -206,7 +209,7 @@ def calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int
         excluded.append(names[j])
         keep[j] = False
         res = _calibrate([n for n, k in zip(names, keep) if k], world[keep], image[keep], width, height,
-                         intrinsics, estimate_k1, warn_px, band, on_band[keep])
+                         intrinsics, estimate_k1, warn_px, band, on_band[keep], principal_point)
     if not excluded:
         return res
     errors = point_errors(res.camera, world, image, on_band)
@@ -219,7 +222,8 @@ def calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int
 def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: int, height: int,
                intrinsics: Intrinsics | None = None, estimate_k1: bool = False,
                warn_px: float = 5.0, band: np.ndarray | None = None,
-               on_band: np.ndarray | None = None) -> CalibrationResult:
+               on_band: np.ndarray | None = None,
+               principal_point: tuple[float, float] | None = None) -> CalibrationResult:
     """すべての点を使ってカメラを推定する（``calibrate`` の本体）。
 
     Args:
@@ -232,6 +236,7 @@ def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: in
         warn_px: 再投影誤差の警告閾値 [px]
         band: ネットの上の帯の上の画像の点 (M, 2) [px]（``calibrate`` の ``net_band``）
         on_band: 帯の線との距離だけを使う点 (N,)
+        principal_point: 主点 [px]（省略時は画像の中央。``intrinsics`` があればそちらの値を使う）
     """
     world = np.asarray(world, float)
     image = np.asarray(image, float)
@@ -254,7 +259,7 @@ def _calibrate(names: list[str], world: np.ndarray, image: np.ndarray, width: in
                      intrinsics.k1, intrinsics.k2)
         method = "pnp_fixed_intrinsics"
     else:
-        cx, cy = width / 2, height / 2
+        cx, cy = principal_point if principal_point is not None else (width / 2, height / 2)
         candidates = list(np.geomspace(0.3, 5.0, 60) * max(width, height))
         if len(pw) >= 6 and not coplanar:
             try:
