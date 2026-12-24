@@ -1342,7 +1342,17 @@ def run(kind: str):
         d = st.get("batch_dir") or str(root / f"{_name()}_smashes")
         if not (Path(d) / "candidates.json").exists():
             return err("先に候補を探してください。")
+        from smash_speed.batch import load_candidates
+
         args = ["analyze-smashes", "--batch", d]
+        cands, info = load_candidates(Path(d))
+        sel = [c for c in cands if c.selected and c.status == "ok"]
+        if not b.get("all"):             # まだのもの・直したものだけ
+            todo = [c.id for c in sel if not c.result or _batch_stale(c.result, info.get("calib"))]
+            if sel and not todo:
+                return err("選んだ候補はどれも解析済みです。やり直すときは「済んだものもやり直す」を押してください。")
+            if len(todo) < len(sel):
+                args += ["--ids", ",".join(map(str, todo))]
         if not st.get("overlay", True):
             args.append("--no-overlay")
         t = start_task("選んだ候補を詳しく解析", [cli(*args)])
@@ -1793,6 +1803,18 @@ def _batch_dir() -> Path | None:
     return Path(d) if d else None
 
 
+def _batch_stale(result: dict[str, Any] | None, calib: Any) -> bool:
+    """詳しい解析の結果が、今の打つ人・着地点・コート合わせのものではないか（直した後、まだ解析していない）。"""
+    if not result:
+        return False
+    if result.get("stale"):
+        return True
+    try:
+        return (Path(result["dir"]) / "result.csv").stat().st_mtime < Path(calib).stat().st_mtime
+    except (OSError, KeyError, TypeError):
+        return False
+
+
 @app.get("/api/batch")
 def batch_get():
     d = _batch_dir()
@@ -1803,6 +1825,7 @@ def batch_get():
         for k in ("thumb", "detections"):
             if c.get(k):
                 c[k + "_path"] = str(d / c[k])
+        c["stale"] = _batch_stale(c.get("result"), (data.get("info") or {}).get("calib"))
     return ok(candidates=data["candidates"], info=data.get("info", {}), dir=str(d))
 
 
@@ -1825,10 +1848,15 @@ def batch_update():
             if u.get(k):
                 if k == "hitter" and u[k] != c.hitter:
                     c.hitter_source = ""  # 手で直した
-                setattr(c, k, {"x": float(u[k]["x"]), "y": float(u[k]["y"])})
+                new = {"x": float(u[k]["x"]), "y": float(u[k]["y"])}
+                if c.result and new != getattr(c, k):
+                    c.result["stale"] = True      # 結果は直す前の位置のもの
+                setattr(c, k, new)
         for k in ("selected", "confirmed"):
             if k in u:
                 setattr(c, k, bool(u[k]))
+        if c.confirmed and c.result and not c.result.get("stale") and "kmh" in c.result:
+            c.result["confirmed"] = True          # 位置を変えずに確認した：今の結果がそのまま確認済みになる
     save_candidates(d, cands)
     return ok()
 

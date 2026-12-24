@@ -251,3 +251,34 @@ def test_candidate_hitters_use_the_shuttle_side_over_the_rough_side(monkeypatch)
         cc = Candidate(**{**c.__dict__, "hitter": dict(c.hitter)})
         assert candidate_hitters([cc], None, None, {}, None, progress=lambda s: None, shuttle=shuttle) == 1
         assert cc.hitter["x"] == want
+
+
+def test_edits_during_the_analysis_are_kept(tmp_path, monkeypatch):
+    """詳しい解析の間に画面で直した内容は、解析が結果を書いても消えない。解析中の候補を直したら、その結果は直す前の値になる（N36）。"""
+    from smash_speed import pipeline
+    from smash_speed.batch import Candidate
+
+    spot = {"x": 1.0, "y": 2.0}
+    save_candidates(tmp_path, [Candidate(id=k, t_onset=float(k), strength=1.0, start_s=k - 0.3, end_s=k + 1.0, status="ok",
+                                         hitter=dict(spot), landing=dict(spot), selected=k < 3) for k in (1, 2, 3)],
+                    {"video": "v.mp4", "calib": "c.json"})
+    used = {}
+
+    def fake(o, cfg):
+        used[o.name] = o.landing_xy
+        if len(used) == 1:                       # 1 個目の解析の間に、画面で 3 個とも直す
+            cands, _ = load_candidates(tmp_path)
+            for c in cands:
+                c.landing = {"x": 5.0, "y": 2.0}
+                c.confirmed = True
+            save_candidates(tmp_path, cands)
+        return {"speed_initial_kmh": 200.0, "speed_initial_ci_low_kmh": 190.0, "speed_initial_ci_high_kmh": 210.0,
+                "rms_px": 1.0, "n_frames_used": 9, "impact_method": "audio"}
+
+    monkeypatch.setattr(pipeline, "analyze", fake)
+    monkeypatch.setattr("smash_speed.shots.export_batch", lambda *a, **k: None)
+    analyze_selected(tmp_path, load_config(), progress=lambda m: None)
+    a, b, c = load_candidates(tmp_path)[0]
+    assert all(x.confirmed and x.landing["x"] == 5.0 for x in (a, b, c))
+    assert a.result["stale"] and "stale" not in b.result and c.result is None
+    assert list(used.values()) == [(1.0, 2.0), (5.0, 2.0)]       # 2 個目は直した値で解析する

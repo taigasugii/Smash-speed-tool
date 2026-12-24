@@ -53,11 +53,12 @@ App.views.fastest = {
   // ---- ③ の結果（速い順）
   renderRanking(el) {
     const overlap = (a, b) => Number.isFinite(a.ci_low_kmh) && Number.isFinite(b.ci_high_kmh) ? a.ci_low_kmh <= b.ci_high_kmh : true;
-    const all = this.cands.filter((c) => c.result && c.result.kmh != null);
+    const stale = this.cands.filter((c) => c.stale);        // 位置やコート合わせを直した後、まだ解析していない
+    const all = this.cands.filter((c) => c.result && c.result.kmh != null && !c.stale);
     const done = all.filter((c) => c.result.kmh <= MAX_KMH).sort((a, b) => b.result.kmh - a.result.kmh);
     const odd = all.filter((c) => c.result.kmh > MAX_KMH).sort((a, b) => b.result.kmh - a.result.kmh);
-    const failed = this.cands.filter((c) => c.result && c.result.error);
-    if (!done.length && !failed.length && !odd.length) return;
+    const failed = this.cands.filter((c) => c.result && c.result.error && !c.stale);
+    if (!done.length && !failed.length && !odd.length && !stale.length) return;
     const top = done[0];
     // 95% の範囲が広い（初速の 4 割より広い）結果は、たまたま大きく出ただけのことがある
     const isWide = (R) => speedDoubt(R.kmh, R.ci_low_kmh, R.ci_high_kmh) === "wide";
@@ -69,7 +70,9 @@ App.views.fastest = {
         ${isWide(top.result) ? `<div class="callout warn" style="margin-top:8px">この 1 位は<b>はっきりしない値</b>です（95% の範囲が広く、実際はもっと遅いかもしれません）。${sure
           ? `範囲が狭い結果の中では、<b>${fmt(sure.t_onset, 2)} 秒の ${fmt(sure.result.kmh, 1)} km/h</b>（${fmt(sure.result.ci_low_kmh, 0)}〜${fmt(sure.result.ci_high_kmh, 0)} km/h）がいちばん速いです。`
           : "ほかの結果も範囲が広いので、「確認する」で打つ人の足元・着地点を直してから、もう一度 ③ を押してください。"}</div>` : ""}</div>` : ""}
-      <div style="overflow:auto"><table class="tbl"><thead><tr><th>順位</th><th></th><th>時刻</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">コマ</th><th class="r">ずれ px</th><th>打つ人・着地点</th><th></th></tr></thead><tbody></tbody></table></div>
+      ${stale.length ? `<div class="callout warn" style="margin-bottom:10px"><b>直した後、まだ解析していない候補（順位から外しています）</b>：${stale.map((c) =>
+        `${fmt(c.t_onset, 2)} 秒${c.result.kmh != null ? `（直す前は ${fmt(c.result.kmh, 0)} km/h）` : ""}`).join("、")}。下の「③」をもう一度押すと、直した値で解析します。</div>` : ""}
+      <div style="overflow:auto"><table class="tbl ${done.length ? "" : "hidden"}"><thead><tr><th>順位</th><th></th><th>時刻</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">コマ</th><th class="r">ずれ px</th><th>打つ人・着地点</th><th></th></tr></thead><tbody></tbody></table></div>
       ${top && done[1] && overlap(top.result, done[1].result) ? `<div class="callout warn" style="margin-top:10px">1 位と 2 位の 95% の範囲が重なっています。<b>差は誤差の範囲内</b>で、どちらが速いかははっきりしません（${fmt(top.t_onset, 2)} 秒と ${fmt(done[1].t_onset, 2)} 秒）。</div>` : ""}
       ${odd.length ? `<div class="callout bad" style="margin-top:10px"><b>ありえない速さになった候補（順位から外しました）</b>：${odd.map((c) => `${fmt(c.t_onset, 2)} 秒（${fmt(c.result.kmh, 0)} km/h）`).join("、")}。
         打つ人の足元・着地点がずれているか、使えたコマが少ない可能性があります。下の一覧の「確認する」で見直してから、もう一度 ③ を押してください。</div>` : ""}
@@ -98,15 +101,16 @@ App.views.fastest = {
         <div class="seg" id="flt"><button data-v="smash">スマッシュらしいもの</button><button data-v="ok">軌道が見つかったもの</button><button data-v="all">すべての打球音</button></div></div>
       <p class="desc">「詳しく解析する」に印をつけた候補だけを ③ で解析します。<b>確認する</b>を押すと、打つ人の足元と着地点を動画の上で確かめて直せます。</p>
       <div style="overflow:auto"><table class="tbl"><thead><tr><th>詳しく<br>解析する</th><th></th><th>時刻</th><th class="r">だいたいの<br>初速 km/h</th><th>状態</th><th></th></tr></thead><tbody></tbody></table></div>
-      <div class="row" style="margin-top:14px"><button class="btn primary big" id="run" ></button>
-        <span class="muted small">目安 約 <span id="eta"></span> 分。打つ人・着地点を確認していない候補は、推定値のまま解析します。</span></div></div>`);
+      <div class="row" style="margin-top:14px;flex-wrap:wrap"><button class="btn primary big" id="run"></button><button class="btn sm" id="again">済んだものもやり直す</button>
+        <span class="muted small"><span id="eta"></span>打つ人・着地点を確認していない候補は、推定値のまま解析します。</span></div></div>`);
     $$("#flt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.filter); b.onclick = () => { this.filter = b.dataset.v; go("fastest"); }; });
     // 印を付けたときは、画面を作り直さずに本数だけ直す
     const count = () => {
-      const n = this.cands.filter((c) => c.selected && c.status === "ok").length;
+      const sel = this.cands.filter((c) => c.selected && c.status === "ok"), n = sel.filter((c) => !c.result || c.stale).length, old = sel.length - n;
       $("#run", card).disabled = !n;
-      $("#run", card).textContent = `③ 選んだ ${n} 個を詳しく解析する`;
-      $("#eta", card).textContent = Math.max(1, Math.round(n * 20 / 60));
+      $("#run", card).textContent = n || !old ? `③ 選んだ ${n} 個を詳しく解析する` : "③ 選んだ候補はどれも解析済みです";
+      $("#again", card).classList.toggle("hidden", !old);
+      $("#eta", card).textContent = (n ? `目安 ${minutesText(n * 20 / 60)}。` : "") + (n && old ? `ほかの ${old} 個は解析済みです。` : "");
     };
     count();
     const tb = $("tbody", card);
@@ -116,7 +120,8 @@ App.views.fastest = {
         : [c.confirmed ? '<span class="badge ok">確認済み</span>' : "", c.doubtful ? `<span class="badge bad" title="${esc(c.note)}">推定が怪しい</span>` : "",
           c.smash_like ? '<span class="badge info">スマッシュらしい</span>' : '<span class="badge">スマッシュ以外かも</span>',
           !c.confirmed && c.hitter_source === "players" ? '<span class="badge" title="打った時の選手の立ち位置を、打つ人の足元に入れました">足元は選手の位置から</span>' : "",
-          c.result && c.result.kmh != null ? `<span class="badge ok">解析済み ${fmt(c.result.kmh, 0)} km/h</span>` : "",
+          c.stale ? '<span class="badge warn">直した後の解析がまだ</span>'
+            : c.result && c.result.kmh != null ? `<span class="badge ok">解析済み ${fmt(c.result.kmh, 0)} km/h</span>` : "",
           c.doubtful ? `<div class="muted small">${esc(c.note)}</div>` : ""].join(" ");
       const tr = h(`<tr><td><input type="checkbox" ${c.selected ? "checked" : ""} ${c.status === "ok" ? "" : "disabled"}></td>
         <td>${c.thumb_path ? `<img src="${fileUrl(c.thumb_path)}" style="width:160px;border-radius:6px;display:block">` : ""}</td>
@@ -127,7 +132,9 @@ App.views.fastest = {
       if (btn) btn.onclick = () => { this.editing = c.id; go("fastest"); };
       tb.appendChild(tr);
     }
-    $("#run", card).onclick = () => Task.start("batch_analyze", {}, (okk) => { toast(okk ? "詳しい解析が終わりました" : "一部の候補を解析できませんでした", okk ? "ok" : "bad"); Task.finished(true, "fastest"); }, "選んだ候補を詳しく解析しています");
+    const run = (all) => Task.start("batch_analyze", { all }, (okk) => { toast(okk ? "詳しい解析が終わりました" : "一部の候補を解析できませんでした", okk ? "ok" : "bad"); Task.finished(true, "fastest"); }, "選んだ候補を詳しく解析しています");
+    $("#run", card).onclick = () => run(false);
+    $("#again", card).onclick = () => run(true);
     stackOnPhone($("table", card));
     el.appendChild(card);
   },

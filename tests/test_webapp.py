@@ -1,6 +1,7 @@
 """GUI（ローカル Web アプリ）のサーバー側のテスト。"""
 
 import json
+import os
 from pathlib import Path
 import time
 
@@ -165,6 +166,22 @@ def test_fastest_smash_flow(client, session):
     assert c2["confirmed"] and c2["result"]["kmh"] == pytest.approx(75.0 * 3.6, rel=0.05)
     res = client.get("/api/result", query_string={"dir": c2["result"]["dir"]}).get_json()
     assert res["ok"] and res["row"]["speed_initial_mps"] == pytest.approx(75.0, rel=0.05)
+    # 済んだものはやり直さない。位置を直すと「直す前の値」になり、また解析できる（N36）
+    get = lambda: [x for x in client.get("/api/batch").get_json()["candidates"] if x["id"] == c["id"]][0]  # noqa: E731
+    assert not c2["stale"] and "解析済み" in client.post("/api/run/batch_analyze", json={}).get_json()["error"]
+    same = {"id": c["id"], "hitter": c2["hitter"], "landing": c2["landing"], "confirmed": True}
+    client.post("/api/batch/update", json=same)
+    assert not get()["stale"]
+    client.post("/api/batch/update", json={**same, "landing": {"x": c2["landing"]["x"], "y": c2["landing"]["y"] + 0.3}})
+    assert get()["stale"] and get()["result"]["kmh"] == c2["result"]["kmh"]
+    r = client.post("/api/run/batch_analyze", json={}).get_json()
+    assert r["ok"] and _wait(client, r["task"])["status"] == "done"
+    assert not get()["stale"]
+    cal = d / "calibration.json"                       # コートを合わせ直したら、前の結果は古い
+    before = cal.stat()
+    os.utime(cal, (time.time() + 60, time.time() + 60))
+    assert get()["stale"]
+    os.utime(cal, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
 def test_shot_labels_api(client, tmp_path):
