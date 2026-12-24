@@ -186,22 +186,34 @@ def consistency_section(shots: list[Shot], side_names: dict[str, str]) -> str:
 # =============================================================================
 # 基礎打ち（テンポ・続いた本数）
 # =============================================================================
+def streak_rows(iv: Any, streak_t: Iterable[float], streak_hits: Iterable[float]) -> list[dict[str, Any]]:
+    """続いた打ち合いごとの、始まりの時刻 ``t``・本数 ``n``・平均の打つ間隔 ``tempo``（間が少なければ None）。時刻の順。"""
+    ts, ns = np.asarray(list(streak_t), float), np.asarray(list(streak_hits), float)
+    order = np.argsort(ts, kind="stable")
+    ts, ns = ts[order], ns[order]
+    if not len(ts):
+        return []
+    which, dt = np.empty(0, int), np.empty(0)
+    if len(iv):
+        which = np.searchsorted(ts, iv["t"].to_numpy(float) + 2e-3, side="right") - 1
+        dt = iv["dt"].to_numpy(float)
+    return [{"t": float(ts[k]), "n": int(ns[k]),
+             "tempo": float(np.mean(dt[which == k])) if (which == k).sum() >= MIN_STREAK_INTERVALS else None}
+            for k in range(len(ts))]
+
+
 def drill_changes(iv: Any, streak_t: Iterable[float], streak_hits: Iterable[float]) -> dict[str, Any]:
     """基礎打ちの始めと終わりの比べ。``iv`` は打球の間の表（列 ``t, dt``。``drill.repair_intervals``）、``streak_t``・``streak_hits``
     は続いた打ち合いの始まりの時刻と本数。
 
     テンポは打ち合いごとの平均の間を、本数は（長いものが数本混ざるので）対数にして比べ、終わり / 始めの比にして返す。
     """
-    ts, ns = np.asarray(list(streak_t), float), np.asarray(list(streak_hits), float)
-    order = np.argsort(ts, kind="stable")
-    ts, ns = ts[order], ns[order]
+    rows = streak_rows(iv, streak_t, streak_hits)
     out: dict[str, Any] = {"tempo": None, "streak_hits": None}
-    if len(iv) and len(ts):
-        which = np.searchsorted(ts, iv["t"].to_numpy(float) + 2e-3, side="right") - 1
-        dt = iv["dt"].to_numpy(float)
-        rows = [(ts[k], float(np.mean(dt[which == k]))) for k in range(len(ts)) if (which == k).sum() >= MIN_STREAK_INTERVALS]
-        if rows:
-            out["tempo"] = compare_ends(*zip(*rows), n_compare=2)
+    tempo = [(x["t"], x["tempo"]) for x in rows if x["tempo"] is not None]
+    if tempo:
+        out["tempo"] = compare_ends(*zip(*tempo), n_compare=2)
+    ts, ns = np.array([x["t"] for x in rows]), np.array([x["n"] for x in rows], float)
     c = compare_ends(ts, np.log(np.maximum(ns, 1)), n_compare=2)
     if c is not None:
         c = {**c, **{k: float(math.exp(c[k])) for k in ("first", "last")},

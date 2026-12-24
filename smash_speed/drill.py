@@ -24,7 +24,7 @@ import pandas as pd
 
 from smash_speed.errors import AnalysisError
 from smash_speed.hits import Hit, find_hits, match_hits
-from smash_speed.session_change import drill_change_words, drill_changes
+from smash_speed.session_change import drill_change_words, drill_changes, streak_rows
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, ShotListOptions, TrackFilter, choose_tracknet,
                                    detect_all, hit_onsets, load_detections, one_per_frame, recorded_at, select_tracks,
                                    tracknet_detections, tracknet_hint)
@@ -1191,6 +1191,7 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
     # はじめと終わりの比べは、打ち合いごとの揺れより大きい変化だけを「変わった」と言う（session_change）
     stats["change"] = drill_changes(iv, seg.t_start, n)
     stats["trend_words"] = drill_change_words(stats["change"])
+    stats["streaks"] = streak_rows(iv, seg.t_start, n)          # 前回の同じ練習との比べに使う（session_compare）
     return stats
 
 

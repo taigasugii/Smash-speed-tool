@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from smash_speed.session_change import SPEED_TYPES, _usable, shot_consistency
+from smash_speed.session_compare import compare_with_previous
 from smash_speed.shot_patterns import shot_patterns
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
 
@@ -250,7 +251,8 @@ def _movement_html(movement: dict[str, Any] | None) -> str:
 
 def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rally] | None = None,
                   info: dict[str, Any] | None = None, movement: dict[str, Any] | None = None,
-                  drill: dict[str, Any] | None = None, court: dict[str, Any] | None = None) -> str:
+                  drill: dict[str, Any] | None = None, court: dict[str, Any] | None = None,
+                  previous: dict[str, Any] | None = None) -> str:
     """1 枚のまとめの HTML（1 つのファイルで完結する）。"""
     from smash_speed.rally_report import CSS, _drill_kind_label, _f, _recorded_at, _span, trend_svg
     from smash_speed.rally_stats import rally_stats
@@ -293,6 +295,10 @@ def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rall
             notes.append("着地点が片側の半分に集まっているので、半面の練習とみなし、失点と配球の偏りは見ていません")
         if info.get("calib_note"):
             notes.append(str(info["calib_note"]))
+    if previous:
+        body.append(f'<section><h2>前回の同じ練習（{escape(previous["date"])}）とくらべて</h2><ul>'
+                    + "".join(f"<li>{escape(w)}。</li>" for w in previous["words"])
+                    + '</ul><p class="note">この 2 回の差です。その日の調子や相手の違いも入ります。</p></section>')
     if drill and len(drill.get("trend") or []) >= 2:
         body.append('<section><h2>時間の中の変化</h2>' + trend_svg(drill["trend"], "streak_hits_median", "2 分ごとの続いた本数", "{:.0f}")
                     + "</section>")
@@ -329,6 +335,7 @@ def summary_for(dirs: list[Path], court: dict[str, Any] | None = None) -> str:
         if (d / DRILL_STATS_FILE).exists():
             found = True
             kw["drill"] = json.loads((d / DRILL_STATS_FILE).read_text(encoding="utf-8"))
+            kw["previous"] = compare_with_previous(d)
             videos.add(Path(kw["drill"]["video"]).name if kw["drill"].get("video") else "")
         if not found:
             raise AnalysisError(f"{d} に、ショットの一覧（{SHOTS_FILE}）も基礎打ちのまとめ（{DRILL_STATS_FILE}）もありません")
