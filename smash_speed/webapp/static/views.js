@@ -330,7 +330,10 @@ App.views.plane = {
       },
       onRect: async (rect) => { if (tool === "roi") { await App.save({ roi: rect.map((v) => Math.round(v)) }); tool = "none"; fv.mode = "click"; refresh(); fv.redraw(); } },
     });
-    const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), range: () => [st.start, st.end] });
+    // 手順 1 で探した打球音のうち、区間の中のもの。いちばん強い音を、打った瞬間とみなしてそこから始める
+    const hits = (st.onsets && st.onsets.video === App.meta.path ? st.onsets.rows : []).filter((r) => r[0] >= st.start && r[0] <= st.end);
+    const hit = hits.reduce((x, r) => (!x || r[1] > x[1] ? r : x), null);
+    const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), marks: () => hits, range: () => [st.start, st.end] });
 
     side.appendChild(h(`<div class="callout">シャトルは「打つ人の足元」と「着地点」を通る<b>縦の面</b>の中を飛ぶとして計算します。<br>動画を動かして、それぞれの位置を<b>床の上で</b>クリックしてください。</div>`));
     const card = h(`<div class="card"><h2>位置を決める</h2>
@@ -339,7 +342,7 @@ App.views.plane = {
         <button class="btn block" data-t="landing"></button>
       </div>
       <div class="row small" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" id="autohit">① を選手の立ち位置から入れる</button>
-        <span class="muted">打った瞬間のコマに動かしてから押します（数秒〜20 秒ほどかかります）</span></div>
+        <span class="muted">${hit ? "打った音の瞬間のコマを出しています。違っていれば、" : ""}打った瞬間のコマに動かしてから押します（数秒〜20 秒ほどかかります）</span></div>
       <div id="dia" style="margin-top:12px"></div>
       <details class="adv"><summary>数値で入力する（コート座標 m）</summary>
         <p class="muted small">原点はネット直下のコート中央、打つ人の側が x &lt; 0。</p>
@@ -393,7 +396,7 @@ App.views.plane = {
     $("#roiclr", roiCard).onclick = async () => { await App.save({ roi: null }); refresh(); fv.redraw(); };
     $("#next", card).onclick = () => (st.hitter && st.landing) ? go("analyze") : toast("2 か所とも決めてください", "bad");
     refresh(); await updateProj();
-    tl.seek(st.start != null ? +st.start : 0);
+    tl.seek(hit ? hit[0] : st.start != null ? +st.start : 0);
   },
 };
 

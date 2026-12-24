@@ -577,9 +577,44 @@ def get_state():
 
 @app.post("/api/state")
 def set_state():
-    S.state.update({k: _clean_path(v) for k, v in body().items()})
+    new = {k: _clean_path(v) for k, v in body().items()}
+    before = _smash_range(S.state)
+    S.state.update(new)
+    forgot = _forget_other_smash(new, before)
     S.save()
-    return ok(state=S.state)
+    return ok(state=S.state, forgot=forgot)
+
+
+# スマッシュ 1 本ごとに決めるもの（別のスマッシュを選んだら、決め直す）
+PER_SMASH = ("hitter", "landing", "impact_time")
+
+
+def _smash_range(st: dict[str, Any]) -> list[float] | None:
+    a, b = st.get("start"), st.get("end")
+    return [float(a), float(b)] if a is not None and b is not None and float(b) > float(a) else None
+
+
+def _forget_other_smash(new: dict[str, Any], before: list[float] | None) -> dict[str, None]:
+    """区間を別のスマッシュ（前の区間と重ならない所）に変えたら、前のスマッシュの打つ人・着地点・打点の時刻を消す。
+
+    ``placed_for`` は、打つ人・着地点を決めたときの区間。開始と終了は 1 つずつ変わるので、両方がそろうまで待つ。
+
+    Returns:
+        消したもの（画面の値も消すため）
+    """
+    st = S.state
+    if any(new.get(k) is not None for k in PER_SMASH):
+        st["placed_for"] = _smash_range(st)
+        return {}
+    if not {"start", "end"} & set(new) or all(st.get(k) is None for k in PER_SMASH):
+        return {}
+    st["placed_for"] = st.get("placed_for") or before
+    now = _smash_range(st)
+    if not now or not st["placed_for"] or (now[0] < st["placed_for"][1] and st["placed_for"][0] < now[1]):
+        return {}
+    forgot = {k: None for k in PER_SMASH if st.get(k) is not None}
+    st.update(forgot, placed_for=None)
+    return forgot
 
 
 @app.post("/api/pick")
@@ -748,7 +783,8 @@ def _probe_cached(path: str, fps: float | None) -> VideoMeta:
 PER_VIDEO: dict[str, Any] = {
     "start": None, "end": None, "shot": "", "hitter": None, "landing": None, "roi": None, "draft_points": {}, "draft_auto": {},
     "draft_skipped": [], "draft_hints": None, "calib_view": None, "last_result_ok": False, "last_result": None, "audio": None,
-    "capture_fps": None, "impact_method": None, "impact_time": None, "calib": None, "calib_video": None}
+    "capture_fps": None, "impact_method": None, "impact_time": None, "placed_for": None, "calib": None,
+    "calib_video": None}
 REMEMBERED_VIDEOS = 60
 
 

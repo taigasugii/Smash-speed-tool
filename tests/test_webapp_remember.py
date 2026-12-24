@@ -75,3 +75,27 @@ def test_a_broken_memory_file_is_ignored(client, tmp_path):
     client.post("/api/state", json={"start": 3.0})
     _open(client, tmp_path / "B.mp4")
     assert _open(client, tmp_path / "A.mp4")["state"]["start"] == 3.0
+
+
+def test_another_smash_forgets_the_old_positions(client, tmp_path):
+    """別のスマッシュを選んだら、前のスマッシュの打つ人・着地点を使わない。区間を少し直しただけなら残す（N39）。"""
+    _open(client, tmp_path / "A.mp4")
+    post = lambda **s: client.post("/api/state", json=s).get_json()  # noqa: E731
+    spot = {"hitter": {"x": -5, "y": 1}, "landing": {"x": 5, "y": 1}}
+    post(start=10.0, end=12.0)
+    assert post(**spot)["forgot"] == {}
+    s = post(start=9.5)                                  # 少し直す
+    assert s["forgot"] == {} and s["state"]["hitter"] == spot["hitter"]
+    s = post(end=11.5)
+    assert s["forgot"] == {} and s["state"]["landing"] == spot["landing"]
+    s = post(start=100.0)                                # 別のスマッシュ：終了を決めるまでは消さない
+    assert s["forgot"] == {} and s["state"]["hitter"]
+    s = post(end=102.0)
+    assert s["forgot"] == {"hitter": None, "landing": None} and s["state"]["hitter"] is None and s["state"]["landing"] is None
+    post(**spot)
+    assert post(end=30.0, start=28.0)["state"]["landing"] is None      # 1 回で変えても同じ
+    # 前の版で決めた位置（いつの区間のものか書いていない）は、変える前の区間のものとみなす
+    server.S.state.update(start=1.0, end=2.0, **spot)
+    server.S.state.pop("placed_for", None)
+    assert post(shot="x")["state"]["hitter"] and post(start=1.2)["state"]["hitter"]
+    assert post(start=50.0, end=52.0)["state"]["hitter"] is None

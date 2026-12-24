@@ -58,7 +58,15 @@ const App = {
   opening: null,     // 起動したときに開き直している動画（開き終わると null）
   remote: false,     // この PC 以外の端末（スマホなど）から使っている
   run: null,         // つながっているアプリの印（アプリを開き直すと変わる）
-  async save(patch) { Object.assign(this.state, patch); await api.post("/api/state", patch); refreshNav(); },
+  async save(patch) { 
+    Object.assign(this.state, patch);
+    const r = await api.post("/api/state", patch), gone = r.forgot || {};
+    if (Object.keys(gone).length) {
+      Object.assign(this.state, gone);
+      toast("別のスマッシュを選んだので、打つ人と着地点は手順 3 で決め直してください");
+    }
+    refreshNav();
+  },
 };
 
 /** 別のタブ・別の端末で動画が変わったことを上の帯に出し、どちらの動画で続けるかを選んでもらう。同じ動画に戻っていたら消す。 */
