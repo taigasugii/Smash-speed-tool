@@ -1102,7 +1102,7 @@ def home_status() -> dict[str, Any]:
     v = S.state.get("video")
     if S.meta is None or not v:
         return out
-    stem = Path(v).stem
+    stem = _name()
     out["video"] = Path(v).name
     out["other_name"] = stem if stem != Path(v).stem else None   # 同じ名前の別の動画の結果がある
     cam = load_camera()

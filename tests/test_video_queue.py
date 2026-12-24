@@ -269,3 +269,22 @@ def test_moved_or_copied_video_keeps_its_outputs(tmp_path):
     (s / vq.SHOTS_DONE).write_text(json.dumps({"video": str(tmp_path / "old" / "IMG_1.mp4"), "n_frames": 10, "start_s": 0, "end_s": 0.3}),
                                    encoding="utf-8")
     assert vq.output_name(a, out) == "IMG_1"
+
+
+def test_home_does_not_show_the_result_of_the_other_video(client, tmp_path):
+    from smash_speed.webapp import server
+
+    out = tmp_path / "out"
+    a, b = _video(tmp_path / "phone1" / "IMG_1.mp4", 90), _video(tmp_path / "phone2" / "IMG_1.mp4", 40)
+    d = vq.drill_dir(out, "IMG_1")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(a), "n_frames": 90, "n_hits": 7}), encoding="utf-8")
+    assert client.post("/api/video", json={"path": str(a)}).get_json()["ok"]
+    h = client.get("/api/home").get_json()
+    assert h["drill"]["done"] and h["other_name"] is None
+    r = client.post("/api/video", json={"path": str(b)}).get_json()
+    assert r["ok"] and r["state"]["calib"].endswith("IMG_1~2_calibration.json")
+    h = client.get("/api/home").get_json()
+    assert not h["drill"]["done"] and h["other_name"] == "IMG_1~2"
+    assert not client.get("/api/drill").get_json()["done"]
+    server.S.cap.release()
