@@ -445,12 +445,17 @@ App.views.result = {
     const R = r.row;
     const ciOk = R.speed_initial_ci_low_kmh != null;
     const quality = [];
+    const doubt = speedDoubt(R.speed_initial_kmh, R.speed_initial_ci_low_kmh, R.speed_initial_ci_high_kmh);
+    if (doubt === "odd") quality.push(["bad", `初速 ${fmt(R.speed_initial_kmh, 0)} km/h は<b>ありえない速さ</b>なので、使わないでください。シャトルではない物を追ったか、打つ人の足元・着地点がずれています。手順 3 を見直してから、もう一度解析してください`]);
+    else if (doubt === "wide") quality.push(["warn", ciOk
+      ? `初速が<b>はっきりしません</b>（95% の範囲が ${fmt(R.speed_initial_ci_low_kmh, 0)}〜${fmt(R.speed_initial_ci_high_kmh, 0)} km/h と広い）。打つ人の足元・着地点を直すと、狭くなることがあります`
+      : "初速がどのくらい確かかを求められませんでした。目安として見てください"]);
     if (R.rms_px > 10) quality.push(["bad", "画面上のずれが大きい（" + fmt(R.rms_px, 1) + " px）。シャトルの検出かコートの合わせ込みを確認してください"]);
     else if (R.rms_px > 4) quality.push(["warn", "画面上のずれがやや大きい（" + fmt(R.rms_px, 1) + " px）"]);
     else quality.push(["ok", "画面上のずれは小さい（" + fmt(R.rms_px, 1) + " px）"]);
     if (R.n_frames_used < 6) quality.push(["bad", `使えたコマが ${R.n_frames_used} 個と少ない。手順 3 の「打つ人の足元」「着地点」を正確に指定し直すか、「検出する範囲」で打った後にシャトルが飛ぶ範囲を囲むと拾いやすくなります`]);
     else quality.push(["ok", `${R.n_frames_used} コマを使って計算`]);
-    const impName = IMPACT_NAMES[R.impact_method] || R.impact_method;
+    const impName = esc(IMPACT_NAMES[R.impact_method] || R.impact_method);
     quality.push([R.impact_method === "audio" || R.impact_method === "manual" ? "ok" : "warn", `打った瞬間は「${impName}」から推定（±${fmt(R.impact_sigma_s * 1000, 1)} ms）`]);
 
     el.appendChild(h(`<div class="kpis">
@@ -461,7 +466,7 @@ App.views.result = {
       <div class="kpi"><div class="l">飛行時間・距離</div><div class="v">${fmt(R.flight_time_s, 3)}<small>秒</small></div><div class="s">${fmt(R.path_length_m, 2)} m を飛行</div></div></div>`));
     const q = h(`<div class="card" style="margin-top:16px"><h2>結果の信頼性</h2><div class="stack" style="margin-top:8px"></div>
       <p class="muted small" style="margin:10px 0 0">参考：単純に 2 コマの間の距離から計算すると ${fmt(R.naive_first_interval_kmh, 1)} km/h（低い fps ほど実際より小さく出ます）。</p></div>`);
-    for (const [k, t] of quality) $(".stack", q).appendChild(h(`<div class="row"><span class="badge ${k}">${k === "ok" ? "✓ 良好" : k === "warn" ? "注意" : "要確認"}</span><span>${esc(t)}</span></div>`));
+    for (const [k, t] of quality) $(".stack", q).appendChild(h(`<div class="row"><span class="badge ${k}">${k === "ok" ? "✓ 良好" : k === "warn" ? "注意" : "要確認"}</span><span>${t}</span></div>`));
     for (const l of r.log) $(".stack", q).appendChild(h(`<div class="row"><span class="badge">メモ</span><span class="muted">${esc(l)}</span></div>`));
     el.appendChild(q);
     const figs = [["image_fit", "画面上の当てはめ"], ["speed_time", "速さの変化"], ["trajectory", "飛んだ軌道（横・上から）"], ["overlay", "結果を描き込んだ動画"]].filter(([k]) => r.files[k]);
@@ -496,7 +501,7 @@ App.views.list = {
     for (const R of rows) {
       const what = R.kind === "drill"
         ? [R.label, R.n != null ? `${R.n} 本` : "", R.longest ? `最長 ${R.longest} 本続いた` : ""]
-        : [R.n != null ? `${R.n} 本` : "", R.n_rallies != null ? `ラリー ${R.n_rallies} 回` : "", R.fastest ? `最高 ${fmt(R.fastest, 0)} km/h` : ""];
+        : [R.n != null ? `${R.n} 本` : "", R.n_rallies != null ? `ラリー ${R.n_rallies} 回` : "", R.fastest ? `スマッシュの最高 ${fmt(R.fastest, 0)} km/h` : ""];
       const tr = h(`<tr><td><b>${esc(R.name)}</b>${R.video_exists ? "" : `<div class="muted small">動画が元の場所にありません</div>`}</td>
         <td>${R.kind === "drill" ? "基礎打ち" : "ショットの一覧"}</td><td>${esc(what.filter(Boolean).join("・"))}</td>
         <td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td>
@@ -519,9 +524,10 @@ App.views.list = {
     for (const R of r.rows) {
       const ci = R.speed_initial_ci_low_kmh != null ? `${fmt(R.speed_initial_ci_low_kmh, 0)}–${fmt(R.speed_initial_ci_high_kmh, 0)}` : "—";
       const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
+      const doubt = { odd: ' <span class="badge bad">ありえない速さ</span>', wide: ` <span class="badge warn">${R.speed_initial_ci_low_kmh == null ? "確かさ不明" : "幅が広い"}</span>`, "": "" }[speedDoubt(R.speed_initial_kmh, R.speed_initial_ci_low_kmh, R.speed_initial_ci_high_kmh)];
       // まとめて解析したスマッシュは名前が「smash_01_2.1s」なので、どの動画のものか（入っているフォルダ）も出す
       const from = (/[\\/]([^\\/]+)_smashes[\\/]/.exec(R.dir || "") || [])[1];
-      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r" data-l="初速 km/h"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r" data-l="95% の範囲">${ci}</td><td class="r" data-l="平均 km/h">${fmt(R.speed_mean_path_kmh, 1)}</td>
+      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r" data-l="初速 km/h"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r" data-l="95% の範囲">${ci}${doubt}</td><td class="r" data-l="平均 km/h">${fmt(R.speed_mean_path_kmh, 1)}</td>
         <td class="r inl" data-l="fps">${fmt(R.capture_fps, 0)}</td><td class="inl" data-l="打点">${esc(IMPACT_NAMES[R.impact_method] || R.impact_method || "")}</td><td class="r inl" data-l="ずれ px"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
       tr.onclick = () => go("result", { dir: R.dir });
       tb.appendChild(tr);

@@ -1703,7 +1703,7 @@ def sessions():
                        label=drill.DRILL_KINDS.get(st.get("kind")))
         else:
             row.update(n=info.get("n_hits"), n_rallies=info.get("n_rallies"),
-                       fastest=max((t["max_kmh"] for t in (info.get("by_type") or {}).values() if t.get("max_kmh")), default=None))
+                       fastest=((info.get("by_type") or {}).get("smash") or {}).get("max_kmh"))    # ほかの種類の最高は、見つけまちがいが多い
         rows.append(row)
     return ok(rows=sorted(rows, key=lambda r: -r["mtime"]))
 

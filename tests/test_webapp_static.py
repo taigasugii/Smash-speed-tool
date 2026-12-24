@@ -99,3 +99,12 @@ def test_a_finished_task_does_not_take_over_another_screen():
     for name in ("drill.js", "fastest.js", "form.js", "queue.js", "shots.js"):
         for k in re.finditer(r"Task\.start\(.*?\n    [};]", _js(name), re.S):
             assert not re.search(r"[^.]go\(", k[0].split("okk) =>", 1)[-1].split("onclick", 1)[0]), (name, k[0][:300])
+
+
+def test_impossible_speed_limit_is_the_same_everywhere():
+    """ありえない速さの境目は 1 つ。結果の画面・一覧・いちばん速いスマッシュが同じ決まりを使う（N25）。"""
+    from smash_speed.batch import MAX_PLAUSIBLE_KMH
+
+    assert float(re.search(r"const MAX_KMH = (\d+);", _js("core.js"))[1]) == MAX_PLAUSIBLE_KMH
+    assert "MAX_KMH =" not in _js("fastest.js") and "speedDoubt(" in _js("fastest.js")
+    assert _js("views.js").count("speedDoubt(R.speed_initial_kmh") == 2

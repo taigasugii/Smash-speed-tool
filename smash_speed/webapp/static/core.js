@@ -453,6 +453,15 @@ function uploadVideo() {
 /** 開いている動画のコマの画像の番地（動画の印を付ける。付けないと、前に開いた動画のコマをブラウザが使い回す）。 */
 const frameUrl = (i, w) => `/api/frame?i=${i}&w=${w}&v=${App.meta ? App.meta.tag : ""}`;
 
+const MAX_KMH = 450;  // これより速い結果はありえないとみなす（batch.MAX_PLAUSIBLE_KMH と同じ）
+
+/** 初速をそのまま信じてよいか。"odd"（ありえない速さ）・"wide"（95% の範囲が初速の 4 割より広いか、出せない）・""（よい）。 */
+function speedDoubt(kmh, low, high) {
+  if (kmh == null) return "";
+  if (kmh > MAX_KMH) return "odd";
+  return low == null || high == null || !Number.isFinite(low) || high - low > 0.4 * kmh ? "wide" : "";
+}
+
 /** 入れた数を読む（全角・「12.3 秒」も）。空なら null、読めなければ NaN。 */
 function typedNumber(s) {
   const t = String(s).normalize("NFKC").trim().replace(/\s*(秒|s|fps)$/i, "");

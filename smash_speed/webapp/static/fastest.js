@@ -53,7 +53,6 @@ App.views.fastest = {
   // ---- ③ の結果（速い順）
   renderRanking(el) {
     const overlap = (a, b) => Number.isFinite(a.ci_low_kmh) && Number.isFinite(b.ci_high_kmh) ? a.ci_low_kmh <= b.ci_high_kmh : true;
-    const MAX_KMH = 450;  // これより速い結果はありえないので、順位から外す（batch.MAX_PLAUSIBLE_KMH と同じ）
     const all = this.cands.filter((c) => c.result && c.result.kmh != null);
     const done = all.filter((c) => c.result.kmh <= MAX_KMH).sort((a, b) => b.result.kmh - a.result.kmh);
     const odd = all.filter((c) => c.result.kmh > MAX_KMH).sort((a, b) => b.result.kmh - a.result.kmh);
@@ -61,7 +60,7 @@ App.views.fastest = {
     if (!done.length && !failed.length && !odd.length) return;
     const top = done[0];
     // 95% の範囲が広い（初速の 4 割より広い）結果は、たまたま大きく出ただけのことがある
-    const isWide = (R) => !(R.ci_low_kmh != null && Number.isFinite(R.ci_low_kmh)) || (R.ci_high_kmh - R.ci_low_kmh) > 0.4 * R.kmh;
+    const isWide = (R) => speedDoubt(R.kmh, R.ci_low_kmh, R.ci_high_kmh) === "wide";
     const sure = top && isWide(top.result) ? done.find((c) => !isWide(c.result)) : null;
     const card = h(`<div class="card"><h2>③ 詳しく解析した結果（速い順）</h2>
       ${top ? `<div class="hero-num" style="margin:8px 0 12px"><span class="muted small">いちばん速いスマッシュ</span>
