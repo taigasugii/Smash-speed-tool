@@ -233,14 +233,19 @@ App.views.clip = {
         「区間にする」を押すと、その音の少し前から 2 秒を区間にします。</p>
       <div class="row"><button class="btn" id="find">打球音を探す</button>
       <label class="small muted">強さ <input class="input num" id="mins" value="20" style="width:64px;height:30px"> 以上</label></div>
+      <div class="seg" id="osort" style="margin-top:10px"><button data-v="strong">強い順</button><button data-v="time">時刻順</button></div>
       <div class="onsets" id="list" style="margin-top:10px"></div></div>`);
     side.appendChild(ons);
     const fill = () => {
       const list = $("#list", ons); list.innerHTML = "";
       const rows = onsetRows().filter((r) => r[1] >= minS());
+      const sort = this.osort || (rows.length > 30 ? "strong" : "time");     // 多いときは、スマッシュらしい強い音から
+      $$("#osort button", ons).forEach((b) => { b.classList.toggle("on", b.dataset.v === sort); b.onclick = () => { this.osort = b.dataset.v; fill(); }; });
+      $("#osort", ons).classList.toggle("hidden", !rows.length);
       if (!rows.length) { list.innerHTML = `<div class="muted small" style="padding:10px">まだありません</div>`; return; }
-      const mx = Math.max(...rows.map((r) => r[1]));
-      for (const [t, s] of rows) {
+      const mx = rows.reduce((x, r) => Math.max(x, r[1]), 1);
+      if (sort === "strong") rows.sort((a, b) => b[1] - a[1]);
+      const add = ([t, s]) => {
         const o = h(`<div class="o"><span>${t.toFixed(2)} s</span><span style="width:110px"><div class="bar" style="width:${(100 * s / mx).toFixed(0)}%"></div></span><button class="btn sm">区間にする</button></div>`);
         o.onclick = () => tl.seek(t - 0.3);
         $("button", o).onclick = async (e) => {
@@ -250,7 +255,15 @@ App.views.clip = {
           tl.seek(st.start);
         };
         list.appendChild(o);
-      }
+      };
+      const more = (n) => {
+        rows.slice(n, n + 30).forEach(add);
+        if (n + 30 >= rows.length) return;
+        const b = h(`<button class="btn sm block ghost">続きを出す（残り ${rows.length - n - 30} 個）</button>`);
+        b.onclick = () => { b.remove(); more(n + 30); };
+        list.appendChild(b);
+      };
+      more(0);
       tl.draw();
     };
     $("#mins", ons).oninput = fill;

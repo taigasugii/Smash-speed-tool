@@ -170,3 +170,13 @@ def test_menu_keeps_developer_screens_apart():
     assert dev == [list(parts)[-1]] and parts[dev[0]] == ["posejoints", "tools", "agent"]
     ids = sum(parts.values(), [])
     assert len(ids) == len(set(ids)) == 17
+
+
+def test_long_videos_get_a_zoomed_timeline():
+    """長い動画には広げた時間軸も出し、2 本とも同じ描き方・なぞり方をする。打球音の一覧は一度に全部は出さない（N38）。"""
+    view = (STATIC / "frameview.js").read_text(encoding="utf-8")
+    body = view[view.index("class Timeline {"):]
+    assert "this.strip(this.canvas, 0, this.dur)" in body and "this.strip(this.zoom, this.z0, this.z0 + ZOOM_S)" in body
+    assert "for (const c of [this.canvas, this.zoom])" in body
+    clip = (STATIC / "views.js").read_text(encoding="utf-8")
+    assert "rows.slice(n, n + 30).forEach(add)" in clip
