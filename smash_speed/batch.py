@@ -18,10 +18,14 @@
 from __future__ import annotations
 
 import json
+import queue
+import re
 import subprocess
+import threading
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import IO, Any, Callable, Iterator
 
 import cv2
 import numpy as np
@@ -34,7 +38,7 @@ from smash_speed.detection.baseline import BaselineParams, detect_frames
 from smash_speed.errors import AnalysisError
 from smash_speed.geometry import FlightPlane
 from smash_speed.physics import FitOptions, Observations, PhysicsParams, fit_trajectory, simulate_until_ground
-from smash_speed.video_io import VideoMeta, extract_audio, find_tool, load_wav, probe
+from smash_speed.video_io import VideoMeta, check_video, extract_audio, find_tool, load_wav, probe
 
 CANDIDATES_FILE = "candidates.json"
 
@@ -117,11 +121,17 @@ def _stream(meta: VideoMeta, width: int, cfg: dict[str, Any] | None, start_s: fl
     i1 = len(ts) - 1 if end_s is None else min(len(ts) - 1, int(np.searchsorted(ts, end_s, side="right")))
     # 途中から読む（-ss）と、動画によってはフレーム番号が 1 つずれる（先頭のフレームの時刻が不規則な動画など）。
     # 縮小しながらの読み込みは実時間の数倍速いので、いつも先頭から読み、i0 より前は捨てる
-    cmd = [find_tool("ffmpeg", cfg), "-v", "error", "-nostdin", "-i", str(meta.path),
-           "-vf", f"scale={w}:{h}:flags=area", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]
+    # 壊れた所のコマは抜けて出てくるので、番号は数えるだけでなく、showinfo が書く各コマの時刻で確かめる
+    cmd = [find_tool("ffmpeg", cfg), "-v", "info", "-nostats", "-hide_banner", "-nostdin", "-copyts", "-i", str(meta.path),
+           "-vf", f"scale={w}:{h}:flags=area,showinfo=checksum=0", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]
     n = w * h * channels
     shape = (h, w) if channels == 1 else (h, w, channels)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=n * 4)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=n * 4)
+    times: queue.Queue[float | None] = queue.Queue()   # None は出力の終わり
+    timed = True
+    log = threading.Thread(target=_read_frame_times, args=(proc.stderr, times), daemon=True)
+    log.start()
+    raw = ts / meta.time_scale + meta.pts_offset_s  # ファイルの中の時刻
     k = 0
     try:
         while True:
@@ -130,6 +140,15 @@ def _stream(meta: VideoMeta, width: int, cfg: dict[str, Any] | None, start_s: fl
                 break
             if k >= len(ts):
                 break
+            t = times.get() if timed else None
+            timed = t is not None
+            if t is not None and abs(t - raw[k]) > 0.5 * _step(raw, k):
+                j = int(np.argmin(np.abs(raw - t)))
+                if j < k:
+                    continue
+                k = j
+                if k > i1:
+                    break
             if k >= i0:
                 yield k, float(ts[k]), np.frombuffer(buf, np.uint8).reshape(shape)
             if k >= i1:
@@ -139,6 +158,32 @@ def _stream(meta: VideoMeta, width: int, cfg: dict[str, Any] | None, start_s: fl
         proc.stdout.close()
         proc.kill()
         proc.wait()
+        log.join(timeout=5)
+        proc.stderr.close()
+
+
+def _step(ts: np.ndarray, k: int) -> float:
+    """コマ k の前後のコマとの間隔の小さい方 [s]。"""
+    gaps = [ts[k] - ts[k - 1]] if k > 0 else []
+    if k + 1 < len(ts):
+        gaps.append(ts[k + 1] - ts[k])
+    return float(min(gaps)) if gaps else float("inf")
+
+
+def _read_frame_times(stream: IO[bytes], out: queue.Queue[float | None]) -> None:
+    """ffmpeg の showinfo の行から、コマごとの時刻 [s] を ``out`` に入れ、終わりに None を入れる。
+
+    ``pts_time`` は有効数字 6 桁なので長い動画では足りない。整数の ``pts`` と時刻の単位から求める。
+    """
+    base = 0.0
+    for line in stream:
+        if b"showinfo" not in line:
+            continue
+        if m := re.search(rb"config in time_base: (\d+)/(\d+)", line):
+            base = float(Fraction(int(m[1]), int(m[2])))
+        elif m := re.search(rb" n: *\d+ pts: *(-?\d+) ", line):
+            out.put(int(m[1]) * base)
+    out.put(None)
 
 
 # =============================================================================
@@ -351,6 +396,7 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
     (out / "thumbs").mkdir(parents=True, exist_ok=True)
     (out / "det").mkdir(parents=True, exist_ok=True)
     meta = probe(o.video, o.capture_fps, cfg)
+    check_video(meta, progress)
     camera, _ = load_calibration(o.calib)
     camera = _camera_for_video(camera, meta)
     if not meta.has_audio and o.audio is None:
