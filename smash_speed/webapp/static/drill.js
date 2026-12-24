@@ -201,7 +201,7 @@ App.views.drill = {
     const show = (i) => {
       k = Math.min(frames.length - 1, Math.max(0, i));
       const [f, t, x, y] = frames[k];
-      img.src = `/api/frame?i=${f}&w=1280`;
+      img.src = frameUrl(f, 1280);
       sl.value = k;
       now.classList.toggle("hidden", x == null);
       if (x != null) { now.setAttribute("cx", x); now.setAttribute("cy", y); }

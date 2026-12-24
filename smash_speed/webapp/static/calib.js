@@ -217,7 +217,7 @@ App.views.calib = {
         <div class="row" style="margin-top:8px" id="ans"></div></div>
       <div class="card"><h2>動画の様子（参考）</h2><p class="desc">この映像と見比べて選んでください。</p><img id="thumb" style="width:100%;border-radius:8px"></div></div>`);
     this.el.appendChild(card);
-    $("#thumb", card).src = `/api/frame?i=${nearestFrame(App.state.start ?? 0)}&w=960`;
+    $("#thumb", card).src = frameUrl(nearestFrame(App.state.start ?? 0), 960);
     const draw = () => {
       let s = `<svg class="court-pick" viewBox="0 0 ${Wpx} ${Hpx}" xmlns="http://www.w3.org/2000/svg">
         <rect class="zone" x="0" y="0" width="${Wpx}" height="${Hpx}" data-z="out" fill="#f8fafc"/>

@@ -55,7 +55,7 @@ class FrameView {
       if (this.want !== i) this._load();
     };
     img.onerror = () => { this.loading = false; };
-    img.src = `/api/frame?i=${i}&w=${w}`;
+    img.src = frameUrl(i, w);
   }
 
   /** コマの代わりに画像を出す（null でコマに戻す）。拡大している位置はそのまま。 */
