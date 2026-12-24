@@ -212,3 +212,22 @@ def test_pc_stays_awake_only_while_running_and_only_when_chosen(client, monkeypa
 def test_windows_accepts_the_stay_awake_request():
     assert server._stay_awake(True)
     assert server._stay_awake(False)
+
+
+def test_only_extracted_audio_can_be_cleared(client, tmp_path):
+    """消すのは解析が取り出した音だけ。結果・ラベル・ほかの音・保存先の外には触らない。処理の間は消さない（N10）。"""
+    out = tmp_path / "out"
+    keepers = [out / "A_shots" / "shots.csv", out / "A_calibration.json", out / "synthetic_80mps" / "synthetic.wav", tmp_path / "audio.wav"]
+    wavs = [out / "A_shots" / "audio.wav", out / "drills" / "B" / "audio.wav"]
+    for p in keepers + wavs:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * 100)
+    g = client.get("/api/storage").get_json()
+    assert (g["total"], g["audio"], g["n_audio"]) == (500, 200, 2)
+    t = server.start_task("解析中", [_sleep()])
+    assert client.post("/api/storage/clear_audio").status_code == 409 and all(p.exists() for p in wavs)
+    t.cancel()
+    _wait(lambda: t.status != "running")
+    r = client.post("/api/storage/clear_audio").get_json()
+    assert (r["n"], r["freed"]) == (2, 200)
+    assert all(p.exists() for p in keepers) and not any(p.exists() for p in wavs)

@@ -549,11 +549,29 @@ App.views.tools = {
 // =====================================================================
 App.views.settings = {
   title: "設定",
+  async storage(card) {
+    const r = await api.get("/api/storage");
+    if (!r.ok) { $("#st-msg", card).textContent = r.error; return; }
+    const size = (b) => b >= 1e9 ? `${fmt(b / 1e9, 1)} GB` : `${fmt(b / 1e6, 0)} MB`;
+    $("#st-msg", card).innerHTML = `全部で <b>${size(r.total)}</b>。` + (r.n_audio
+      ? `そのうち <b>${size(r.audio)}</b> は、解析のときに動画から取り出した音（${r.n_audio} 個）です。消しても結果は変わらず、次に解析するときに作り直されます。`
+      : "消してよい音のファイルはありません。");
+    if (!r.n_audio) return;
+    const b = card.appendChild(h(`<button class="btn sm" style="margin-top:10px">音のファイルを消す（${size(r.audio)}）</button>`));
+    b.onclick = async () => {
+      if (!confirm(`解析のときに取り出した音のファイル ${r.n_audio} 個（${size(r.audio)}）を消しますか？\n元には戻せませんが、結果・コート合わせ・動画はそのまま残ります。`)) return;
+      const d = await api.post("/api/storage/clear_audio");
+      toast(d.ok ? `${d.n} 個（${size(d.freed)}）を消しました` : d.error, d.ok ? "ok" : "bad");
+      b.remove();
+      this.storage(card);
+    };
+  },
   async render(el) {
     const c = h(`<div class="card"><h2>保存先と詳細設定</h2><div class="stack" style="margin-top:10px"></div></div>`);
     $(".stack", c).appendChild(pathField("結果の保存先フォルダ", "out_root", "dir"));
     $(".stack", c).appendChild(pathField("上書き用の設定ファイル（YAML・任意）", "config", "file", { label: "YAML", pattern: "*.yaml" }));
     el.appendChild(c);
+    this.storage(el.appendChild(h(`<div class="card"><h2>保存先の大きさ</h2><p class="desc" id="st-msg" style="margin:0">調べています…</p></div>`)));
     el.appendChild(h(`<div class="card"><h2>詳細設定について</h2>
       <p class="desc">終端速度・シャトル検出の感度などは YAML ファイルで変えます。<code>configs/default.yaml</code> は直接書き換えず、変えたい項目だけを書いたファイルを作って上で指定してください。</p>
       <pre class="mono" style="background:#f6f8fa;padding:10px;border-radius:8px;margin:0">physics:

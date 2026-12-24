@@ -307,7 +307,7 @@ def _unexpected(e: Exception):
 
 
 # 開いている動画と関係のない操作（画面の動画が古くても断らない）
-ANY_VIDEO = ("/api/video", "/api/open", "/api/pick", "/api/upload", "/api/task", "/api/shutdown", "/api/agent", "/api/history",
+ANY_VIDEO = ("/api/video", "/api/open", "/api/pick", "/api/upload", "/api/task", "/api/storage", "/api/shutdown", "/api/agent", "/api/history",
              "/api/run/queue")
 
 
@@ -1276,6 +1276,42 @@ def synth_info():
                    roi=None, impact_method="auto")
     S.save()
     return ok(info=info)
+
+
+# =============================================================================
+# 保存先の大きさ
+# =============================================================================
+AUDIO_FILE = "audio.wav"     # 解析が動画から取り出した音。解析のたびに作り直すので、消しても結果は変わらない
+
+
+def _audio_files() -> list[Path]:
+    root = out_root()
+    return [p for p in root.rglob(AUDIO_FILE) if p.is_file() and not p.is_symlink()] if root.is_dir() else []
+
+
+@app.get("/api/storage")
+def storage():
+    """保存先の大きさと、消してよい音のファイル（``audio.wav`` だけ）の大きさ。"""
+    root = out_root()
+    total = sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) if root.is_dir() else 0
+    wavs = _audio_files()
+    return ok(total=total, audio=sum(p.stat().st_size for p in wavs), n_audio=len(wavs), dir=str(root))
+
+
+@app.post("/api/storage/clear_audio")
+def clear_audio():
+    """解析が取り出した音のファイルを消す（画面で確かめてから呼ぶ）。結果・コート合わせ・ラベル・動画には触らない。"""
+    if busy():
+        return err(BUSY_MESSAGE, 409)
+    n = freed = 0
+    for p in _audio_files():
+        try:
+            size = p.stat().st_size
+            p.unlink()
+        except OSError:          # 再生中など
+            continue
+        n, freed = n + 1, freed + size
+    return ok(n=n, freed=freed)
 
 
 # =============================================================================
