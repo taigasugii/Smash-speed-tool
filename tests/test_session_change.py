@@ -10,14 +10,14 @@ from smash_speed.session_change import (change_words, compare_ends, consistency_
 from smash_speed.shots import Shot
 
 
-def _shots(speeds, kind="smash", side="h", angle=-8.0, sd_angle=2.0, seed=0, ci=5.0):
+def _shots(speeds, kind="smash", side="h", angle=-8.0, sd_angle=2.0, seed=0, ci=5.0, conf=0.7):
     rng = np.random.default_rng(seed)
     out = []
     for i, v in enumerate(speeds):
         a = np.radians(angle + rng.normal(0, sd_angle))
         ms = v / 3.6
         out.append(Shot(t_hit_s=10.0 * i, side=side, shot_type=kind, speed_kmh=float(v),
-                        speed_ci_low_kmh=v - ci, speed_ci_high_kmh=v + ci,
+                        speed_ci_low_kmh=v - ci, speed_ci_high_kmh=v + ci, confidence=conf,
                         v0_x_mps=ms * np.cos(a), v0_y_mps=0.0, v0_z_mps=ms * np.sin(a)))
     return out
 
@@ -78,7 +78,7 @@ def test_words_say_what_could_not_be_seen():
 
 def test_shot_consistency_skips_bad_fits_and_noisy_types():
     good = _shots([200 + i % 7 for i in range(20)])
-    bad = _shots([600.0] * 3) + _shots([200.0] * 3, ci=150.0)
+    bad = _shots([600.0] * 3) + _shots([200.0] * 3, ci=150.0, conf=0.2)
     net = _shots([20.0] * 20, kind="net")
     r = shot_consistency(good + bad + net)
     assert [(x["type"], x["n"]) for x in r] == [("smash", 20)]

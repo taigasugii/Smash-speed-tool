@@ -1,0 +1,72 @@
+"""初速の 95% の範囲と、確かさ（ROADMAP P11）。
+
+当てはめの誤差（ヤコビアン）だけから出した範囲は、本当の初速をほとんど含まない（合成で 1〜3 割）。画像の上の揺れのほかに、
+すべてのショットを同じ向きにずらす誤差があるため。ここでは、原因ごとの大きさを足し合わせる（初速に対する割合の 2 乗和）：
+
+- 当てはめ：ヤコビアンの標準偏差の ``FIT_SCALE`` 倍（隣り合うコマの誤差は独立でなく、奥行きの取り違えも入る）
+- 打った時刻：``SIGMA_T_S`` 秒 × 打った直後の減速の割合（k v）。速い球ほど大きい
+- シャトルの落ちる速さ（番手・気温）：``SIGMA_VT`` × 2 k ×（打点から見えていた所までの平均の距離）
+- 画像の上のずれが大きい当てはめ（別の物が混ざった軌道など）：``RMS_WEIGHT`` ×（ずれ / ``RMS_REF_PX`` − 1）
+- どのショットにもある残り：``BASE``
+
+大きさは、撮影ごとに落ちる速さ（標準偏差 0.2 m/s）・音と映像のずれ（5 ms）・コート合わせのクリック（2 px）・レンズの歪みを変えた合成の
+ラリーと基礎打ち（128 回の撮影・2492 本、カメラ 4 か所、30・60 fps、打球は音つきの ``find_hits``）で決めた。誤差は正規分布より裾が重いので、
+範囲の倍率も確かさも、そのときの誤差の分布から直接とる。
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+FIT_SCALE = 2.9
+SIGMA_T_S = 0.0046
+SIGMA_VT = 0.024
+RMS_WEIGHT = 0.18
+BASE = 0.030
+RMS_REF_PX = 1.5           # 横 1920 の画像での、ふつうの画像の上のずれ [px]
+MAX_RMS_PX = 30.0
+MAX_DIST_M = 8.0           # これより先まで見えていても、落ちる速さの効き方は増えないとみなす
+MAX_FIT_SD = 0.5           # 当てはめの標準偏差が出ないとき・これより大きいときの割合
+REF_WIDTH = 1920.0
+# |ln(推定 / 正解)| ÷ 上の大きさ、の分布：（割合, その割合が収まる値）
+Z_TABLE = ((0.1, 0.12), (0.2, 0.27), (0.3, 0.41), (0.4, 0.60), (0.5, 0.80), (0.6, 1.08), (0.7, 1.46), (0.8, 2.03), (0.9, 3.20), (0.95, 4.45))
+NEAR = 0.10                # 確かさ：本当の初速が、出した値のこの割合の中にある見込み
+
+
+def relative_sigma(speed_mps: float, sd_fit_mps: float | None, mean_dist_m: float, rms_px: float, k: float,
+                   width: float = REF_WIDTH) -> float:
+    """初速の誤差の大きさ（割合）。``k`` は抵抗係数 g / v_t² [1/m]、``width`` は画像の幅 [px]。"""
+    fit = MAX_FIT_SD if sd_fit_mps is None or not math.isfinite(sd_fit_mps) else min(sd_fit_mps / speed_mps, MAX_FIT_SD)
+    rms = float(np.clip(rms_px * REF_WIDTH / width, RMS_REF_PX, MAX_RMS_PX)) if math.isfinite(rms_px) else MAX_RMS_PX
+    parts = (FIT_SCALE * fit, SIGMA_T_S * k * speed_mps, SIGMA_VT * 2 * k * min(mean_dist_m, MAX_DIST_M),
+             RMS_WEIGHT * (rms / RMS_REF_PX - 1.0), BASE)
+    return math.sqrt(sum(p * p for p in parts))
+
+
+def range_of(speed: float, sigma: float) -> tuple[float, float]:
+    """95% の範囲（単位は ``speed`` と同じ）。掛け算の幅なので、上の方が広い。"""
+    f = math.exp(min(Z_TABLE[-1][1] * sigma, 3.0))
+    return speed / f, speed * f
+
+
+def confidence_of(sigma: float) -> float:
+    """本当の初速が、出した値の ±``NEAR`` の中にある見込み（0〜1）。"""
+    p, z = zip(*Z_TABLE)
+    return float(np.interp(math.log(1.0 + NEAR) / sigma, (0.0, *z), (0.0, *p)))
+
+
+def fit_range(fit, obs, phys) -> tuple[float, float, float] | None:
+    """当てはめ（``physics.FitResult``）と使った観測から、95% の範囲 [m/s] と確かさ。出せなければ None。"""
+    from smash_speed.physics import simulate
+
+    if fit is None or obs is None or not len(obs.t) or not 0 < fit.speed0 < 1e4:
+        return None
+    ph = fit.phys(phys)
+    pos, _ = simulate(fit.p0, fit.v0, fit.t_ref, np.maximum(obs.t, fit.t_ref), ph)
+    dist = float(np.mean(np.linalg.norm(pos - fit.p0, axis=1)))
+    if not math.isfinite(dist):
+        return None
+    s = relative_sigma(fit.speed0, fit.speed0_sd_fit, dist, fit.rms_px, ph.k, float(obs.camera.width))
+    return (*range_of(fit.speed0, s), confidence_of(s))

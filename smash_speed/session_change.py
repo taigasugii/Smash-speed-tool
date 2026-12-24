@@ -30,7 +30,7 @@ MIN_N = 15               # 始めと終わりを比べる、いちばん少な�
 MIN_SPREAD_N = 8         # ばらつきを出す、いちばん少ない数
 MIN_STREAK_INTERVALS = 3  # 打ち合いの平均のテンポに使う、いちばん少ない間の数
 MAX_KMH = 450.0          # これより速い初速は当てはめの失敗とみなし、数えない（``batch.MAX_PLAUSIBLE_KMH`` と同じ）
-MAX_CI_FRAC = 0.6        # 95% 信頼区間の幅が初速のこの割合を超えるものは、あてにならないので数えない
+MIN_CONFIDENCE = 0.4     # 初速の確かさ（``speed_range``）がこれより低いものは、あてにならないので数えない
 TRIM = 0.2
 FAMILY_ALPHA = 0.05      # 1 つのレポートの比べ全部で、まちがって「変わった」と言う割合の上限
 SAME_FRAC = 0.05         # 見分けられる差が値のこの割合より小さいときだけ「あまり変わらない」と言い切る
@@ -99,9 +99,7 @@ def launch_angle_deg(s: Shot) -> float | None:
 def _usable(s: Shot) -> bool:
     if s.speed_kmh is None or not math.isfinite(s.speed_kmh) or s.speed_kmh > MAX_KMH:
         return False
-    if s.speed_ci_low_kmh is None or s.speed_ci_high_kmh is None:
-        return True
-    return s.speed_ci_high_kmh - s.speed_ci_low_kmh <= MAX_CI_FRAC * s.speed_kmh
+    return s.speed_ci_low_kmh is None or s.confidence is None or s.confidence >= MIN_CONFIDENCE
 
 
 def shot_consistency(shots: list[Shot]) -> list[dict[str, Any]]:
