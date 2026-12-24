@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import socket
@@ -16,6 +17,7 @@ import time
 import uuid
 import webbrowser
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +66,7 @@ class Session:
         self.pos = -1
         self.cache: OrderedDict[tuple[int, int], bytes] = OrderedDict()
         self.camera: Camera | None = None
+        self.background: Background | None = None   # 人を消した画像（コート合わせの画面）
         self.state: dict[str, Any] = {"out_root": str(PROJECT_ROOT / "outputs")}
         self.last_ping = 0.0
         if STATE_FILE.exists():
@@ -519,6 +522,73 @@ def calib_solve():
               warn_px=cfg["calibration"]["reproj_warn_px"])
 
 
+@dataclass
+class Background:
+    """動く人を消した画像（コート合わせの画面に出す）。最後に作った 1 枚だけを持つ。"""
+
+    id: str
+    video: str
+    frame: int
+    n: int              # 重ねたコマの数
+    image: np.ndarray
+
+
+@app.post("/api/calib/background")
+def calib_background():
+    """今のコマの前後を重ねて、動く人を消した画像を作る（4K で 10〜30 秒）。
+
+    カメラが動いていて重ねられないとき（``propose.background_frame`` が今のコマをそのまま返すとき）は、理由を返す。
+    """
+    from smash_speed.calibration.propose import background_frame
+    from smash_speed.video_io import VideoReader
+
+    meta = S.meta
+    if meta is None:
+        return err("動画を開いてください")
+    i = int(np.clip(int(body().get("frame", 0)), 0, meta.n_frames - 1))
+    bg = S.background
+    if bg is None or bg.video != meta.path or bg.frame != i:
+        try:
+            # 画面のコマの表示を止めないよう、別に動画を開いて読む
+            with VideoReader(meta) as reader:
+                img, n = background_frame(reader, i)
+        except (OSError, IndexError):
+            return err("コマを読めませんでした")
+        if n < 2:
+            return err("この辺りではカメラが動いているか動画が短いため、人を消した画像を作れませんでした。"
+                       "選手でラインが隠れていないコマを選んでください。")
+        bg = S.background = Background(f"{i}-{time.time_ns()}", meta.path, i, n, img)
+    return ok(id=bg.id, frame=bg.frame, time=round(float(meta.timestamps[bg.frame]), 3), n=bg.n)
+
+
+def _background(bg_id: Any) -> Background | None:
+    bg = S.background
+    return bg if bg and S.meta is not None and bg.id == bg_id and bg.video == S.meta.path else None
+
+
+@app.get("/api/calib/background_image")
+def calib_background_image():
+    bg = _background(request.args.get("id"))
+    if bg is None:
+        abort(404)
+    img, w = bg.image, int(request.args.get("w", 1280))
+    if w and w < img.shape[1]:
+        img = cv2.resize(img, (w, int(round(img.shape[0] * w / img.shape[1]))), interpolation=cv2.INTER_AREA)
+    return send_file(io.BytesIO(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()), mimetype="image/jpeg")
+
+
+def _calib_image(b: dict[str, Any]) -> np.ndarray | None:
+    """自動で合わせるのに使う画像。人を消した画像を見ていたらそれを、そうでなければ ``frame`` のコマを使う。"""
+    bg = _background(b.get("background"))
+    if bg is not None:
+        return bg.image
+    i = int(np.clip(int(b.get("frame", 0)), 0, S.meta.n_frames - 1))
+    with S.lock:
+        img = seek_read(S.cap, S.meta, i)
+        S.pos = i if img is not None else -1
+    return img
+
+
 @app.post("/api/calib/snap")
 def calib_snap():
     """クリックした床の点（4 点以上、おおよそでよい）から、コートのラインに吸い付けて全ランドマークの位置を返す。"""
@@ -528,10 +598,7 @@ def calib_snap():
         return err("動画を開いてください")
     b = body()
     pts = {k: v for k, v in (b.get("points") or {}).items() if v}
-    i = int(np.clip(int(b.get("frame", 0)), 0, S.meta.n_frames - 1))
-    with S.lock:
-        img = seek_read(S.cap, S.meta, i)
-        S.pos = i if img is not None else -1
+    img = _calib_image(b)
     if img is None:
         return err("コマを読めませんでした")
     try:
@@ -596,10 +663,7 @@ def calib_oneclick():
     name, pt = b.get("name"), b.get("point")
     if not name or not pt:
         return err("コートの角を 1 点クリックしてください")
-    i = int(np.clip(int(b.get("frame", 0)), 0, S.meta.n_frames - 1))
-    with S.lock:
-        img = seek_read(S.cap, S.meta, i)
-        S.pos = i if img is not None else -1
+    img = _calib_image(b)
     if img is None:
         return err("コマを読めませんでした")
     cam = view_cam_xy(b.get("view") or S.state.get("calib_view") or {})

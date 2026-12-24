@@ -66,6 +66,46 @@ App.views.calib = {
     if (name === "check") return this.checkStep();
   },
 
+  // ---------------- 人を消した画像 ----------------
+  /**
+   * 「人を消した画像」と「今のコマ」を切り替えるボタン。前後 1 分を重ねて作るので、選手に隠れたラインや角も見える。
+   * 作った画像は this.bg に残し、近くのコマなら手順を移っても使い回す。コマを動かすと、ふつうのコマに戻る。
+   */
+  addBackground(left, fv, tl) {
+    const row = h(`<div class="row" id="bgrow" style="margin:8px 2px"><button class="btn sm" id="bg"></button><span class="muted small" id="bgmsg" style="flex:1;min-width:180px"></span></div>`);
+    left.appendChild(row);
+    const btn = $("#bg", row), msg = $("#bgmsg", row);
+    const paint = (on) => {
+      btn.disabled = false;
+      btn.textContent = on ? "今のコマに戻す" : "人を消した画像で見る";
+      msg.textContent = on ? `前後 1 分のコマ ${this.bg.n} 枚を重ねた画像です。あまり動かなかった人は、うすく残ることがあります。`
+        : "選手でラインが隠れているときに使います（作るのに 10〜30 秒）。";
+    };
+    fv.opt.onStill = paint;
+    paint(false);
+    btn.onclick = async () => {
+      if (fv.still) return fv.setStill(null);
+      const same = this.bg && this.bg.video === App.meta.path && Math.abs(this.bg.time - tl.t) <= 20;
+      if (!same) {
+        if (tl.playing) tl.togglePlay();
+        btn.disabled = true; btn.textContent = "作っています…"; msg.textContent = "前後 1 分のコマを重ねています（10〜30 秒）。";
+        const at = tl.index, r = await api.post("/api/calib/background", { frame: at });
+        if (!row.isConnected) return;
+        if (!r.ok) { paint(false); msg.textContent = r.error; return; }
+        const img = new Image();
+        const loaded = await new Promise((res) => {
+          img.onload = () => res(true); img.onerror = () => res(false);
+          img.src = `/api/calib/background_image?id=${encodeURIComponent(r.id)}&w=2560`;
+        });
+        if (!row.isConnected) return;
+        if (!loaded) { paint(false); msg.textContent = "画像を読み込めませんでした。もう一度押してください。"; return; }
+        this.bg = { id: r.id, time: r.time, n: r.n, video: App.meta.path, img };
+        if (tl.index !== at) return paint(false);   // 作っている間にコマを動かした
+      }
+      fv.setStill(this.bg.img);
+    };
+  },
+
   // ---------------- 仮の合わせを確かめる画面 ----------------
   /** 仮の合わせのカメラの位置から、手順 ① の答え（打つ人は左の半面）を作る。 */
   viewFromCamera([x, y]) {
@@ -88,9 +128,10 @@ App.views.calib = {
       },
     });
     const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), keys: false });
+    this.addBackground(left, fv, tl);
     side.appendChild(h(`<div class="card" id="prov"><h2>プログラムが作った「仮の合わせ」があります</h2>
       <p class="desc">動画の上に、仮の合わせのコート（黄色）とネット（ピンク）を重ねています。<b>黄色い線が、実際のコートのラインに重なっていますか？</b>
-        選手でラインが隠れているときは、下の時間軸で動かして見てください。</p>
+        選手でラインが隠れているときは、下の時間軸で動かすか、「人を消した画像で見る」を押してください。</p>
       <div class="stack" style="margin-top:12px">
         <button class="btn primary block" id="accept">重なっている → この合わせを使う</button>
         <button class="btn block" id="adjust">少しずれている → 点を直す</button>
@@ -319,7 +360,8 @@ App.views.calib = {
     this.fv = fv;
     const tl = new Timeline(left, { onSeek: (t, i) => { this.frameIdx = i; fv.show(i); }, keys: false });
     this.tl = tl;
-    left.appendChild(h(`<p class="muted small" style="margin:8px 2px">選手でラインが隠れているときは、下の時間軸で見やすいコマに動かしてください。
+    this.addBackground(left, fv, tl);
+    left.appendChild(h(`<p class="muted small" style="margin:8px 2px">選手でラインが隠れているときは、時間軸で見やすいコマに動かすか、「人を消した画像で見る」を押してください。
       拡大：マウスホイール　移動：右ドラッグ（またはスペース＋ドラッグ）　ルーペで角をよく見てクリック</p>`));
 
     const warn = h(`<div></div>`);
@@ -464,7 +506,7 @@ App.views.calib = {
       btn = ["snap4", "もう一度自動で合わせる", ""];
     } else if (floor.length >= 4) {
       body = `<b>残りの点を自動で合わせられます</b>
-        <p class="muted small" style="margin:6px 0">クリックした ${floor.length} 点をもとに、映っているコートのラインを探して、ほかの点を自動で置きます（10 秒ほど）。選手でラインが隠れていないコマで押してください。</p>`;
+        <p class="muted small" style="margin:6px 0">クリックした ${floor.length} 点をもとに、映っているコートのラインを探して、ほかの点を自動で置きます（10 秒ほど）。選手でラインが隠れていないコマか、「人を消した画像」で押してください。</p>`;
       btn = ["snap4", "残りの点を自動で合わせる", "primary"];
     } else if (corners.length >= 1) {
       const n = corners[corners.length - 1];
@@ -492,14 +534,15 @@ App.views.calib = {
     $("#snap", card).onclick = async (e) => {
       e.target.disabled = true; e.target.textContent = "ラインを探しています…";
       const frame = this.frameIdx ?? nearestFrame(App.state.start ?? 0);
+      const background = this.fv.still && this.bg ? this.bg.id : null;   // 人を消した画像を見ていたら、その画像で合わせる
       let clicks, r;
       if (btn[0] === "snap1") {
         const n = corners[corners.length - 1];
         clicks = { [n]: this.points[n] };
-        r = await api.post("/api/calib/oneclick", { name: n, point: this.points[n], frame, view: this.view });
+        r = await api.post("/api/calib/oneclick", { name: n, point: this.points[n], frame, background, view: this.view });
       } else {
         clicks = { ...this.points };   // 2 回目からは、前に吸い付けた点も手がかりに使う（クリックより正確）
-        r = await api.post("/api/calib/snap", { points: clicks, frame });
+        r = await api.post("/api/calib/snap", { points: clicks, frame, background });
       }
       if (!r.ok) { toast(r.error, "bad"); refresh(); return; }
       // 前に自動で置いた点は消して置き直す。測れた点（2 本のラインとも見つかった交点）だけを使い、
@@ -578,6 +621,7 @@ App.views.calib = {
       },
     });
     const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), keys: false });
+    this.addBackground(left, fv, tl);
     const k = rmseScale();
     const q = r.rmse < 3 * k ? ["ok", "良好です"] : r.rmse < 8 * k ? ["warn", "使えますが、赤い点を直すとよくなります"] : ["bad", "ずれが大きいです。赤い点を直してください"];
     if (r.rmse > 20) side.appendChild(h(`<div class="callout bad"><b>このままでは使えません。</b>いくつかの点が、名前と違う場所をクリックしているようです（例：ネットポストの「上端」と「根元」、手前と奥の取り違え）。下の一覧の上から順に、ずれの大きい点を「直す」で確認してください。</div>`));
