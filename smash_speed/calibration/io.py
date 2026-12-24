@@ -11,6 +11,7 @@ import numpy as np
 from smash_speed.calibration.solve import CalibrationResult
 from smash_speed.camera import Camera
 from smash_speed.repro import run_metadata
+from smash_speed.safe_file import write_text
 
 
 def save_calibration(result: CalibrationResult, path: str | Path, video: str | None = None,
@@ -32,9 +33,7 @@ def save_calibration(result: CalibrationResult, path: str | Path, video: str | N
         "frame_time_s": frame_time_s,
         "meta": run_metadata(extra),
     }
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=1))
 
 
 # モデル（エージェント）が作った「仮の合わせ」。人の合わせ（``<保存先>/<動画>_calibration.json``）がないときだけ使う

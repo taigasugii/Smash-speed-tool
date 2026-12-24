@@ -33,6 +33,7 @@ from smash_speed.camera import Camera
 from smash_speed.config import PROJECT_ROOT, load_config
 from smash_speed.court import court_segments
 from smash_speed.geometry import floor_point
+from smash_speed.safe_file import write_text
 from smash_speed.video_io import VideoMeta, probe, seek_read
 from smash_speed.webapp import agent, form_api, label_api
 from smash_speed.webapp.remote import CONFIG_FILE as _REMOTE_CONFIG
@@ -60,6 +61,7 @@ class Session:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.save_lock = threading.Lock()
         self.meta: VideoMeta | None = None
         self.cap: cv2.VideoCapture | None = None
         self.pos = -1
@@ -74,8 +76,8 @@ class Session:
                 pass
 
     def save(self) -> None:
-        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        STATE_FILE.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
+        with self.save_lock:
+            write_text(STATE_FILE, json.dumps(self.state, ensure_ascii=False, indent=1))
 
     def cfg(self) -> dict[str, Any]:
         p = self.state.get("config")
