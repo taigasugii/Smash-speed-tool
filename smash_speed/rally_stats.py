@@ -31,6 +31,7 @@ from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS
 from smash_speed.speed_range import reliable
 
 STATS_FILE = "stats.json"
+MAX_RUN_MPS = 9.0         # 選手の最高の速さがこれを超えたら、位置の取り違えが混ざっているとみなす
 LANDING_FILE = "landing.svg"
 
 # ラリーの本数の分布の区切り（下限, 上限, 名前）

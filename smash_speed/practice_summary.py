@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 
+from smash_speed.rally_stats import MAX_RUN_MPS
 from smash_speed.session_change import SPEED_TYPES, _usable, shot_consistency
 from smash_speed.session_compare import compare_with_previous
 from smash_speed.shot_patterns import shot_patterns
@@ -36,7 +37,6 @@ SIDES = {"h": "h の側", "o": "o の側"}
 MIN_SHARE_N = 10          # 割合の条件を見る、いちばん少ない数
 MAX_POINTS = 3            # 取り組むことの数（打った側が 2 つとも出るときは、側ごとに 2 つまで）
 PRACTICE_DEPTH = {"clear": ("deep",), "drive": (), "push_receive": (), "smash": (), "smash_receive": ()}   # 練習の種類ごとに見る深さ
-MAX_RUN_MPS = 9.0         # 選手の最高の速さがこれを超えたら、位置の取り違えが混ざっているとみなし、その人の動きを出さない
 HALF_COURT_SHARE = 0.85   # 着地点がこの割合より片側の半分に集まれば、半面の練習とみなす
 
 

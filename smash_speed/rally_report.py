@@ -33,7 +33,7 @@ from typing import Any
 import numpy as np
 
 from smash_speed.movement import MOVEMENT_SVG, load_movement
-from smash_speed.rally_stats import END_REASON_LABELS, landing_svg, landing_types, rally_stats
+from smash_speed.rally_stats import END_REASON_LABELS, MAX_RUN_MPS, landing_svg, landing_types, rally_stats
 from smash_speed.session_change import consistency_section
 from smash_speed.shot_patterns import patterns_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
@@ -137,9 +137,12 @@ def _span(info: dict[str, Any]) -> str:
 
 def movement_section(movement: dict[str, Any], svg: str = "") -> str:
     """選手の動きの節（``movement.json`` の中身と ``movement.svg``）。選手がいなければ空文字。"""
+    def mixed(p: dict[str, Any]) -> bool:
+        return (p.get("max_speed_mps") or 0) > MAX_RUN_MPS
+
     rows = [[SIDE_NAMES.get(p["side"], p["side"]) + (f"・{p['player'] + 1} 人目" if p["player"] else ""),
              _f(p["seconds"]), _f(p["distance_m"]), _f(p["distance_per_min_m"]),
-             _f(p.get("rally_mean_distance_m"), "{:.1f}"), _f(p["max_speed_mps"], "{:.1f}"),
+             _f(p.get("rally_mean_distance_m"), "{:.1f}"), _f(None if mixed(p) else p["max_speed_mps"], "{:.1f}"),
              _f(None if p["moving_share"] is None else 100 * p["moving_share"])]
             for p in movement.get("players", {}).values()]
     if not rows:
@@ -160,6 +163,8 @@ def movement_section(movement: dict[str, Any], svg: str = "") -> str:
     return ('<section><h2>選手の動き</h2>'
             + _table(["選手", "時間 秒", "移動距離 m", "1 分あたり m", "1 ラリーあたり m", "最高の速さ m/s",
                       "動いていた割合 %"], rows, {1, 2, 3, 4, 5, 6})
+            + ('<p class="note">最高の速さが「—」の人は、別の人の位置が混ざっているとみられます（人が出せない速さになった）。'
+               '移動距離も実際より長く出ています。</p>' if any(map(mixed, movement["players"].values())) else "")
             + (f'<div>{svg}</div>' if svg else "")
             + (f'<details><summary>いた場所の割合（ネットからの深さ）</summary>{zones}</details>' if zones else "")
             + '<p class="note">足元の位置をならしてから測った目安です（揺れを強くならすほど短く出ます）。'
