@@ -22,10 +22,11 @@ import queue
 import re
 import subprocess
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from typing import IO, Any, Callable, Iterator
+from typing import IO, Any, Callable, Generator, Iterator
 
 import cv2
 import numpy as np
@@ -112,47 +113,98 @@ def stream_bgr(meta: VideoMeta, width: int, cfg: dict[str, Any] | None = None,
     return _stream(meta, width, cfg, start_s, end_s, "bgr24", 3)
 
 
+SEEK_AFTER_S = 20.0   # 読み始めがこれより後なら、先頭から復号せずに途中から読む [s]
+SEEK_LEAD_S = 2.0     # 途中から読むときの、読み始めより前の余裕 [s]
+DAMAGED_EXIT = 69     # 読めないコマが多すぎるときの ffmpeg の終わりの値（壊れた動画。読めた所までで終わる）
+
+
 def _stream(meta: VideoMeta, width: int, cfg: dict[str, Any] | None, start_s: float | None, end_s: float | None,
-            pix_fmt: str, channels: int) -> Iterator[tuple[int, float, np.ndarray]]:
+            pix_fmt: str, channels: int, seek: bool = True) -> Iterator[tuple[int, float, np.ndarray]]:
+    """コマを順に返す。ffmpeg が途中で止まったら（4K の復号でメモリが足りなくなったときなど）、続きから読み直す。
+
+    長い動画の後ろの方は、少し手前から読み始める（4K では、先頭から読むと 1 分につき 10 秒ほど余分にかかる）。
+    位置を指定して読めない形式（TS など）は、いつも先頭から読む。
+    """
+    ts = meta.timestamps
+    k = 0 if start_s is None else max(0, int(np.searchsorted(ts, start_s)) - 1)
+    i1 = len(ts) - 1 if end_s is None else min(len(ts) - 1, int(np.searchsorted(ts, end_s, side="right")))
+    seek = seek and "mp4" in (meta.container or "")
+    fails, threads = 0, None
+    while k <= i1:
+        upto, how = yield from _read_part(meta, width, cfg, k, i1, pix_fmt, channels, seek, threads)
+        if how == "end":
+            return
+        if how == "no_seek":
+            seek = False
+            continue
+        fails = 1 if upto > k else fails + 1
+        if fails > 2:
+            raise AnalysisError(f"動画の {ts[k]:.1f} 秒から先を読めません（{ts[i1]:.1f} 秒まで読む途中で、動画を読むプログラムが止まりました）。",
+                                ["メモリが足りないことがあります。ほかのアプリや、同時に動いている解析を閉じて、もう一度試してください。"])
+        k, threads = upto, 2
+        time.sleep(1.0)
+
+
+def _read_part(meta: VideoMeta, width: int, cfg: dict[str, Any] | None, i0: int, i1: int, pix_fmt: str, channels: int,
+               seek: bool, threads: int | None) -> Generator[tuple[int, float, np.ndarray], None, tuple[int, str]]:
+    """ffmpeg を 1 回動かして、コマ i0〜i1 を返す。戻り値は（次に読む番号、終わり方）。
+
+    終わり方：``end``（読み終えた・動画の終わり）、``no_seek``（途中から読めないので先頭から）、``stopped``（途中で止まった）。
+    """
     w = int(width)
     h = int(round(meta.height * w / meta.width / 2)) * 2
     ts = meta.timestamps
-    i0 = 0 if start_s is None else max(0, int(np.searchsorted(ts, start_s)) - 1)
-    i1 = len(ts) - 1 if end_s is None else min(len(ts) - 1, int(np.searchsorted(ts, end_s, side="right")))
-    # 途中から読む（-ss）と、動画によってはフレーム番号が 1 つずれる（先頭のフレームの時刻が不規則な動画など）。
-    # 縮小しながらの読み込みは実時間の数倍速いので、いつも先頭から読み、i0 より前は捨てる
+    raw = ts / meta.time_scale + meta.pts_offset_s  # ファイルの中の時刻
+    seek = seek and raw[i0] - raw[0] > SEEK_AFTER_S
     # 壊れた所のコマは抜けて出てくるので、番号は数えるだけでなく、showinfo が書く各コマの時刻で確かめる
-    cmd = [find_tool("ffmpeg", cfg), "-v", "info", "-nostats", "-hide_banner", "-nostdin", "-copyts", "-i", str(meta.path),
-           "-vf", f"scale={w}:{h}:flags=area,showinfo=checksum=0", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]
+    cmd = [find_tool("ffmpeg", cfg), "-v", "info", "-nostats", "-hide_banner", "-nostdin",
+           *(["-threads", str(threads)] if threads else []), *(["-ss", f"{raw[i0] - SEEK_LEAD_S:.3f}"] if seek else []),
+           "-copyts", "-i", str(meta.path), "-vf", f"scale={w}:{h}:flags=area,showinfo=checksum=0",
+           "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]
     n = w * h * channels
     shape = (h, w) if channels == 1 else (h, w, channels)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=n * 4)
     times: queue.Queue[float | None] = queue.Queue()   # None は出力の終わり
-    timed = True
-    log = threading.Thread(target=_read_frame_times, args=(proc.stderr, times), daemon=True)
+    no_memory = threading.Event()
+    log = threading.Thread(target=_read_frame_times, args=(proc.stderr, times, no_memory), daemon=True)
     log.start()
-    raw = ts / meta.time_scale + meta.pts_offset_s  # ファイルの中の時刻
+    timed = True
+    first = seek            # 途中から読むときは、最初のコマの時刻で番号を決める
     k = 0
     try:
         while True:
             buf = proc.stdout.read(n)
             if buf is None or len(buf) < n:
-                break
+                try:
+                    code = proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    code = 0
+                log.join(timeout=5)
+                if no_memory.is_set() or code not in (0, DAMAGED_EXIT):
+                    return max(k, i0), "stopped"
+                return max(k, i0), "no_seek" if first else "end"
             if k >= len(ts):
-                break
+                return k, "end"
             t = times.get() if timed else None
             timed = t is not None
+            if first:
+                j = int(np.argmin(np.abs(raw - t))) if timed else i0 + 1
+                if j > i0 or abs(raw[j] - t) > 0.25 * _step(raw, j):
+                    return i0, "no_seek"
+                k, first = j, False
             if t is not None and abs(t - raw[k]) > 0.5 * _step(raw, k):
                 j = int(np.argmin(np.abs(raw - t)))
                 if j < k:
                     continue
+                if no_memory.is_set() and j > i0:      # 抜けたのは、動画ではなくメモリのせい
+                    return max(k, i0), "stopped"
                 k = j
                 if k > i1:
-                    break
+                    return k, "end"
             if k >= i0:
                 yield k, float(ts[k]), np.frombuffer(buf, np.uint8).reshape(shape)
             if k >= i1:
-                break
+                return k + 1, "end"
             k += 1
     finally:
         proc.stdout.close()
@@ -170,14 +222,18 @@ def _step(ts: np.ndarray, k: int) -> float:
     return float(min(gaps)) if gaps else float("inf")
 
 
-def _read_frame_times(stream: IO[bytes], out: queue.Queue[float | None]) -> None:
+def _read_frame_times(stream: IO[bytes], out: queue.Queue[float | None], no_memory: threading.Event) -> None:
     """ffmpeg の showinfo の行から、コマごとの時刻 [s] を ``out`` に入れ、終わりに None を入れる。
+
+    メモリが足りないという行があれば ``no_memory`` を立てる。
 
     ``pts_time`` は有効数字 6 桁なので長い動画では足りない。整数の ``pts`` と時刻の単位から求める。
     """
     base = 0.0
     for line in stream:
         if b"showinfo" not in line:
+            if b"Cannot allocate memory" in line:
+                no_memory.set()
             continue
         if m := re.search(rb"config in time_base: (\d+)/(\d+)", line):
             base = float(Fraction(int(m[1]), int(m[2])))

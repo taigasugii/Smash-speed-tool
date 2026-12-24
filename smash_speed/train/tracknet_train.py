@@ -236,6 +236,8 @@ def build_video(video: Path, out: Path, start_s: float | None = None, end_s: flo
                   progress=lambda k: progress(f"{k}/{n_frames} コマ（{time.time() - t0:.0f} 秒）"))
     if k == 0:
         raise OSError(f"{path} を読めません")
+    if n_frames - k > max(5, 0.01 * n_frames):
+        progress(f"[注意] 動画の {ts[i0 + k]:.1f} 秒から先（{n_frames - k} コマ）を読めませんでした。そこの打球は見つかりません。")
     frames[k:] = frames[k - 1]   # 読めなかった分・割り切れない分は最後のコマで埋める
     frames.flush()
     bg_idx = np.unique(np.linspace(0, k - 1, N_BG).round().astype(int))
