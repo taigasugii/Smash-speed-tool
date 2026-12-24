@@ -131,3 +131,10 @@ def test_near_and_far_follow_the_camera_everywhere():
     js = _js("shots.js")
     assert js.count("(cx < 0) ?") == 1
     assert "手前 ${" not in js and "奥 ${" not in js
+
+
+def test_long_result_lists_are_folded():
+    """結果の一覧は 2 つの表とも、長いときは途中まで出す（N29）。"""
+    views = _js("views.js")
+    body = views.split("App.views.list = {", 1)[1].split("\n};", 1)[0]
+    assert body.count("foldRows(") == 2 and "function foldRows(table, view, key" in _js("core.js")

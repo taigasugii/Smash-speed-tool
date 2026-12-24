@@ -511,16 +511,22 @@ App.views.list = {
       $("[data-a=rep]", tr).onclick = () => window.open(`/report/saved?dir=${encodeURIComponent(R.dir)}`, "_blank");
       tb.appendChild(tr);
     }
+    foldRows($("table", c), this, "sessions");
   },
   async render(el) {
     await this.sessions(el);
     const r = await api.get("/api/results");
     const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">スマッシュ 1 本ずつの解析（${r.rows.length} 件）</h2>
       <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm" id="open">出力フォルダを開く</button></div>
+      <div class="seg" id="srt" style="margin-bottom:8px"><button data-v="new">新しい順</button><button data-v="speed" title="ありえない速さのものは最後に並べます">速い順</button></div>
       <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th></tr></thead><tbody></tbody></table></div></div>`);
     el.appendChild(c);
     const tb = $("tbody", c);
     if (!r.rows.length) tb.appendChild(h(`<tr><td colspan="8" class="muted">まだありません</td></tr>`));
+    const sort = this.sort || "new";
+    $$("#srt button", c).forEach((b) => { b.classList.toggle("on", b.dataset.v === sort); b.onclick = () => { this.sort = b.dataset.v; go("list"); }; });
+    const speed = (R) => R.speed_initial_kmh == null ? -2 : speedDoubt(R.speed_initial_kmh, 0, 0) === "odd" ? -1 : R.speed_initial_kmh;
+    if (sort === "speed") r.rows.sort((a, b) => speed(b) - speed(a));
     for (const R of r.rows) {
       const ci = R.speed_initial_ci_low_kmh != null ? `${fmt(R.speed_initial_ci_low_kmh, 0)}–${fmt(R.speed_initial_ci_high_kmh, 0)}` : "—";
       const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
@@ -532,6 +538,7 @@ App.views.list = {
       tr.onclick = () => go("result", { dir: R.dir });
       tb.appendChild(tr);
     }
+    foldRows($("table", c), this, "smashes");
     $("#sum", c).onclick = () => Task.start("summarize", {}, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/summary.csv" }), "集計表を作成");
     $("#open", c).onclick = () => api.post("/api/open", { path: App.state.out_root });
   },

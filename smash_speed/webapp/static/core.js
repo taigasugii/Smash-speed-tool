@@ -194,6 +194,17 @@ function stackOnPhone(table) {
   }));
 }
 
+/** 長い表は、はじめの n 行だけ出して「残りを出す」を付ける。``view.unfold`` に、開いた表を覚えておく。 */
+function foldRows(table, view, key, n = 20) {
+  const rest = $$("tbody tr", table).slice(n);
+  view.unfold = view.unfold || {};
+  if (rest.length < 5 || view.unfold[key]) return;   // 残りが数行なら、はじめから全部出す
+  rest.forEach((tr) => tr.classList.add("hidden"));
+  const b = h(`<div class="row" style="justify-content:center;margin-top:10px"><button class="btn">残り ${rest.length} 件を出す</button></div>`);
+  $("button", b).onclick = () => { view.unfold[key] = true; rest.forEach((tr) => tr.classList.remove("hidden")); b.remove(); };
+  table.parentElement.after(b);
+}
+
 /** コート合わせの注意書きを、点の名前と画面の言葉に直す（ファイルには計算の言葉で残っている）。 */
 function calibWarnText(w) {
   const label = (n) => {
