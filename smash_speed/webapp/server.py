@@ -1350,7 +1350,7 @@ def run(kind: str):
         if not st.get("video") or not Path(st["video"]).exists():
             return err("先に動画を開いてください。")
         item = vq.item_for(Path(st["video"]), root)
-        if b.get("sides_only") and not item.drill_done:
+        if b.get("sides_only") and not (item.drill_done or item.drill_partial):
             return err("先に「基礎打ちを解析する」を押してください。")
         item.todo = ["drill"]          # 済んでいても、押したら解析し直す
         args = vq.commands(item, root, cli, model=bool(b.get("model")), python=python_exe())[0]
@@ -1366,7 +1366,11 @@ def run(kind: str):
 
         if b.get("kind") in DRILL_KINDS:
             args += ["--kind", b["kind"]]
-        t = start_task("基礎打ちの解析", [args], **_redo(vq.drill_dir(root, _name()), vq.DRILL_DONE))
+        d = vq.drill_dir(root, _name())
+        again = {} if vq.drill_unfinished(root, _name()) else _redo(d, vq.DRILL_DONE)     # 途中で止まったものには、戻す結果がない
+        if not busy():
+            vq.mark_started(root, _name())
+        t = start_task("基礎打ちの解析", [args], **again)
     elif kind == "queue":
         from smash_speed import video_queue as vq
 
@@ -1378,11 +1382,13 @@ def run(kind: str):
         cmds, seen = [], _remembered()
         for it in items:
             cmds.append([python_exe(), "-c", f"print({('▶ ' + it.name)!r}, flush=True)"])
-            more = vq.commands(it, root, cli, model=bool(b.get("model")), python=python_exe())
-            if b.get("people", True):      # どちらが打ったかも分ける
-                more = [c + (["--people"] if "smash_speed.drill" in c else []) for c in more]
+            more = vq.commands(it, root, cli, model=bool(b.get("model")), python=python_exe(), people=bool(b.get("people", True)))
             fps = st.get("capture_fps") if st.get("video") == it.path else seen.get(_video_key(it.path), {}).get("capture_fps")
             cmds += [c + (["--capture-fps", str(fps)] if fps else []) for c in more]   # スロー動画で前に入れた値
+        if not busy():
+            for it in items:
+                if "drill" in it.todo:
+                    vq.mark_started(root, output_name(it.path, root))
         t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
     elif kind == "propose_calib":
         if S.meta is None:
@@ -1955,6 +1961,7 @@ def drill_result():
     （``segments``：G4）、打った側の分け方（``sides``：G3）と人が直した所（``swap_all``・``streaks``：``drill_user``）。古い解析で ``drill_stats.json`` がなければ、その場で書く。
     """
     from smash_speed import drill, drill_user
+    from smash_speed import video_queue as vq
 
     kinds = [{"id": k, "label": v} for k, v in drill.DRILL_KINDS.items()]
     d = _drill_out()
@@ -1965,7 +1972,10 @@ def drill_result():
     if d is None or not (d / drill.DETECT_INFO_FILE).exists() or not (d / drill.HITS_FILE).exists():
         return ok(done=False, kinds=kinds, kind=default_kind)
     if not (d / drill.STATS_FILE).exists() and _under_out_root(d / drill.HITS_FILE):
+        unfinished = (d / vq.DRILL_STARTED).exists()
         drill.summarize_dir(d, progress=lambda m: None)
+        if unfinished:                     # 見るために書いただけ。「まとめて解析」では、まだ途中のものとして続きを進める
+            (d / vq.DRILL_STARTED).touch()
     try:
         stats = json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8"))
         info = json.loads((d / drill.DETECT_INFO_FILE).read_text(encoding="utf-8"))

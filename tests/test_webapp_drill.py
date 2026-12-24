@@ -99,7 +99,7 @@ def test_drill_scene_returns_frames_and_hits(web):
 def test_run_drill_passes_kind_and_people(web, monkeypatch, tmp_path):
     client, dd = web
     seen = tmp_path / "argv.json"
-    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None: [[
+    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None, people=False: [[
         sys.executable, "-c", f"import json, sys; open({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))"]])
     tid = client.post("/api/run/drill", json={"kind": "smash", "people": True}).get_json()["task"]
     t0 = time.time()

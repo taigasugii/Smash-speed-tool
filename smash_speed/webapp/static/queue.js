@@ -38,7 +38,7 @@ App.views.queue = {
     for (const it of items) {
       const tr = h(`<tr><td><input type="checkbox" ${it.done ? "disabled" : ""}></td><td><b>${esc(it.name)}</b></td>
         <td class="r">${fmt(it.size_mb, 0)} MB</td><td class="muted small">${new Date(it.mtime * 1000).toLocaleString("ja-JP")}</td>
-        <td>${badge(it.drill_done, it.drill_done ? "済み" : "まだ")}</td>
+        <td>${badge(it.drill_done, it.drill_done ? "済み" : it.drill_partial ? "途中まで" : "まだ")}</td>
         <td>${it.has_calib ? badge(true, it.calib_provisional ? "仮の合わせ" : "あり") : '<span class="muted small">なし</span>'}</td>
         <td>${it.has_calib ? badge(it.shots_done, it.shots_done ? "済み" : "まだ") : '<span class="muted small">—</span>'}</td>
         <td class="r"><button class="btn sm ${it.drill_done || it.shots_done ? "" : "ghost"}">${it.drill_done || it.shots_done ? "結果を見る" : "開く"}</button></td></tr>`);

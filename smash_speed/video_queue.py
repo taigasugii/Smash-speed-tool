@@ -24,6 +24,8 @@ from typing import Any, Callable
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".mkv")
 DRILL_DIR = "drills"
 DRILL_DONE = "drill_detect.json"       # ``drill.DETECT_INFO_FILE``
+DRILL_STATS = "drill_stats.json"      # ``drill.STATS_FILE``（基礎打ちの解析が最後に書く）
+DRILL_STARTED = "_started"            # 画面から始めた印。これより新しい ``DRILL_STATS`` がなければ、途中で止まっている
 SHOTS_DONE = "shot_list.json"          # ``shot_list.SHOT_LIST_FILE``
 
 
@@ -98,6 +100,27 @@ def output_name(video: str | Path, out_root: str | Path) -> str:
     return stem
 
 
+def mark_started(out_root: Path, name: str) -> None:
+    """基礎打ちの解析を始める印を付ける（まだ結果のない動画だけ。解析し直しは、止めれば前の結果に戻る）。"""
+    d = drill_dir(out_root, name)
+    if not (d / DRILL_DONE).exists() or drill_unfinished(out_root, name):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / DRILL_STARTED).write_text("", encoding="utf-8")
+
+
+def drill_unfinished(out_root: Path, name: str) -> bool:
+    """基礎打ちの解析が途中で止まっているか（シャトルは探し終えたかもしれない）。印のない前からの結果は、止まっていないとみなす。"""
+    d = drill_dir(out_root, name)
+    try:
+        t = (d / DRILL_STARTED).stat().st_mtime_ns
+    except OSError:
+        return False
+    try:
+        return (d / DRILL_STATS).stat().st_mtime_ns < t
+    except OSError:
+        return True
+
+
 def calib_path(out_root: Path, stem: str) -> Path:
     """使うコート合わせ：人の合わせ、なければ仮の合わせ（どちらもなければ人の合わせの場所）。"""
     from smash_speed.calibration.io import find_calibration, human_calibration_path
@@ -118,6 +141,7 @@ class QueueItem:
     has_calib: bool
     shots_done: bool
     todo: list[str] = field(default_factory=list)   # まだの解析（"drill"・"shots"）
+    drill_partial: bool = False                     # 基礎打ちの解析が、シャトルを探し終えた後で止まっている
     calib_provisional: bool = False                 # コート合わせが仮の合わせ（モデルが作ったもの）
 
     @property
@@ -132,7 +156,8 @@ def item_for(video: Path, out_root: Path) -> QueueItem:
     """動画 1 本の状態。"""
     video = Path(video)
     stem = output_name(video, out_root)
-    drill = (drill_dir(out_root, stem) / DRILL_DONE).exists()
+    found_shuttle = (drill_dir(out_root, stem) / DRILL_DONE).exists()
+    drill = found_shuttle and not drill_unfinished(out_root, stem)
     from smash_speed.calibration.io import find_calibration
 
     found, provisional = find_calibration(out_root, stem)
@@ -141,7 +166,7 @@ def item_for(video: Path, out_root: Path) -> QueueItem:
     todo = ([] if drill else ["drill"]) + (["shots"] if cal and not shots else [])
     st = video.stat()
     return QueueItem(str(video), video.name, round(st.st_size / 2 ** 20, 1), st.st_mtime, drill, cal, shots, todo,
-                     provisional)
+                     found_shuttle and not drill, provisional)
 
 
 def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:
@@ -154,18 +179,21 @@ def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:
 
 
 def commands(item: QueueItem, out_root: Path, cli: Callable[..., list[str]], model: bool = False,
-             python: str | None = None) -> list[list[str]]:
+             python: str | None = None, people: bool = False) -> list[list[str]]:
     """動画 1 本のまだの解析のコマンド（基礎打ちの解析 → ショットの一覧の順）。
 
     Args:
         cli: ``smash-speed`` のサブコマンドのコマンド列を作る関数（GUI の ``server.cli``）
         model: 学習したモデル（設定の ``detection.shot_list_model``）でシャトルを探す（なければ今の検出）
+        people: 基礎打ちの解析で、どちらが打ったかも分ける。シャトルを探し終えて止まった動画は、残りだけを進める
         python: 基礎打ちの解析を動かす Python（省略時はこの Python）
     """
     stem = output_name(item.path, out_root)
     out: list[list[str]] = []
     if "drill" in item.todo:
         cmd = [python or sys.executable, "-m", "smash_speed.drill", item.path, "--out", str(drill_dir(out_root, stem))]
+        if people:
+            cmd.append("--sides-only" if item.drill_partial else "--people")
         out.append(cmd + ([] if model else ["--baseline-detector"]))
     if "shots" in item.todo:
         cmd = cli("shots", "--video", item.path, "--calib", calib_path(out_root, stem), "--out", shots_dir(out_root, stem))

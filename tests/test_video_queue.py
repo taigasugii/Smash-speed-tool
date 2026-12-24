@@ -57,11 +57,11 @@ def client(tmp_path, monkeypatch):
     return server.app.test_client()
 
 
-def _fake_commands(item, out_root, cli, model=False, python=None):
+def _fake_commands(item, out_root, cli, model=False, python=None, people=False):
     """本当の解析の代わりに、少し待ってから終わりのファイルを書くコマンド。"""
     d = vq.drill_dir(out_root, Path(item.path).stem)
     code = (f"import time, pathlib; time.sleep(1.5); p = pathlib.Path({str(d)!r}); p.mkdir(parents=True, exist_ok=True); "
-            f"(p / {vq.DRILL_DONE!r}).write_text('{{}}'); print('done', {item.name!r})")
+            f"(p / {vq.DRILL_STATS!r}).write_text('{{}}'); (p / {vq.DRILL_DONE!r}).write_text('{{}}'); print('done', {item.name!r})")
     return [[sys.executable, "-c", code]]
 
 
@@ -107,7 +107,7 @@ def test_queue_runs_in_order_stops_and_resumes(client, tmp_path, monkeypatch):
 
 def test_queue_keeps_going_after_a_failure(client, tmp_path, monkeypatch):
     """1 本がうまくいかなくても、次の動画へ進む（最後は「失敗」として知らせる）。"""
-    def cmds(item, out_root, cli, model=False, python=None):
+    def cmds(item, out_root, cli, model=False, python=None, people=False):
         if item.name == "drill_0.mp4":
             return [[sys.executable, "-c", "import sys; sys.exit(3)"]]
         return _fake_commands(item, out_root, cli)
@@ -152,8 +152,8 @@ def test_home_status_follows_the_first_run_order(tmp_path, monkeypatch):
     r = client.get("/api/home").get_json()
     assert r["video"] == "synthetic.mp4" and not r["calibrated"] and r["next"] == "calib" and not r["drill"]["done"]
     # 基礎打ちの解析は、コート合わせの前にできる（本当の解析の代わりに、終わりのファイルを書くコマンド）
-    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None: [[sys.executable, "-c",
-        f"import json, pathlib; p = pathlib.Path({str(vq.drill_dir(root, 'synthetic'))!r}); p.mkdir(parents=True); "
+    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None, people=False: [[sys.executable, "-c",
+        f"import json, pathlib; p = pathlib.Path({str(vq.drill_dir(root, 'synthetic'))!r}); p.mkdir(parents=True, exist_ok=True); (p / {vq.DRILL_STATS!r}).write_text('{{}}'); "
         f"(p / {vq.DRILL_DONE!r}).write_text(json.dumps({{'n_hits': 12, 'hits_per_min': 40.0}}))"]])
     tid = client.post("/api/run/drill", json={}).get_json()["task"]
     _wait(client, tid)
@@ -288,3 +288,42 @@ def test_home_does_not_show_the_result_of_the_other_video(client, tmp_path):
     assert not h["drill"]["done"] and h["other_name"] == "IMG_1~2"
     assert not client.get("/api/drill").get_json()["done"]
     server.S.cap.release()
+
+
+def test_a_drill_stopped_after_finding_the_shuttle_is_resumed(tmp_path):
+    """シャトルを探し終えた後（人を探す・まとめる）で止まった動画は「途中まで」。続きは、シャトルを探し直さない。"""
+    import os
+
+    vid, root = _videos(tmp_path / "videos", 1)[0], tmp_path / "out"
+    d = vq.drill_dir(root, "drill_0")
+
+    def cmd(**k):
+        it = vq.item_for(vid, root)
+        it.todo = ["drill"]
+        return vq.commands(it, root, lambda *a: list(a), **k)[0]
+
+    vq.mark_started(root, "drill_0")
+    it = vq.item_for(vid, root)
+    assert not it.drill_done and not it.drill_partial and "--people" in cmd(people=True)      # シャトルもまだ
+    (d / vq.DRILL_DONE).write_text("{}")
+    it = vq.item_for(vid, root)
+    assert not it.drill_done and it.drill_partial and "drill" in it.todo
+    assert "--sides-only" in cmd(people=True) and "--people" not in cmd(people=True)
+    assert "--sides-only" not in cmd()                                    # 人を分けないなら、はじめから
+    (d / vq.DRILL_STATS).write_text("{}")
+    t = (d / vq.DRILL_STARTED).stat().st_mtime + 5
+    os.utime(d / vq.DRILL_STATS, (t, t))
+    it = vq.item_for(vid, root)
+    assert it.drill_done and not it.drill_partial
+    # 済んだ動画の解析し直しには印を付けない（止めれば前の結果に戻る）。印のない前からの結果は「済み」
+    vq.mark_started(root, "drill_0")
+    assert vq.item_for(vid, root).drill_done
+    (d / vq.DRILL_STARTED).unlink()
+    (d / vq.DRILL_STATS).unlink()
+    assert vq.item_for(vid, root).drill_done
+
+
+def test_file_names_match_the_drill_module():
+    from smash_speed import drill
+
+    assert vq.DRILL_STATS == drill.STATS_FILE and vq.DRILL_DONE == drill.DETECT_INFO_FILE
