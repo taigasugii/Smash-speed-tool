@@ -80,19 +80,28 @@ def _sleep_in_child(x):
 
 @pytest.fixture
 def quick_stall(monkeypatch):
-    """止まったとみなすまでの時間を短くする（0.2 秒ごとに見て、25 回 = 5 秒続いたら）。
+    """止まったとみなすまでの時間を短くする（0.2 秒ごとに見て、3 回続いたら）。
 
-    短すぎると、PC が混んでいて子の起動や計算がなかなか進まないときに、動いている子まで止まったとみなしてしまう
-    （品質チェックを並べて流したときに、3 回 = 0.6 秒では何度か落ちた）。"""
+    「計算している」とみなす CPU 時間も、見る間隔と同じ割合で縮める（本番は 5 秒に 0.2 秒＝1 コアの 4%）。
+    縮めないと 0.2 秒に 0.2 秒（1 コアをまるごと）を求めることになり、PC が混んでいると起動中・計算中の子も止められる。
+    """
+    monkeypatch.setattr(shot_fit, "POOL_IDLE_CPU_S", shot_fit.POOL_IDLE_CPU_S * 0.2 / shot_fit.POOL_POLL_S)
     monkeypatch.setattr(shot_fit, "POOL_POLL_S", 0.2)
-    monkeypatch.setattr(shot_fit, "POOL_STALL_POLLS", 25)
+    monkeypatch.setattr(shot_fit, "POOL_STALL_POLLS", 3)
     monkeypatch.setattr(shot_fit, "POOL_DEAD_POLLS", 2)
+
+
+def _warm(sec):
+    time.sleep(sec)
+    return os.getpid()
 
 
 def _run_chunks(fn, chunks):
     got: dict = {}
     notes: list[str] = []
     with shot_fit.worker_pool(2):
+        # 子を 2 つとも起動し終えてから確かめる（混んだ PC では起動の読み込み待ちが、縮めた「止まった」の時間より長い）
+        assert len(set(shot_fit.pool_executor().map(_warm, [0.5, 0.5]))) == 2
         _fit_chunks((), chunks, 1, got.update, notes.append, fit_groups=fn)
     return got, notes
 
@@ -113,9 +122,8 @@ def test_exception_in_child_refits_that_chunk_here():
     assert len(notes) == 1 and "ValueError" in notes[0]
 
 
-def test_child_dying_refits_the_rest_here(quick_stall, monkeypatch):
+def test_child_dying_refits_the_rest_here(quick_stall):
     """子のプロセスが落ちても待ち続けず、返っていない組をこのプロセスで計算する。"""
-    monkeypatch.setattr(shot_fit, "POOL_STALL_POLLS", 500)     # 「落ちた」と分かることだけを見る
     got, notes = _within(120, _run_chunks, _groups_die_first, CHUNKS)
     assert set(got) == {0, 1, 2, 3}
     assert got[0] == ("parent", 0)
