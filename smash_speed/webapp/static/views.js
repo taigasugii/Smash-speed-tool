@@ -17,6 +17,13 @@ async function openVideo(path, captureFps) {
 // 打った瞬間の求め方（result.csv の impact_method）の名前
 const IMPACT_NAMES = { audio: "打球音", crossing: "軌道の交点", hitter_position: "打つ人の位置", first_frame: "最初に写ったコマ", manual: "手動" };
 
+/** 最初の画面に出す「調べること」。id は、動画を開いた後に出す画面。 */
+const AIMS = [
+  { id: "drill", title: "基礎打ちの練習", what: "打った数・テンポ・何本続いたか", need: "コート合わせはいりません" },
+  { id: "fastest", title: "スマッシュの速さ", what: "動画の中のスマッシュを速い順に並べる", need: "コート合わせが 1 回いります" },
+  { id: "shots", title: "試合・ゲーム練習", what: "すべての球の種類と速さ、ラリー、選手の動き", need: "コート合わせが 1 回いります" },
+];
+
 App.views.home = {
   title: "ホーム",
 
@@ -78,9 +85,9 @@ App.views.home = {
   async render(el) {
     const m = App.meta;
     if (m) await this.renderStatus(el);
-    el.appendChild(h(`<div class="hero">
+    el.appendChild(h(`<div class="hero">${m ? `
       <div class="card">
-        <h2>${m ? "スマッシュ 1 本を詳しく測るとき" : "スマッシュの初速を、動画から測ります"}</h2>
+        <h2>スマッシュ 1 本を詳しく測るとき</h2>
         <p class="desc">左のメニューの 1〜5 を順に進めるだけです。各画面に、何をすればよいかを書いてあります。</p>
         <div class="steps-intro">
           <div class="s"><span class="n">手順 1</span><b>スマッシュを選ぶ</b><span class="muted small">動画の中の 1 本を、時間の範囲で選びます</span></div>
@@ -88,7 +95,12 @@ App.views.home = {
           <div class="s"><span class="n">手順 3</span><b>打つ人と着地点</b><span class="muted small">床の上を 2 回クリックします</span></div>
           <div class="s"><span class="n">手順 4・5</span><b>解析して結果を見る</b><span class="muted small">ボタンを押すと初速・平均速度が出ます</span></div>
         </div>
-      </div>
+      </div>` : `
+      <div class="card">
+        <h2>動画から、何を調べますか？</h2>
+        <p class="desc">調べたいことを押して動画を選ぶと、その画面が開きます。あとから別のことも調べられます。</p>
+        <div class="aims">${AIMS.map((a) => `<button data-v="${a.id}"><b>${a.title}</b><span class="small">${a.what}</span><span class="muted small">${a.need}</span></button>`).join("")}</div>
+      </div>`}
       <div class="card" id="home-open"></div></div>`));
     const box = $("#home-open", el);
     if (m) {
@@ -110,6 +122,7 @@ App.views.home = {
         <div class="row" style="justify-content:center"><button class="btn primary big" id="pick">${App.remote ? "デスクトップの動画を選ぶ…" : "動画を選ぶ…"}</button>
         ${App.remote ? '<button class="btn big" id="up">この端末の動画を送る…</button>' : ""}</div></div>`));
       $("#pick", box).onclick = () => chooseVideo();
+      $$(".aims button", el).forEach((b) => { b.onclick = () => chooseVideo(b.dataset.v); });
       if (App.remote) $("#up", box).onclick = () => sendVideo();
     }
     const slow = h(`<div class="card"><h2>スロー動画の場合</h2>
@@ -133,13 +146,21 @@ App.views.home = {
 async function sendVideo() {
   const p = await uploadVideo();
   if (!p) return;
-  if (await openVideo(p)) { toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました"); go("clip"); }
+  videoOpened(await openVideo(p), "home");
 }
 
-async function chooseVideo() {
+/** 動画を開いた後の画面へ。コート合わせの要る画面は、合わせていなければ先にコート合わせへ。 */
+function videoOpened(okk, view) {
+  if (!okk) return;
+  toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました");
+  const needsCourt = view === "fastest" || view === "shots";
+  if (needsCourt && !stepDone("calib")) { toast("先にコートを合わせます（1 回だけ）。済んだら、ホームから続けられます", "ok"); go("calib"); } else go(view);
+}
+
+async function chooseVideo(view = "home") {
   const p = await pickPath("video", { initial: App.state.video ? App.state.video.replace(/[\\/][^\\/]*$/, "") : "" });
   if (!p) return;
-  if (await openVideo(p)) { toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました"); go("clip"); }
+  videoOpened(await openVideo(p), view);
 }
 
 async function makeDemo(speed = 80, fps = 240, exposure = 0) {

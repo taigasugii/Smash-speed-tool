@@ -151,3 +151,11 @@ def test_files_are_opened_through_one_door():
     """ファイル・フォルダを開く所は ``openPath`` だけ（スマホからはデスクトップのアプリで開けないため。N31）。"""
     for f in STATIC.glob("*.js"):
         assert f.read_text(encoding="utf-8").count("/api/open") == (1 if f.name == "core.js" else 0), f.name
+
+
+def test_first_screen_leads_to_real_screens():
+    """最初の画面の「調べること」は、どれもメニューにある画面へ行く（N32）。"""
+    views, core = _js("views.js"), _js("core.js")
+    ids = re.findall(r'\{ id: "(\w+)"', views[views.index("const AIMS = ["):views.index("];", views.index("const AIMS = ["))])
+    nav = re.findall(r'id: "(\w+)"', core[core.index("const NAV = ["):core.index("];", core.index("const NAV = ["))])
+    assert ids == ["drill", "fastest", "shots"] and set(ids) <= set(nav)
