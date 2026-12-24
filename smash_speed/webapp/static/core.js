@@ -355,10 +355,18 @@ function uploadVideo() {
   return new Promise((resolve) => {
     const inp = h(`<input type="file" accept="video/*,.mov,.mp4" style="display:none">`);
     document.body.appendChild(inp);
-    inp.onchange = () => {
+    inp.onchange = async () => {
       const f = inp.files[0];
       inp.remove();
       if (!f) return resolve("");
+      const N = 256 * 1024, q = new FormData();
+      q.append("size", f.size);
+      q.append("head", f.slice(0, N), "head");
+      q.append("tail", f.slice(Math.max(0, f.size - N)), "tail");
+      let c = {};
+      try { c = await (await fetch("/api/upload/check", { method: "POST", body: q })).json(); } catch (e) { /* 送るときに分かる */ }
+      if (c.ok === false) { toast(c.error, "bad"); return resolve(""); }
+      if (c.path) { toast("前に送った同じ動画があるので、それを開きます"); return resolve(c.path); }
       const fd = new FormData();
       fd.append("file", f, f.name);
       const xhr = new XMLHttpRequest();

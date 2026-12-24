@@ -128,7 +128,6 @@ App.views.home = {
 async function sendVideo() {
   const p = await uploadVideo();
   if (!p) return;
-  toast("デスクトップに送りました");
   if (await openVideo(p)) { toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました"); go("clip"); }
 }
 

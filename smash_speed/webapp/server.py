@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -527,6 +528,31 @@ def browse():
     return ok(dir=str(p), parent=str(p.parent) if p.parent != p else "", entries=entries[:2000])
 
 
+UPLOAD_ENDS = 256 * 1024          # 同じ動画かを、大きさと両端のこのバイト数で見分ける
+UPLOAD_SPARE = 2_000_000_000      # 送ったあとに残しておく空き（解析の結果の分）
+
+
+@app.post("/api/upload/check")
+def upload_check():
+    """動画を送る前に：前に送った同じ動画があれば ``path``、入りきらなければ理由を返す（送り終えてから分かると何分も無駄になる）。"""
+    size = request.form.get("size", 0, int)
+    ends = [request.files[k].read(UPLOAD_ENDS) if k in request.files else b"" for k in ("head", "tail")]
+    for p in sorted(UPLOAD_DIR.glob("*")) if UPLOAD_DIR.is_dir() and size > 0 else []:
+        if p.suffix.lower() not in VIDEO_EXT or p.stat().st_size != size:
+            continue
+        with p.open("rb") as f:
+            head = f.read(UPLOAD_ENDS)
+            f.seek(max(0, size - UPLOAD_ENDS))
+            if [head, f.read(UPLOAD_ENDS)] == ends:
+                return ok(path=str(p))
+    # 受け取る間は、一時ファイルと保存先の両方に置く
+    free = shutil.disk_usage(UPLOAD_DIR if UPLOAD_DIR.is_dir() else PROJECT_ROOT).free
+    if free < 2 * size + UPLOAD_SPARE:
+        return err(f"デスクトップの空きが足りないため、送っていません（空き {free / 1e9:.1f} GB、必要なのは約 {(2 * size + UPLOAD_SPARE) / 1e9:.1f} GB）。"
+                   "いらないファイルを消してから、もう一度送ってください。")
+    return ok(path=None)
+
+
 @app.post("/api/upload")
 def upload():
     """離れた端末（スマホなど）から動画を送り、デスクトップの ``data/uploads`` に保存する。"""
@@ -542,7 +568,13 @@ def upload():
     while dst.exists():
         dst = UPLOAD_DIR / f"{stem}_{n}{dst.suffix}"
         n += 1
-    f.save(dst)
+    part = dst.with_name(dst.name + ".part")      # 書ききってから動画の名前にする（途中で切れたものを動画として出さない）
+    try:
+        f.save(part)
+        part.replace(dst)
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        return err(f"デスクトップに保存できませんでした（空きが足りないかもしれません）。{e.strerror or ''}")
     return ok(path=str(dst))
 
 
