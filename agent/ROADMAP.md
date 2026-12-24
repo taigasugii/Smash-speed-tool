@@ -969,3 +969,5 @@ A〜F 章の残りは人の答え待ち（`[?]`）。答えが付いたら、こ
 - **GUI の「記録の推移」の結果にも、入れなかった記録の数を出す**（M2、2026-12-25）：`history.write_history` は入れなかった記録と理由を
   `history.html` の下に出すようになったが、`/api/history`（`webapp/server.py`）の返す数には入っていない。M 章では `webapp/` を触らないので、
   `find_sessions(root, skipped)`・`find_drill_sessions(root, skipped)` の `skipped` の数を返し、画面の「○ 日分」の横に「入れなかった記録 ○ か所」と出す。
+- **全部の画面の使いやすさの見直し**（2026-12-25 済み、`opus/gui-usability`）：スマホの幅・はじめて使う人の目で 17 画面を見直した。
+  残り：スマホの実機で試すこと、レポートのページ（`report.html`）の見直し。
