@@ -1884,12 +1884,46 @@ def drill_swap_sides():
         user = drill_user.swap(d, None if i is None else int(i))
     except ValueError as e:
         return err(str(e))
+    _drill_summary_again(d)
+    return ok(**user)
+
+
+def _drill_summary_again(d: Path) -> None:
+    """人が直した後に、練習の種類は変えずに、まとめとレポートを書き直す。"""
+    from smash_speed import drill
+
     try:
         kind = json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8")).get("kind")
     except (OSError, json.JSONDecodeError):
         kind = None
     drill.summarize_dir(d, kind=kind, progress=lambda m: None)
-    return ok(**user)
+
+
+@app.post("/api/drill/edit_hit")
+def drill_edit_hit():
+    """数えまちがえた打球を直す：時刻 ``t`` に打っている（``hit`` が真）・打っていない。区切り・まとめ・レポートも直す。
+
+    返す ``i`` は、直した後にその時刻が入る打ち合い（``drill_segments.csv`` の行。なければいちばん近いもの、1 つもなければ None）。
+    """
+    from smash_speed import drill, drill_user
+
+    d = _drill_out()
+    if d is None or not (d / drill.HITS_FILE).exists() or _under_out_root(d / drill.HITS_FILE) is None:
+        return err("先に「基礎打ちを解析する」を押してください。")
+    if busy():
+        return err(BUSY_MESSAGE, 409)
+    b = body()
+    try:
+        t = float(b["t"])
+        drill_user.edit_hit(d, t, bool(b.get("hit")))
+    except (KeyError, TypeError):
+        return err("時刻がありません")
+    except ValueError as e:
+        return err(str(e))
+    _drill_summary_again(d)
+    seg = pd.read_csv(d / drill.SEGMENTS_FILE)
+    away = np.maximum(0, np.maximum(seg.t_start - t, t - seg.t_end))
+    return ok(i=int(away.idxmin()) if len(seg) else None)
 
 
 @app.get("/api/drill_scene")
@@ -1897,7 +1931,8 @@ def drill_scene():
     """続いた打ち合い 1 回の場面（``i`` は ``drill_segments.csv`` の行）。
 
     ショットの一覧の場面と同じ形の ``frames``（``[コマ, 時刻, x, y]``。見えないコマは x・y が None）を、
-    打ち合いの 0.8 秒前から 1 秒後まで返す。長い打ち合いは 1 秒に 30 コマほどに間引く。``hits`` は打った時刻と側。
+    打ち合いの 1.2 秒前から 2 秒後まで（となりの打ち合いの手前まで）返す。端の打球の見落としにも気付けるように。
+    長い打ち合いは 1 秒に 30 コマほどに間引く。``hits`` は打った時刻と側。
     """
     from smash_speed import drill
     from smash_speed.shot_list import DETECTIONS_FILE
@@ -1910,7 +1945,11 @@ def drill_scene():
     if not 0 <= k < len(seg):
         return err("その打ち合いはありません")
     r = seg.iloc[k]
-    t0, t1 = float(r.t_start) - 0.8, float(r.t_end) + 1.0
+    t0, t1 = float(r.t_start) - 1.2, float(r.t_end) + 2.0
+    if k > 0:
+        t0 = max(t0, min(float(seg.t_end[k - 1]) + 0.1, float(r.t_start) - 0.3))
+    if k + 1 < len(seg):
+        t1 = min(t1, max(float(seg.t_start[k + 1]) - 0.1, float(r.t_end) + 0.3))
     df = pd.read_csv(d / DETECTIONS_FILE)
     a = df[(df.timestamp >= t0) & (df.timestamp <= t1)]
     if len(a) > 1:

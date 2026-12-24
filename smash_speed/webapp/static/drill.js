@@ -180,9 +180,16 @@ App.views.drill = {
         <select id="speed" title="再生の速さ"><option value="1">ふつうの速さ</option><option value="0.5">1/2 の速さ</option>
           <option value="0.25">1/4 の速さ</option></select>
         <input type="range" id="sl" min="0" max="${frames.length - 1}" value="0" style="flex:1;min-width:120px">
-        <span class="small muted" id="when" style="min-width:150px"></span></div>`;
+        <span class="small muted" id="when" style="min-width:150px"></span></div>
+      <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+        <button class="btn sm" id="hprev">◀ 前の打球</button><button class="btn sm" id="hnext">次の打球 ▶</button>
+        <button class="btn sm" id="hadd">この瞬間に打っている（数え忘れ）</button>
+        <button class="btn sm" id="hdel">この球は打っていない</button>
+        <span class="muted small" style="flex:1;min-width:200px">数えまちがいは、シャトルに当たった瞬間のコマで止めて直します。まとめもすぐ直り、逆のボタンで元に戻ります。</span></div>`;
     const img = $("img", scene), sl = $("#sl", step), now = $("#now", scene), trail = $("#trail", scene);
     const hitT = v.hits.map((x) => x[0]);
+    const NEAR = 0.15;                                   // 同じ打球とみなす時刻の差（drill_user.SAME_HIT_S）
+    const hitAt = (t) => hitT.find((x) => Math.abs(x - t) <= NEAR);
     const show = (i) => {
       k = Math.min(frames.length - 1, Math.max(0, i));
       const [f, t, x, y] = frames[k];
@@ -195,6 +202,11 @@ App.views.drill = {
       const n = hitT.filter((ht) => ht <= t + 1e-3).length;
       const who = n && v.hits[n - 1][1] ? `（${this.names[v.hits[n - 1][1]]}）` : "";
       $("#when", step).textContent = `${fmt(t, 2)} 秒・${n ? `${n} 本目${who}` : "打つ前"}${x == null ? "・シャトルは見つからず" : ""}`;
+      const on = hitAt(t) != null;
+      $("#hadd", step).disabled = on; $("#hdel", step).disabled = !on;
+      $("#hprev", step).disabled = !hitT.some((x) => x < t - 0.05);
+      $("#hnext", step).disabled = !hitT.some((x) => x > t + 0.05);
+      now.setAttribute("r", W / (on ? 90 : 180));        // 打った瞬間は印を大きく
       $("#prev", step).disabled = k === 0;
       $("#next", step).disabled = k === frames.length - 1;
     };
@@ -223,6 +235,22 @@ App.views.drill = {
     $("#prev", step).onclick = () => { stop(); show(k - 1); };
     $("#next", step).onclick = () => { stop(); show(k + 1); };
     sl.oninput = () => { stop(); show(+sl.value); };
+    const nearest = (t) => frames.reduce((a, q, j) => (Math.abs(q[1] - t) < Math.abs(frames[a][1] - t) ? j : a), 0);
+    $("#hprev", step).onclick = () => { stop(); show(nearest(hitT.filter((x) => x < frames[k][1] - 0.05).pop())); };
+    $("#hnext", step).onclick = () => { stop(); show(nearest(hitT.find((x) => x > frames[k][1] + 0.05))); };
+    const edit = async (hit) => {
+      stop();
+      const t = frames[k][1];
+      const q = await api.post("/api/drill/edit_hit", { t, hit });
+      if (!q.ok) return toast(q.error, "bad");
+      toast(hit ? "数えました。まとめも直しました" : "数えるのをやめました。まとめも直しました", "ok");
+      this.sel = q.i; this.at = t;                       // 同じコマに戻って続ける
+      const y = $("#content").scrollTop;
+      await go("drill");
+      $("#content").scrollTop = y;
+    };
+    $("#hadd", step).onclick = () => edit(true);
+    $("#hdel", step).onclick = () => edit(false);
     this.keyh = (e) => {
       if (!box.isConnected || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.key === "ArrowLeft") { stop(); show(k - 1); e.preventDefault(); }
@@ -230,6 +258,7 @@ App.views.drill = {
       if (e.key === " ") { playBtn.click(); e.preventDefault(); }
     };
     window.addEventListener("keydown", this.keyh);
-    show(0);
+    show(this.at == null ? 0 : nearest(this.at));
+    this.at = null;
   },
 };

@@ -177,3 +177,90 @@ def test_swap_sides_needs_sides(web):
     client.get("/api/drill")
     r = client.post("/api/drill/swap_sides", json={}).get_json()
     assert not r["ok"] and "どちらが打ったか" in r["error"]
+
+
+def _edit(client, t, hit):
+    return client.post("/api/drill/edit_hit", json={"t": t, "hit": hit}).get_json()
+
+
+def test_missed_and_extra_hits_can_be_fixed_and_undone(web):
+    """見落とした球を足す・打っていない球を消すと、区切りもまとめも直る。逆にもう一度で元に戻る（N14）。"""
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    client.post("/api/drill/kind", json={"kind": "smash"})
+    before = pd.read_csv(dd / drill.HITS_FILE)
+
+    r = _edit(client, float(t[-1]) + 0.6, True)                     # 2 回目の打ち合いの最後の 1 本を数え忘れていた
+    assert r["ok"] and r["i"] == 1
+    v = client.get("/api/drill").get_json()
+    assert [s["n_hits"] for s in v["segments"]] == [8, 7] and v["stats"]["n_hits"] == 15 and v["kind"] == "smash"
+    assert _sides(dd) == "ho" * 7 + "h"                             # 打った人は、前の球の逆の人
+    assert "もう数えて" in _edit(client, float(t[-1]) + 0.6, True)["error"]
+    assert _edit(client, float(t[-1]) + 0.55, False)["ok"]           # 取り消す（近いコマでもよい）
+
+    assert _edit(client, float(t[0]), False)["ok"]                  # 最初の 1 本は打っていなかった
+    v = client.get("/api/drill").get_json()
+    assert [s["n_hits"] for s in v["segments"]] == [7, 6] and v["segments"][0]["t_start"] == pytest.approx(t[1], abs=1e-3)
+    assert "ありません" in _edit(client, float(t[0]), False)["error"]
+    assert _edit(client, float(t[0]), True)["ok"]
+    after = pd.read_csv(dd / drill.HITS_FILE)
+    pd.testing.assert_frame_equal(after[before.columns], before, check_dtype=False)
+    assert not client.post("/api/drill/edit_hit", json={"hit": True}).get_json()["ok"]
+
+
+def test_fixed_hits_survive_new_analysis_and_side_swap(web):
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    _edit(client, float(t[0]), False)
+    _edit(client, float(t[-1]) + 0.6, True)
+    client.post("/api/drill/swap_sides", json={})
+    client.post("/api/drill/swap_sides", json={"i": 1})
+    want = pd.read_csv(dd / drill.HITS_FILE)[["t", "side"]]
+    _fake_drill(dd)                                                 # 解析し直して、プログラムの決めた打球に戻った
+    drill.segments_for_dir(dd, progress=lambda m: None)
+    assert drill_user.apply(dd)
+    pd.testing.assert_frame_equal(pd.read_csv(dd / drill.HITS_FILE)[["t", "side"]], want)
+    assert pd.read_csv(dd / drill.SEGMENTS_FILE).n_hits.tolist() == [7, 7]
+
+
+def test_hit_found_only_by_sound_can_be_confirmed(web):
+    """打ち合いの端の、音だけで見つけた球（シャトルが動いて写っていない）は本数に入らない。人が確かめれば入る。"""
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    late = float(t[-1]) + 1.5
+    h = pd.read_csv(dd / drill.HITS_FILE).assign(method="track")
+    h = pd.concat([h, pd.DataFrame({"t": [late], "side": ["h"], "method": ["audio"]})], ignore_index=True)
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    n = lambda: [s["n_hits"] for s in client.get("/api/drill").get_json()["segments"]]     # noqa: E731
+    assert n() == [8, 6]
+    assert _edit(client, late, True)["ok"] and n() == [8, 7]
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    assert drill_user.apply(dd) and n() == [8, 7]
+    assert _edit(client, late, False)["ok"] and n() == [8, 6]
+    assert pd.read_csv(dd / drill.HITS_FILE).method.tolist()[-1] == "audio"
+
+
+def test_all_hits_can_be_removed(web):
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    for x in t:
+        r = _edit(client, float(x), False)
+        assert r["ok"]
+    assert r["i"] is None and client.get("/api/drill").get_json()["segments"] == []
+    assert _edit(client, float(t[0]), True)["i"] == 0
+
+
+def test_scene_shows_a_little_before_and_after(web):
+    """端の見落としに気付けるように前後も見せるが、となりの打ち合いには入らない。"""
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    ts = [f[1] for f in client.get("/api/drill_scene?i=0").get_json()["frames"]]
+    assert ts[-1] == pytest.approx(t[7] + 2.0, abs=0.05) and ts[-1] < t[8]
