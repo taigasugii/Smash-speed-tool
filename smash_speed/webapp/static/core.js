@@ -411,6 +411,12 @@ function uploadVideo() {
 /** 開いている動画のコマの画像の番地（動画の印を付ける。付けないと、前に開いた動画のコマをブラウザが使い回す）。 */
 const frameUrl = (i, w) => `/api/frame?i=${i}&w=${w}&v=${App.meta ? App.meta.tag : ""}`;
 
+/** 入れた数を読む（全角・「12.3 秒」も）。空なら null、読めなければ NaN。 */
+function typedNumber(s) {
+  const t = String(s).normalize("NFKC").trim().replace(/\s*(秒|s|fps)$/i, "");
+  return t === "" ? null : Number(t);
+}
+
 function pathField(label, key, kind = "file", opts = {}) {
   const el = h(`<div class="field"><label>${label}</label><div class="pathbox">
     <input class="input" value="${esc(App.state[key] || "")}" placeholder="${esc(opts.placeholder || "")}"><button class="btn sm">選ぶ…</button></div></div>`);

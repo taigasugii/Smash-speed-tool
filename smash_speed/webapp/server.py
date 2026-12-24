@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 import webbrowser
 import zipfile
@@ -333,6 +334,32 @@ def body() -> dict[str, Any]:
     return request.get_json(silent=True) or {}
 
 
+def _clean_path(s: Any) -> Any:
+    """貼り付けた場所の前後の空白と引用符を取る（エクスプローラーの「パスのコピー」は ``"…"`` になる）。"""
+    return s.strip().strip('"').strip() if isinstance(s, str) and '"' in s else s
+
+
+def _number(s: Any) -> float | None:
+    """画面で入れた数（全角・``240fps`` のような単位つきも読む）。空なら None、読めなければ ``ValueError``。"""
+    t = unicodedata.normalize("NFKC", str("" if s is None else s)).strip()
+    if not t:
+        return None
+    m = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*(?:fps|秒|s)?", t, re.IGNORECASE)
+    if not m:
+        raise ValueError(t)
+    return float(m[1])
+
+
+def out_problem() -> str | None:
+    """結果の保存先が使えない理由（外付けのドライブを外したなど）。使えれば None。"""
+    root = out_root()
+    p = next((q for q in (root, *root.parents) if q.exists()), None)
+    if p is None or not p.is_dir():
+        return (f"結果の保存先（{root}）が見つかりません。外付けのドライブなら、つないでください。"
+                "場所を変えたときは、「設定」で保存先を選び直してください。")
+    return None
+
+
 @app.errorhandler(Exception)
 def _unexpected(e: Exception):
     """思わぬ失敗も、API では画面が読める形（JSON）で返す（HTML の 500 だと、画面は何も出さずに止まる）。"""
@@ -527,7 +554,7 @@ def get_state():
 
 @app.post("/api/state")
 def set_state():
-    S.state.update(body())
+    S.state.update({k: _clean_path(v) for k, v in body().items()})
     S.save()
     return ok(state=S.state)
 
@@ -767,15 +794,21 @@ def _recall_video(path: str) -> dict[str, Any]:
 @app.post("/api/video")
 def open_video():
     b = body()
-    path = b.get("path") or S.state.get("video")
+    path = _clean_path(b.get("path")) or S.state.get("video")
     if not path or not Path(path).exists():
         return err(VIDEO_GONE if path else "動画が選ばれていません")
+    try:
+        typed = _number(b.get("capture_fps")) or None
+    except ValueError:
+        typed = -1.0
+    if typed is not None and not 10 <= typed <= 5000:
+        return err("撮影 fps は、10 から 5000 までの数で入れてください（例 240）。ふつうの動画は空欄のままにします。")
     changed = S.state.get("video") != path
     if changed:
         _remember_video()
     mine = _recall_video(path) if changed else {}
     # 実際の撮影 fps は、画面で決めたとき（``capture_fps`` があるとき）だけ変える。なければ、この動画で前に入れた値
-    fps = b["capture_fps"] if "capture_fps" in b else mine.get("capture_fps") if changed else S.state.get("capture_fps")
+    fps = typed if "capture_fps" in b else mine.get("capture_fps") if changed else S.state.get("capture_fps")
     fps = float(fps) if fps not in (None, "", 0) else None
     try:
         meta = _probe_cached(path, fps)
@@ -1227,6 +1260,8 @@ def run(kind: str):
     st = S.state
     if kind in READS_VIDEO and st.get("video") and not Path(st["video"]).exists():
         return err(VIDEO_GONE)
+    if out_problem():
+        return err(out_problem())
     root = out_root()
     if kind == "onsets":
         args = ["onsets", *video_args()]
@@ -1503,7 +1538,7 @@ def _shots_dir_for_video() -> str:
 
 @app.get("/api/home")
 def home():
-    return ok(**home_status())
+    return ok(**home_status(), out_problem=out_problem())
 
 
 @app.get("/api/queue")

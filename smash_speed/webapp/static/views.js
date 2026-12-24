@@ -24,6 +24,8 @@ App.views.home = {
   // 順番は「動画を選ぶ → コートを合わせる（基礎打ちの解析は合わせなしで先にできる）→ 解析する → 見る」
   async renderStatus(el) {
     const r = await api.get("/api/home");
+    if (r.out_problem) el.appendChild(h(`<div class="callout bad" style="margin-bottom:16px"><b>${esc(r.out_problem)}</b>
+      <p style="margin:6px 0 8px">つながるまで、前に解析した動画も「まだ」に見えます（結果は消えていません）。</p><button class="btn sm" onclick="go('settings')">設定を開く</button></div>`));
     if (!r.ok || !r.video) return;
     const D = r.drill || {}, S = r.shots || {};
     const next = r.next;
@@ -118,7 +120,7 @@ App.views.home = {
     $("#apply", slow).onclick = async () => {
       const v = $("#cfps", slow).value.trim();
       if (!App.state.video) return toast("先に動画を選んでください", "bad");
-      if (await openVideo(App.state.video, v ? +v : null)) { toast("反映しました", "ok"); go("home"); }
+      if (await openVideo(App.state.video, v || null)) { toast("反映しました", "ok"); go("home"); }
     };
     const demo = h(`<div class="card"><h2>はじめての方へ：お試し用の動画で一通り試す</h2>
       <p class="desc">正解（初速 288 km/h）がわかっている合成動画を作り、コート合わせ・打つ人と着地点・区間を自動で設定します。あとは手順 4 の「解析する」を押すだけです。</p>
@@ -390,7 +392,12 @@ App.views.analyze = {
     const sel = $("#imp", g); sel.value = st.impact_method || "auto";
     const showImp = () => { $("#impd", g).textContent = IMPACT.find((x) => x[0] === sel.value)[2]; $("#manual", g).classList.toggle("hidden", sel.value !== "manual"); };
     sel.onchange = () => { App.save({ impact_method: sel.value }); showImp(); }; showImp();
-    $("#impt", g).onchange = (e) => App.save({ impact_time: e.target.value ? +e.target.value : null });
+    $("#impt", g).onchange = (e) => {
+      const v = typedNumber(e.target.value);
+      if (Number.isNaN(v)) { e.target.value = App.state.impact_time ?? ""; return toast("打点時刻は、秒の数で入れてください（例 12.34）", "bad"); }
+      e.target.value = v ?? "";
+      App.save({ impact_time: v });
+    };
     const seg = (id, key, def) => { const s = $(id, g); const set = (v) => { $$("button", s).forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }; set(st[key] || def); $$("button", s).forEach((b) => b.onclick = () => { App.save({ [key]: b.dataset.v }); set(b.dataset.v); }); };
     seg("#det", "detector", "baseline"); seg("#ci", "ci", "jacobian");
     const ovl = $("#ovl", g); ovl.checked = st.overlay !== false; ovl.onchange = () => App.save({ overlay: ovl.checked });
