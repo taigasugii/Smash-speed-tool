@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from smash_speed.webapp import server
+from smash_speed.webapp import keep, server
 
 
 @pytest.fixture()
@@ -129,3 +129,67 @@ def test_history_screen_tells_what_was_left_out(client, tmp_path):
     r = client.post("/api/history").get_json()
     assert r["ok"] and r["n_days"] == 0
     assert [x["where"] for x in r["skipped"]] == ["A_shots"] and "ありません" in r["skipped"][0]["reason"]
+
+
+# --- 解析し直しを途中で止めたとき（N5） ---
+
+def _old_result(d):
+    d.mkdir(parents=True)
+    (d / "shot_list.json").write_text('{"n_hits": 5}', encoding="utf-8")
+    (d / "shots.csv").write_text("前の表", encoding="utf-8")
+    (d / "calibration_agent.json").write_text("人が見る合わせ", encoding="utf-8")
+    os.utime(d / "shots.csv", (1_700_000_000, 1_700_000_000))
+
+
+def _rewrite(d, sleep: float) -> list[str]:
+    code = (f"import time,pathlib\nd=pathlib.Path({str(d)!r})\nd.joinpath('shots.csv').write_text('途中', encoding='utf-8')\n"
+            f"d.joinpath('players.csv').write_text('新')\nprint('wrote',flush=True)\ntime.sleep({sleep})\n"
+            "d.joinpath('shot_list.json').write_text('{\"n_hits\": 9}')")
+    return [server.python_exe(), "-c", code]
+
+
+def test_previous_result_comes_back_when_reanalysis_is_stopped(client, tmp_path):
+    d = tmp_path / "out" / "A_shots"
+    _old_result(d)
+    t = server.start_task("解析し直し", [_rewrite(d, 60)], **server._redo(d, "shot_list.json"))
+    _wait(lambda: "wrote" in t.lines)
+    assert (d / "shots.csv").read_text(encoding="utf-8") == "途中"
+    (d / "calibration_agent.json").write_text("解析の間に直した", encoding="utf-8")
+    t.cancel()
+    _wait(lambda: t.status != "running")
+    assert t.status == "cancelled" and any("前の結果に戻しました" in x for x in t.lines)
+    assert (d / "shots.csv").read_text(encoding="utf-8") == "前の表"
+    assert (d / "shots.csv").stat().st_mtime == 1_700_000_000
+    assert (d / "calibration_agent.json").read_text(encoding="utf-8") == "解析の間に直した"
+    assert not (d / keep.BEFORE_FILE).exists()
+
+
+def test_new_result_stays_when_reanalysis_finishes(client, tmp_path):
+    d = tmp_path / "out" / "A_shots"
+    _old_result(d)
+    t = server.start_task("解析し直し", [_rewrite(d, 0)], **server._redo(d, "shot_list.json"))
+    _wait(lambda: t.status != "running")
+    assert t.status == "done" and (d / "shots.csv").read_text(encoding="utf-8") == "途中"
+    assert not (d / keep.BEFORE_FILE).exists()
+    assert server._redo(tmp_path / "まだ", "shot_list.json") == {}          # はじめての解析では何もしない
+
+
+def test_result_is_settled_after_the_app_died(client, tmp_path):
+    """アプリごと落ちて写しが残っていたら、次に見るときに前の結果に戻す。解析が終わっていれば新しい結果のまま。"""
+    d = tmp_path / "out" / "A_shots"
+    _old_result(d)
+    keep.keep(d)
+    (d / "shots.csv").write_text("途中", encoding="utf-8")
+    server._settled(d, "shot_list.json")
+    assert (d / "shots.csv").read_text(encoding="utf-8") == "前の表"
+    keep.keep(d)
+    (d / "shots.csv").write_text("新しい表", encoding="utf-8")
+    (d / "shot_list.json").write_text("{}", encoding="utf-8")
+    later = time.time() + 5
+    os.utime(d / "shot_list.json", (later, later))
+    server._settled(d, "shot_list.json")
+    assert (d / "shots.csv").read_text(encoding="utf-8") == "新しい表" and not (d / keep.BEFORE_FILE).exists()
+    (d / keep.BEFORE_FILE).write_bytes(b"PK broken")                        # 写しの途中で落ちた
+    keep.keep(d)
+    keep.restore(d)
+    assert (d / "shots.csv").read_text(encoding="utf-8") == "新しい表"

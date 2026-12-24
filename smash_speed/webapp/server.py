@@ -15,8 +15,9 @@ import sys
 import threading
 import time
 import uuid
-import zlib
 import webbrowser
+import zipfile
+import zlib
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ from smash_speed.court import court_segments
 from smash_speed.geometry import floor_point
 from smash_speed.safe_file import write_text
 from smash_speed.video_io import VideoMeta, probe, seek_read
-from smash_speed.webapp import agent, form_api, label_api
+from smash_speed.webapp import agent, form_api, keep, label_api
 from smash_speed.webapp.remote import CONFIG_FILE as _REMOTE_CONFIG
 from smash_speed.webapp.remote import REMOTE
 
@@ -91,11 +92,12 @@ S = Session()
 # 裏で動かすコマンド
 # =============================================================================
 class Task:
-    def __init__(self, title: str, commands: list[list[str]], keep_going: bool = False):
+    def __init__(self, title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None):
         self.id = uuid.uuid4().hex[:10]
         self.title = title
         self.commands = commands
         self.keep_going = keep_going   # 真なら、失敗したコマンドがあっても次へ進む（まとめて解析。最後は failed）
+        self.keep = keep               # 解析し直す出力先。止まった・失敗したら前の結果に戻す（``keep``）
         self.lines: list[str] = []
         self.status = "running"   # running | done | failed | cancelled
         self.proc: subprocess.Popen | None = None
@@ -108,12 +110,25 @@ class Task:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self) -> None:
+        status = "failed"
         try:
-            self._run_commands()
+            if self.keep is not None:
+                keep.keep(self.keep)
+            status = self._run_commands()
+            if self.keep is not None:
+                if status == "done":
+                    keep.drop(self.keep)
+                else:
+                    keep.restore(self.keep)
+                    self.lines.append("解析し直す前の結果に戻しました。")
+        except (OSError, zipfile.BadZipFile) as e:
+            self.lines.append(f"前の結果の写しを扱えませんでした: {e}")
+            status = "failed" if status == "done" else status
         finally:
             self.ended = time.monotonic()
+            self.status = status       # 前の結果に戻し終えてから「終わった」にする
 
-    def _run_commands(self) -> None:
+    def _run_commands(self) -> str:
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         failed = False
@@ -130,8 +145,7 @@ class Task:
                                              text=True, encoding="utf-8", errors="replace")
             except OSError as e:
                 self.lines.append(f"起動できませんでした: {e}")
-                self.status = "failed"
-                return
+                return "failed"
             if self.cancelled:          # 始めるのと同時に「中止」が押された
                 _kill_tree(self.proc)
             for line in self.proc.stdout:
@@ -143,9 +157,8 @@ class Task:
                     failed = True
                     self.lines.append("（失敗しました。次へ進みます）")
                     continue
-                self.status = "cancelled" if self.cancelled else "failed"
-                return
-        self.status = "cancelled" if self.cancelled else ("failed" if failed else "done")
+                return "cancelled" if self.cancelled else "failed"
+        return "cancelled" if self.cancelled else ("failed" if failed else "done")
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -199,13 +212,24 @@ def cli(*args: Any) -> list[str]:
     return cmd + [str(a) for a in args]
 
 
-def start_task(title: str, commands: list[list[str]], keep_going: bool = False) -> Task:
+def start_task(title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None) -> Task:
     with _START_LOCK:           # 確かめてから始めるまでの間に、別の画面から始められないようにする
         if busy():
             raise TaskBusy
-        t = Task(title, commands, keep_going)
+        t = Task(title, commands, keep_going, keep)
         TASKS[t.id] = t
     return t
+
+
+def _redo(d: str | Path, done: str) -> dict[str, Any]:
+    """``d`` に終わった結果（``done`` のファイル）があれば、止めたときに戻せるようにする ``start_task`` の引数。"""
+    return {"keep": Path(d)} if (Path(d) / done).exists() else {}
+
+
+def _settled(d: str | Path, last_file: str) -> None:
+    """結果を読む前に、アプリごと落ちて途中になった解析し直しがあれば、前の結果に戻す。"""
+    if not busy():
+        keep.settle(d, last_file)
 
 
 def running_task() -> Task | None:
@@ -894,7 +918,7 @@ def run(kind: str):
             args.append("--footwork")
         if not b.get("model"):   # 学習したモデル（設定の detection.shot_list_model）は画面で選んだときだけ使う
             args.append("--baseline-detector")
-        t = start_task("すべてのショットを解析", [cli(*args)])
+        t = start_task("すべてのショットを解析", [cli(*args)], **_redo(out, "shot_list.json"))
     elif kind == "overlay":
         # ショットの一覧の結果を重ねた動画（mode=video）か、見どころの動画（mode=highlights）を書き出す
         from smash_speed.overlay import HIGHLIGHTS_DIR, OVERLAY_FILE
@@ -946,7 +970,7 @@ def run(kind: str):
 
         if b.get("kind") in DRILL_KINDS:
             args += ["--kind", b["kind"]]
-        t = start_task("基礎打ちの解析", [args])
+        t = start_task("基礎打ちの解析", [args], **_redo(vq.drill_dir(root, Path(st["video"]).stem), vq.DRILL_DONE))
     elif kind == "queue":
         from smash_speed import video_queue as vq
 
@@ -1034,6 +1058,7 @@ def home_status() -> dict[str, Any]:
     cam = load_camera()
     out["calibrated"] = bool(cam and not cam.get("error"))
     dd = vq.drill_dir(out_root(), stem)
+    _settled(dd, "drill_stats.json")
     if (dd / vq.DRILL_DONE).exists():
         try:
             info = json.loads((dd / vq.DRILL_DONE).read_text(encoding="utf-8"))
@@ -1051,6 +1076,7 @@ def home_status() -> dict[str, Any]:
             except (OSError, json.JSONDecodeError):
                 pass
     sd = Path(_shots_dir_for_video())
+    _settled(sd, SHOT_LIST_FILE)
     if (sd / SHOT_LIST_FILE).exists():
         try:
             info = json.loads((sd / SHOT_LIST_FILE).read_text(encoding="utf-8"))
@@ -1267,6 +1293,8 @@ def shots_get():
     from smash_speed.shots import SHOT_TYPE_LABELS, SHOTS_FILE, read_shots
 
     d = _shots_dir()
+    if d:
+        _settled(d, SHOT_LIST_FILE)
     model = default_tracknet(S.cfg()) is not None
     hint = None if model else tracknet_hint(S.cfg())
     if not d or not (Path(d) / SHOT_LIST_FILE).exists() or not (Path(d) / SHOTS_FILE).exists():
@@ -1430,6 +1458,8 @@ def drill_result():
     d = _drill_out()
     v = S.state.get("video")
     default_kind = drill.load_drill_kind(Path(v).stem) if v else None
+    if d is not None:
+        _settled(d, drill.STATS_FILE)
     if d is None or not (d / drill.DETECT_INFO_FILE).exists() or not (d / drill.HITS_FILE).exists():
         return ok(done=False, kinds=kinds, kind=default_kind)
     if not (d / drill.STATS_FILE).exists() and _under_out_root(d / drill.HITS_FILE):
