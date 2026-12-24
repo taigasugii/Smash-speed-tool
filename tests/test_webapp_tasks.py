@@ -243,3 +243,21 @@ def test_only_extracted_audio_can_be_cleared(client, tmp_path):
     r = client.post("/api/storage/clear_audio").get_json()
     assert (r["n"], r["freed"]) == (2, 200)
     assert all(p.exists() for p in keepers) and not any(p.exists() for p in wavs)
+
+
+def test_time_left_follows_the_real_pace(monkeypatch):
+    """残り時間：1 つの処理は目安 − 経過。まとめて解析は、終わった動画の速さで残りを直す。目安がなければ出さない（N34）。"""
+    monkeypatch.setattr(server.threading, "Thread", lambda **k: type("T", (), {"start": lambda self: None})())
+    t = server.Task("x", [["python", "a"]])
+    assert t.left_s() is None and t.info()["left_s"] is None
+    t.est_s = [600.0]
+    assert t.left_s(t.started + 100) == 500 and t.left_s(t.started + 900) == 0
+    q = server.Task("q", [["python", "-c", "x"]] * 3)
+    q.est_s = [100.0, 200.0, 300.0]
+    assert q.left_s() == 600
+    q.item_t = [1000.0]
+    assert q.left_s(1040.0) == 60 + 500
+    q.item_t = [1000.0, 1200.0]                     # 1 本目は目安の 2 倍かかった
+    assert q.left_s(1300.0) == (400 - 100) + 600
+    q.status = "done"
+    assert q.left_s() is None

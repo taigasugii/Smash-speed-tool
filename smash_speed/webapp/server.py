@@ -124,6 +124,8 @@ class Task:
         # まとめて解析の進み具合（「▶ 動画の名前」の行で 1 本進む）
         self.n_items = sum(1 for c in commands if c[1:2] == ["-c"])
         self.item, self.item_name = 0, ""
+        self.item_t: list[float] = []  # 1 本ずつの始めた時刻
+        self.est_s: list[float] = []   # かかる時間の目安 [s]。まとめて解析では 1 本ずつ。分からなければ空
         self.problems: list[str] = []  # うまくいかなかった動画と理由（まとめて解析）
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -178,6 +180,7 @@ class Task:
             for line in self.proc.stdout:
                 self.lines.append(line.rstrip("\n"))
                 if self.n_items and line.startswith("▶ "):
+                    self.item_t.append(time.monotonic())
                     self.item, self.item_name = self.item + 1, line[2:].strip()
             if self.proc.wait() != 0:
                 if self.keep_going and not self.cancelled:
@@ -194,11 +197,27 @@ class Task:
         if self.proc and self.proc.poll() is None:
             _kill_tree(self.proc)
 
+    def left_s(self, now: float | None = None) -> float | None:
+        """残り時間の目安 [s]。まとめて解析では、終わった動画の「実際 ÷ 目安」で残りを直す。目安がなければ None。"""
+        if self.status != "running" or not self.est_s:
+            return None
+        now = time.monotonic() if now is None else now
+        if not self.n_items:
+            return max(0.0, self.est_s[0] - (now - self.started))
+        t, k = list(self.item_t), len(self.item_t)
+        if not k:
+            return sum(self.est_s)
+        done = sum(self.est_s[:k - 1])
+        r = (t[-1] - t[0]) / done if done > 0 else 1.0
+        return max(0.0, r * self.est_s[k - 1] - (now - t[-1])) + r * sum(self.est_s[k:])
+
     def info(self) -> dict[str, Any]:
         """画面に出す進み具合（ログの行は除く）。"""
+        left = self.left_s()
         return {"id": self.id, "title": self.title, "status": self.status,
                 "elapsed_s": round((self.ended or time.monotonic()) - self.started, 1),
                 "item": self.item, "n_items": self.n_items, "item_name": self.item_name,
+                "left_s": None if left is None else round(left),
                 "why": self._why() if self.status == "failed" else None}
 
     def _why(self) -> dict[str, Any]:
@@ -1409,6 +1428,8 @@ def run(kind: str):
         if not busy():
             vq.mark_started(root, _name())
         t = start_task("基礎打ちの解析", [args], **again)
+        if S.meta is not None and not b.get("sides_only"):
+            t.est_s = [len(S.meta.timestamps) / vq.drill_speed(root)]
     elif kind == "queue":
         from smash_speed import video_queue as vq
 
@@ -1427,7 +1448,10 @@ def run(kind: str):
             for it in items:
                 if "drill" in it.todo:
                     vq.mark_started(root, output_name(it.path, root))
+        speed, counts = vq.drill_speed(root), [_frame_count(it) for it in items]
         t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
+        if all(counts):
+            t.est_s = [60 * vq.minutes_for(it, n, speed) for it, n in zip(items, counts)]
     elif kind == "propose_calib":
         if S.meta is None:
             return err("動画を開いてください")
@@ -1551,6 +1575,15 @@ def queue():
 _FRAME_COUNTS: dict[tuple, int | None] = {}   # 動画（場所・大きさ・日時）→ コマ数。開いて調べるので覚えておく
 
 
+def _frame_count(it: Any) -> int | None:
+    from smash_speed import video_queue as vq
+
+    key = (it.path, it.size_mb, it.mtime)
+    if key not in _FRAME_COUNTS:
+        _FRAME_COUNTS[key] = vq.frame_count(Path(it.path))
+    return _FRAME_COUNTS[key]
+
+
 @app.get("/api/queue/times")
 def queue_times():
     """まとめて解析の、動画ごとにかかる分の目安。コマ数を調べるのに動画を 1 本ずつ開くので、一覧とは別に返す。"""
@@ -1563,10 +1596,7 @@ def queue_times():
     for it in vq.list_videos(Path(d), out_root()):
         if it.done:
             continue
-        key = (it.path, it.size_mb, it.mtime)
-        if key not in _FRAME_COUNTS:
-            _FRAME_COUNTS[key] = vq.frame_count(Path(it.path))
-        n = _FRAME_COUNTS[key]
+        n = _frame_count(it)
         if n:
             out[it.path] = round(vq.minutes_for(it, n, speed), 1)
     return ok(minutes=out)

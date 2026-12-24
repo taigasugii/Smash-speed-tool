@@ -339,11 +339,12 @@ const Task = {
   },
   /** ほかのタブを見ていても、動いているか・終わったかが分かるように、タブの名前に印を付ける。 */
   pageTitle(mark) { document.title = mark + document.title.replace(/^[⏳✓✕] /u, ""); },
-  /** 「3/10 本目」と、始めてからの時間。 */
+  /** 「3/10 本目」と、始めてからの時間、残りの目安。 */
   timeText(r) {
     const s = Math.floor(r.elapsed_s || 0), m = Math.floor(s / 60);
     const t = m >= 60 ? `${Math.floor(m / 60)} 時間 ${m % 60} 分` : m ? `${m} 分 ${s % 60} 秒` : `${s} 秒`;
-    return (r.n_items > 1 && r.item ? `${r.item}/${r.n_items} 本目・` : "") + t;
+    // 目安より長くかかっているときは、残りを出さない
+    return (r.n_items > 1 && r.item ? `${r.item}/${r.n_items} 本目・` : "") + t + (r.left_s >= 60 ? `・あと ${minutesText(r.left_s / 60)}` : "");
   },
   async poll() {
     if (this.polling) return;     // 返事が遅いときに重ねて聞くと、同じログが 2 回出る
@@ -365,7 +366,8 @@ const Task = {
     $("#task-time").textContent = this.timeText(r);
     if (r.lines.length) {
       const pre = $("#task-log");
-      pre.textContent += r.lines.join("\n") + "\n";
+      pre.append(document.createTextNode(r.lines.join("\n") + "\n"));
+      while (pre.childNodes.length > 2000) pre.firstChild.remove();      // 何時間も続く解析で、画面が重くならないように
       pre.scrollTop = pre.scrollHeight;
       const last = r.lines.filter((l) => l.trim() && !l.startsWith("$")).pop();
       if (last) $("#task-status").textContent = last.slice(0, 90);
