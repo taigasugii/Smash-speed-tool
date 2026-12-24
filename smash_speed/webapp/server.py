@@ -20,6 +20,7 @@ import webbrowser
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import cv2
 import numpy as np
@@ -246,6 +247,26 @@ def _unexpected(e: Exception):
     return "Internal Server Error", 500
 
 
+# 開いている動画と関係のない操作（画面の動画が古くても断らない）
+ANY_VIDEO = ("/api/video", "/api/open", "/api/pick", "/api/upload", "/api/task", "/api/shutdown", "/api/agent", "/api/history",
+             "/api/run/queue")
+
+
+@app.before_request
+def _same_video():
+    """画面が見ている動画（``X-Video``）と、アプリが開いている動画が違うときは、保存も解析も断る。
+
+    アプリが持つ動画は 1 つだけなので、別のタブやスマホで動画を変えると、前の画面からの保存が別の動画に付いてしまう。
+    """
+    seen = request.headers.get("X-Video")
+    if request.method != "POST" or not seen or S.meta is None or request.path.startswith(ANY_VIDEO):
+        return None
+    if unquote(seen) == S.meta.path:
+        return None
+    return jsonify({"ok": False, "video_changed": S.meta.path,
+                    "error": "別の画面で動画が変わったため、保存も実行もしていません。"}), 409
+
+
 def video_args() -> list[str]:
     a = ["--video", S.state["video"]]
     if S.state.get("capture_fps"):
@@ -328,7 +349,7 @@ def file():
 def ping():
     S.last_ping = time.time()
     t = running_task()
-    return ok(app=APP_ID, busy=busy(), task=t.id if t else None)
+    return ok(app=APP_ID, busy=busy(), task=t.id if t else None, video=S.meta.path if S.meta else None)
 
 
 @app.post("/api/shutdown")

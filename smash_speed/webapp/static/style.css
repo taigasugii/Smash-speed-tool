@@ -244,6 +244,7 @@ video.figure { background: #000; }
 
 .offline { flex: none; background: var(--bad); color: #fff; padding: 8px 24px; font-weight: 600; }
 .offline.hidden { display: none; }
+.offline.warn { background: #fff4d6; color: #5c4300; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-weight: 500; }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 50; background: #1a1d23; color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); max-width: 420px; }
 .toast.bad { background: #b91c1c; }
 .toast.ok { background: #15803d; }

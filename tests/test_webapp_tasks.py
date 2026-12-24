@@ -98,3 +98,24 @@ def test_log_is_returned_once(client):
     r = client.get(f"/api/task/{t.id}?since=0").get_json()
     assert [x for x in r["lines"] if x in "ab"] == ["a", "b"]
     assert client.get(f"/api/task/{t.id}?since={r['n']}").get_json()["lines"] == []
+
+
+def test_changes_are_refused_when_another_screen_opened_a_different_video(client, tmp_path, monkeypatch):
+    """別の画面で動画が変わった後に、前の動画を見ている画面から保存・解析しても、別の動画には付かない（N2）。"""
+    from types import SimpleNamespace
+    from urllib.parse import quote
+
+    a, b = str(tmp_path / "動画 A.mp4"), str(tmp_path / "動画 B.mp4")
+    monkeypatch.setattr(server.S, "meta", SimpleNamespace(path=b))
+    server.S.state["start"] = 1.0
+    old, now = {"X-Video": quote(a, safe="")}, {"X-Video": quote(b, safe="")}
+    for url in ("/api/state", "/api/calib/save", "/api/run/shots", "/api/drill/kind", "/api/labels"):
+        r = client.post(url, json={"start": 9.0}, headers=old)
+        assert r.status_code == 409 and r.get_json()["video_changed"] == b, url
+    assert server.S.state["start"] == 1.0
+    assert client.post("/api/state", json={"start": 2.0}, headers=now).get_json()["ok"]
+    assert client.post("/api/state", json={"start": 3.0}).get_json()["ok"]        # 動画を開いていない画面（設定など）
+    assert server.S.state["start"] == 3.0
+    r = client.post("/api/video", json={"path": a}, headers=old)                   # 前の動画に戻すのは断らない
+    assert "video_changed" not in r.get_json()
+    assert client.get("/api/ping").get_json()["video"] == b

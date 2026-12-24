@@ -5,6 +5,7 @@ async function openVideo(path, captureFps) {
   const r = await api.post("/api/video", { path, capture_fps: captureFps });
   if (!r.ok) { toast(r.error, "bad"); return false; }
   App.meta = r.meta; App.calib = r.calib; App.state = r.state;
+  videoChanged(r.meta.path);
   refreshNav();
   return true;
 }

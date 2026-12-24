@@ -11,8 +11,11 @@ const fileUrl = (p) => "/file?path=" + encodeURIComponent(p) + "&t=" + Date.now(
 const api = {
   async get(url) { const r = await fetch(url); return r.json(); },
   async post(url, data = {}) {
-    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
-    return r.json();
+    const headers = { "Content-Type": "application/json" };
+    if (App.meta) headers["X-Video"] = encodeURIComponent(App.meta.path);   // 別の画面で動画が変わっていたら、サーバーが断る
+    const r = await (await fetch(url, { method: "POST", headers, body: JSON.stringify(data) })).json();
+    if (r.video_changed) videoChanged(r.video_changed);
+    return r;
   },
 };
 
@@ -28,6 +31,25 @@ const App = {
   remote: false,     // この PC 以外の端末（スマホなど）から使っている
   async save(patch) { Object.assign(this.state, patch); await api.post("/api/state", patch); refreshNav(); },
 };
+
+/** 別のタブ・別の端末で動画が変わったことを上の帯に出し、どちらの動画で続けるかを選んでもらう。同じ動画に戻っていたら消す。 */
+function videoChanged(path) {
+  const bar = $("#video-changed");
+  const changed = !!(path && App.meta && path !== App.meta.path);
+  bar.classList.toggle("hidden", !changed);
+  if (!changed || bar.dataset.path === path) return;
+  const name = (p) => p.split(/[\\/]/).pop();
+  bar.dataset.path = path;
+  bar.innerHTML = `<span>別の画面で、動画が「${esc(name(path))}」に変わりました。この画面は前の動画のままなので、保存も解析もできません。</span>
+    <button class="btn sm" id="vc-new">「${esc(name(path))}」に切り替える</button>
+    <button class="btn sm" id="vc-old">「${esc(name(App.meta.path))}」に戻す</button>`;
+  $("#vc-new", bar).onclick = () => location.reload();
+  $("#vc-old", bar).onclick = async () => {
+    const r = await api.post("/api/video", { path: App.meta.path, capture_fps: App.state.capture_fps });
+    if (!r.ok) return toast(r.error, "bad");
+    location.reload();
+  };
+}
 
 function toast(msg, kind = "") {
   const t = h(`<div class="toast ${kind}">${esc(msg)}</div>`);
@@ -365,5 +387,5 @@ function pathField(label, key, kind = "file", opts = {}) {
 
 // 生存確認（ブラウザを閉じるとサーバーが自動で止まる）
 let pingMiss = 0;
-setInterval(() => api.get("/api/ping").then((r) => { pingMiss = 0; if (r.task && !Task.running) return Task.resume(); }, () => { pingMiss++; })
-  .then(() => { const o = $("#offline"); if (o) o.classList.toggle("hidden", pingMiss < 2); }), 10000);
+setInterval(() => { const seen = App.meta; api.get("/api/ping").then((r) => { pingMiss = 0; if (seen === App.meta) videoChanged(r.video); if (r.task && !Task.running) return Task.resume(); }, () => { pingMiss++; })
+  .then(() => { const o = $("#offline"); if (o) o.classList.toggle("hidden", pingMiss < 2); }); }, 10000);
