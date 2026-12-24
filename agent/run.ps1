@@ -330,11 +330,15 @@ $journal
 function Build-Prompt([string]$feedback, [string]$issues) {
     $base = [IO.File]::ReadAllText((Join-Path $Root "agent\prompt.md"), $Utf8)
     $left = [int]($script:Deadline - (Get-Date)).TotalMinutes
+    # ROADMAP の課題がなくなったら自分で課題を決めるか（.agent/config.json の self_tasks。既定はオン）
+    $cfg = Read-Json (Join-Path $St "config.json")
+    $self = if ($cfg -and $cfg.self_tasks -eq $false) { "いいえ" } else { "はい" }
     $how = if ($Once) { "手動で 1 回だけ" } else { "夜間の連続運転（終わるとすぐ次の回が始まる）" }
     $ctx = @("", "## 今回の状況", "",
         ("- 今：{0}。止める時刻：{1}（あと約 {2} 分）。" -f (Get-Date -Format "yyyy-MM-dd HH:mm"), $script:Deadline.ToString("HH:mm"), $left),
         ("- 止める時刻を過ぎたら（作業の区切りごとに ``date`` と ``ls .agent/WRAPUP`` で確かめる）、新しいことは始めず、今の作業を区切りのいい所まで終えて、品質チェック → 記録 → コミットして終わってください。課題が途中なら ROADMAP を ``[~]`` にし、JOURNAL に続きの手順を書きます。{0} を過ぎると強制的に止められ、コミットしていない変更は消えます。" -f $script:Deadline.AddMinutes($GraceMinutes).ToString("HH:mm")),
-        ("- 動かし方：{0}" -f $how))
+        ("- 動かし方：{0}" -f $how),
+        ("- 課題を自分で決める：{0}" -f $self))
     if ($script:MergeNote) { $ctx += "- " + $script:MergeNote }
     if ($feedback) { $ctx += @("", "### あなたへのコメント（PR に付いた新しいもの。最優先）", $feedback) }
     if ($issues) { $ctx += @("", "### Issue での頼みごと（古い順。PR へのコメントの次に優先し、1 回に 1 つ）", $issues) }
