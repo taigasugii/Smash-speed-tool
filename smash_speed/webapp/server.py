@@ -2205,6 +2205,26 @@ def drill_result():
               analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes, highlights=_drill_highlights(d))
 
 
+@app.get("/api/drill/previous")
+def drill_previous():
+    """開いている動画の基礎打ちの数字と、同じ種類の前の練習（撮った日がいちばん近い前の回）の数字。なければ ``previous`` は None。
+
+    数え方は「日ごとの記録」と同じ（``history``）：テンポの代表値を同じ種類の中でそろえ、同じ動画の古い解析は数えない。
+    """
+    from smash_speed.history import drill_history_rows, find_drill_sessions
+
+    d = _drill_out()
+    if d is None:
+        return ok(previous=None)
+    sessions = find_drill_sessions(out_root())
+    at = next((i for i, s in enumerate(sessions) if s.path.resolve() == d.resolve()), None)
+    if at is None or not sessions[at].kind:                 # 種類を決めていない練習どうしは、比べても意味がない
+        return ok(previous=None)
+    rows = drill_history_rows(sessions)
+    before = [r for r in rows[:at] if r["kind"] == rows[at]["kind"]]
+    return ok(previous=before[-1] if before else None, now=rows[at], n_before=len(before))
+
+
 @app.post("/api/drill/kind")
 def drill_kind():
     """練習の種類だけを変えて、まとめとレポートを書き直す（シャトルの検出はし直さない。すぐ終わる）。"""

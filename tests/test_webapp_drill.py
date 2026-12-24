@@ -335,3 +335,28 @@ def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_pa
     (tmp_path / REPORT_FILE).write_text("x", encoding="utf-8")
     for d in (b["dir"], str(tmp_path), a["dir"] + "/../../..", ""):
         assert client.get("/report/saved", query_string={"dir": d}).status_code == 404
+
+
+def test_compares_with_the_previous_practice_of_the_same_kind(web):
+    """基礎打ちの結果に、同じ種類の前の練習（撮った日がいちばん近い前の回）の数字を並べる（N44）。"""
+    client, dd = web
+
+    def put(d, date, kind, tempo, longest):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / drill.DETECT_INFO_FILE).write_text(json.dumps({"video": f"{d.name}.mp4", "recorded_at": f"{date}T10:00:00"}), encoding="utf-8")
+        (d / drill.STATS_FILE).write_text(json.dumps({"kind": kind, "n_hits": 100, "duration_s": 60.0, "tempo": {"median_s": tempo},
+                                                      "streak_hits": {"median": 5, "max": longest}}), encoding="utf-8")
+
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # まだ解析していない
+    put(dd, "2026-11-20", "drive", 0.50, 30)
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # 前の練習がない
+    root = dd.parent
+    put(root / "old", "2026-10-01", "drive", 0.70, 10)
+    put(root / "last", "2026-11-10", "drive", 0.60, 20)
+    put(root / "other", "2026-11-15", "smash", 0.90, 3)                               # 種類が違う
+    put(root / "later", "2026-11-25", "drive", 0.40, 50)                              # 後の練習
+    r = client.get("/api/drill/previous").get_json()
+    assert r["previous"]["video"] == "last.mp4" and r["previous"]["tempo_s"] == 0.60 and r["n_before"] == 2
+    assert r["now"]["tempo_s"] == 0.50 and r["now"]["streak_max"] == 30
+    put(dd, "2026-11-20", "", 0.50, 30)
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # 種類を決めていない

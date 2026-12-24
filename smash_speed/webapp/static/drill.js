@@ -117,7 +117,27 @@ App.views.drill = {
       }, "どちらが打ったかを分ける");
     }
     if (sided) $("#swap", card).onclick = () => this.swapSides();
+    this.renderPrevious(card);
     $("#report", card).onclick = () => window.open(`/report/drill?t=${Date.now()}`, "_blank");
+  },
+
+  /** 同じ種類の前の練習と比べる。良くなった・悪くなったは決めつけず、数字の動きだけを出す（速いテンポがよいかは練習しだい）。 */
+  async renderPrevious(card) {
+    const r = await api.get("/api/drill/previous");
+    const p = r.ok && r.previous, n = r.now;
+    if (!p || !card.isConnected) return;
+    const rows = [["打つ間隔（テンポ）", "tempo_s", 2, "秒", 1, "短くなった", "長くなった"], ["続いた本数（まん中）", "streak_median", 0, "本", 1, "減った", "増えた"],
+      ["いちばん長く続いた本数", "streak_max", 0, "本", 1, "減った", "増えた"], [`${LONG} 本以上続いた割合`, "share_10_plus", 0, "%", 100, "減った", "増えた"]]
+      .filter(([, k]) => p[k] != null && n[k] != null)
+      .map(([l, k, d, unit, m, less, more]) => {
+        const a = +(p[k] * m).toFixed(d), b = +(n[k] * m).toFixed(d);
+        return `<tr><td>${l}</td><td class="r" data-l="前の回">${fmt(a, d)} ${unit}</td><td class="r" data-l="今回"><b>${fmt(b, d)} ${unit}</b></td><td data-l="違い">${a === b ? "同じ" : `${fmt(Math.abs(b - a), d)} ${unit === "%" ? "ポイント" : unit}${b < a ? less : more}`}</td></tr>`;
+      });
+    if (!rows.length) return;
+    const when = p.date === n.date ? "同じ日" : p.date.replace(/-0?/g, "/");
+    card.appendChild(h(`<div id="prev" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 6px">前の同じ練習と比べる（${esc(when)}の ${esc(p.video)}）</h3>
+      <div style="overflow:auto"><table class="tbl"><thead><tr><th></th><th class="r">前の回</th><th class="r">今回</th><th>違い</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+      <p class="muted small" style="margin:6px 0 0">撮る場所や明るさが違うと、数え方も少し変わります。1 回の違いより、何回かの動きを見てください。${r.n_before > 1 ? ` <a href="#" onclick="go('history');return false">全部の回の記録を見る</a>` : ""}</p></div>`));
   },
 
   // ---- 見どころの動画と、表の CSV
