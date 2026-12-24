@@ -164,19 +164,46 @@ def find_drill_sessions(root: str | Path) -> list[DrillSession]:
     return sorted(out, key=lambda s: (s.date, s.video))
 
 
-def drill_row(s: DrillSession) -> dict[str, Any]:
-    """1 回の練習の数字（テンポは打つ間隔の中央値、ばらつきは間隔の変動係数）。"""
+def _report_basis(stats: dict[str, Any]) -> str:
+    """その回のレポート・画面のテンポの代表値（``drill.summarize`` の ``tempo.alternating`` なら平均、ふつうは中央値）。
+    ``alternating`` も平均もない前の版の出力は中央値。"""
+    tp = stats.get("tempo") or {}
+    return "mean" if tp.get("alternating") and tp.get("mean_s") is not None else "median"
+
+
+def drill_row(s: DrillSession, basis: str | None = None) -> dict[str, Any]:
+    """1 回の練習の数字（テンポは打つ間隔の ``basis``（``mean``・``median``。省くとレポートと同じ）、ばらつきは間隔の変動係数）。"""
     st, tp, sh = s.stats, s.stats.get("tempo") or {}, s.stats.get("streak_hits") or {}
+    report = _report_basis(st)
+    basis = basis or report
+    tempo = tp.get("mean_s") if basis == "mean" else tp.get("median_s")
+    if tempo is None:          # 平均のない前の版の出力は中央値で埋める
+        tempo, basis = tp.get("median_s"), "median"
     return {"date": s.date, "month": s.date[:7], "kind": s.kind, "video": s.video,
             "minutes": _round((st.get("duration_s") or 0) / 60.0, 1),
             "active_minutes": _round((st.get("active_s") or 0) / 60.0, 1),
-            "n_hits": st.get("n_hits"), "n_streaks": st.get("n_streaks"), "tempo_s": tp.get("median_s"),
+            "n_hits": st.get("n_hits"), "n_streaks": st.get("n_streaks"), "tempo_s": tempo,
+            "tempo_basis": basis, "tempo_report_basis": report,
+            "tempo_median_s": tp.get("median_s"), "tempo_mean_s": tp.get("mean_s"),
             "tempo_cv": tp.get("cv"), "streak_median": sh.get("median"), "streak_max": sh.get("max"),
             "share_10_plus": sh.get("share_10_plus")}
 
 
+def kind_tempo_basis(sessions: list[DrillSession]) -> dict[str, str]:
+    """練習の種類ごとに、推移のテンポの代表値を 1 つに決める（M1）。
+
+    レポートは回ごとに、打った側ごとの間が大きく違えば平均・ふつうは中央値を出すので、同じ種類の推移で混ざらないよう、
+    その種類の回の半分以上が平均なら平均、そうでなければ中央値にそろえる（多くの回でレポートと同じ値になる）。
+    """
+    votes: dict[str, list[bool]] = {}
+    for s in sessions:
+        votes.setdefault(s.kind, []).append(_report_basis(s.stats) == "mean")
+    return {k: "mean" if 2 * sum(v) >= len(v) else "median" for k, v in votes.items()}
+
+
 def drill_history_rows(sessions: list[DrillSession]) -> list[dict[str, Any]]:
-    return [drill_row(s) for s in sessions]
+    basis = kind_tempo_basis(sessions)
+    return [drill_row(s, basis[s.kind]) for s in sessions]
 
 
 def _mean(vals: list[Any], n: int = 3) -> float | None:
@@ -402,7 +429,8 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
     table = (f'<div class="scroll"><table class="monthly"><thead><tr>{"".join(f"<th>{h}</th>" for h in head)}</tr>'
              f'</thead><tbody>{"".join(body)}</tbody></table></div>')
     parts = [f'<section><h2>基礎打ち：月ごとのまとめ</h2>{table}'
-             '<p class="note">（ ）は同じ練習の種類の前の月（練習のあった月）との差。テンポは打つ間隔の中央値で、短いほど速い。'
+             '<p class="note">（ ）は同じ練習の種類の前の月（練習のあった月）との差。テンポは打つ間隔で、短いほど速い'
+             '（練習の種類ごとに中央値か平均のどちらかにそろえる。下の推移を見る）。'
              '続いた本数は打ち合い 1 回の本数の中央値、ばらつきは打つ間隔の変動係数（小さいほどそろっている）。'
              'テンポ・続いた本数・ばらつきは練習ごとの値の平均。時間は動画の長さ、打ち合いは打ち合っていた時間。</p></section>']
     for k in sorted({r["kind"] for r in drows}, key=lambda k: (k == "", k)):
@@ -417,10 +445,21 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
         last = rows[-1]
         note = (f'{len(rows)} 回の練習（{rows[0]["date"]}〜{last["date"]}）。いちばん新しい練習：'
                 f'テンポ {_f(last["tempo_s"], "{:.2f}")} 秒・続いた本数 {_f(last["streak_median"], "{:.1f}")} 本・'
-                f'ばらつき {_f(last["tempo_cv"], "{:.2f}")}。')
+                f'ばらつき {_f(last["tempo_cv"], "{:.2f}")}。{_tempo_basis_note(rows)}')
         parts.append(f'<section><h2>基礎打ちの推移：{escape(_kind_label(k))}</h2><p class="note">{note}</p>'
                      f'{"".join(charts) or "<p class=note>練習が 2 回になると推移の図が出ます。</p>"}</section>')
     return "".join(parts)
+
+
+def _tempo_basis_note(rows: list[dict[str, Any]]) -> str:
+    """種類ごとの推移のテンポが中央値か平均か、と、レポートと違う代表値になった回の数。"""
+    mean = any(r.get("tempo_basis") == "mean" for r in rows)
+    text = ("テンポは打つ間隔の平均（短い間と長い間が交互の練習なので）。" if mean else "テンポは打つ間隔の中央値。")
+    other = [r for r in rows if r.get("tempo_report_basis", r.get("tempo_basis")) != r.get("tempo_basis")]
+    if other:
+        text += (f'{len(other)} 回はその回のレポートでは{"中央値" if mean else "平均"}を出しているので、'
+                 'レポートのテンポと少し違います。')
+    return text
 
 
 def _f(v: Any, fmt: str = "{:.0f}") -> str:
