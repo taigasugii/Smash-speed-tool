@@ -11,6 +11,8 @@
 
 - 動画 1 本のすべてのショットの種類と初速（GUI の「ショットの一覧」、`smash-speed shots`）と、種類の正解ラベル付け
 - ラリーの区切り・統計・1 枚のレポート・日ごとの記録の推移
+- 基礎打ち（続けて打ち合う練習）の、打った数・テンポ・続いた本数・ばらつき（コート合わせなし。GUI の「基礎打ちの解析」）
+- シャトルの通り道・種類・初速を重ねた動画と、見どころの動画の書き出し（`docs/overlay.md`）
 - 選手の位置と動き（`--players`。`pip install -e ".[gpu]"` が要る）
 - ダブルス：4 人を同じ番号のまま追い、誰が打ったか・前後と横並びの陣形・ローテーション・2 人の間を出す（`--players` で自動。`docs/doubles.md`）
 - 横から撮ったスイングのフォームの解析と、関節・打点のラベル付け（姿勢推定のモデルは任意で入れる）
@@ -50,7 +52,7 @@
 「いちばん速いスマッシュ」では、動画の中のスマッシュをまとめて解析し、速い順に並べる（手順 2 のコート合わせが済んでいること）。
 ①「候補を探す」で、打球音ごとに直後のシャトルを探してだいたいの初速を出す（4K 30fps・2 分の動画で 1〜2 分）→
 ②速そうな候補（最初から 8 個に印がつく）の「確認する」で、推定した打つ人の足元・着地点を動画の上で直す →
-③「選んだ候補を詳しく解析する」で通常の解析を行い、速い順に並べる（1 本 5〜30 秒）。
+③「選んだ 〇 個を詳しく解析する」で通常の解析を行い、速い順に並べる（1 本 5〜30 秒）。
 ①の値は打つ人・着地点を推定したものなので ±30% ほどずれる。順位は③で決め、1 位と 2 位の 95% の範囲が重なるときは「差は誤差の範囲内」と表示する。450 km/h を超える結果は順位から外す。
 
 「ショットの一覧」では、動画の中のすべてのショット（スマッシュ・クリア・ドロップ・ドライブ・ロブ・ネット・プッシュ・サーブ）を
@@ -112,7 +114,7 @@ python -m pip install --no-deps rtmlib tqdm
 python -m pip install -e ".[gpu]"
 python -m smash_speed.accel --bench
 
-# テスト（合成データで全モジュールを確認。デスクトップで 25 分ほど。1 つだけなら pytest tests	est_physics.py）
+# テスト（合成データで全モジュールを確認。デスクトップで 25 分ほど。1 つだけなら pytest tests\test_physics.py）
 pytest
 ```
 
@@ -427,6 +429,7 @@ smash-speed validate --dataset data/validation/index.csv --out outputs/validatio
 基準には、キャリブレーション・打つ人と着地点・候補探しで検出したシャトルの位置・基準を作った時点のコードでの初速を
 固めて入れてあるので、`outputs/` を作り直しても基準は変わらない。動画は `.agent/config.json` の `videos_dir` から探し、
 ない PC では飛ばす。品質チェック（`agent/eval_gate.py`）からも呼ばれる。
+コマを見て決めた正しい初速（`agent/checks/real_videos_truth.json`、11 本。作り方は `agent/truth/README.md`）との差も出す（参考）。
 所要時間はデスクトップで約 4 分（動画ごとに別のプロセスで並べて解析する。1 本ずつだと約 12 分）。
 基準を作り直すとき（解析を意図して変えたときなど、人が決めたときだけ）は `--make-baseline` を付ける。
 `--retrack-hitters` は、基準の打つ人の足元を選手の追跡から出し直して（`find-smashes --players` と同じ処理）、初速を解析し直し、
@@ -726,7 +729,8 @@ python -m smash_speed.shot_list data\IMG_4397.MOV --calib out\calibration.json -
 `hitter_id`（打った人。P1〜P4）・`hitter_conf`・`formation`・`opp_formation` も書く（下の「ダブルス」）。
 `smash-speed shots --video <動画> --calib <calibration.json> --out <出力先>` でも同じことができる（GUI はこれを裏で動かす）。
 シャトルの検出は、実動画の正解で追加学習したモデル（`configs/default.yaml` の `detection.shot_list_model`、
-`ckpts/shuttle/model_ft1.pt`）が置いてあり `.venv-train` があればそれを使い、なければ今の検出で探す（F1c。打球の見つけ方が
+`ckpts/shuttle/model_ft1.pt`）が置いてあり、動かせるもの（この Python の torch、隣に書き出した `model_ft1.onnx` と onnxruntime、
+`.venv-train` のどれか）があればそれを使い、なければ今の検出で探す（F1c。打球の見つけ方が
 再現率 0.900 → 0.971・適合率 0.797 → 0.944 に良くなる。作り方と数字は `docs/gpu.md` の「ショットの一覧の既定にする」）。
 今の検出で探すときは `--baseline-detector`、GUI では「練習させた見つけ方でシャトルを探す」を外す。スマッシュの解析（`analyze`・
 `find-smashes`）は今の検出のまま。
@@ -762,6 +766,7 @@ GUI の「ショットの一覧」の画面はこれを読む（出力先は `<�
 | 点の数・長さ | 5 点以上・0.13 秒以上 | 短い切れ端 |
 | 画像の上の速さ（1 コマの移動の中央値） | 画像の幅の 1.2 倍 / 秒 以下 | 別々の物の間を飛び移った軌道（実動画で 1.5〜6） |
 | 点の広がり | 画像の幅の 3% 以上 | 止まっている物 |
+| 画像の上の速さの下限 | 画像の幅の 0.1 倍 / 秒 以上 | 手に持って歩くシャトル・ゆっくり動く人 |
 | 視線がコートの空間（外側の線から長さ方向 2 m・幅方向 1.5 m 広げ、高さ 12 m まで）を通る点 | 8 割以上 | 隣のコートの奥・客席など |
 | コートの空間のいちばん奥にあるとしたときの速さ | 3 m/s 以上 | 人の歩き・手足の動き |
 
@@ -809,6 +814,9 @@ CPU の数 − 1（16 まで）のプロセスで並べて動かす（結果は 
    （当てはめに失敗した）ショットの軌道は使わない。
 3. 3 秒より空き、その間シャトルがほとんど見えていない（見えたコマが 4 割未満）→ 区切る。見えていれば、
    打球を見落としただけでラリーは続いているとみなす。
+
+選手の位置があるとき（`--players`）は、間が短くても次の打球がサーブらしければ（2 人とも止まって構え、その間シャトルが飛んでおらず、
+打った後は飛んでいる）そこで区切り、ラリーの終わりの後に拾って渡すときの「打球」は外す（`serve_reset`・`is_pickup`）。
 
 ラリーの終わりの時刻は最後のショットの着地の時刻（なければ最後にシャトルが見えた時刻）。最後のショットの着地点から
 終わり方（`end_reason`：相手のコートの中 `in`・外 `out`・ネットを越えない `net`）と得点した側（`winner_side`）を決める
@@ -913,7 +921,8 @@ python -m smash_speed.synth_clutter --bench --hits-only --parts  # 打球の見�
 
 ### 1 本の動画のレポート（`smash_speed/rally_report.py`）
 
-ショットの一覧の出力先に `report.html` を書き出す（`analyze_video` の最後にも書く）。1 つのファイルで完結する
+ショットの一覧の出力先に `report.html` を書き出す（`analyze_video` の最後にも書く。基礎打ちの解析の出力先には、同じ名前で
+基礎打ちのレポートを書く）。1 つのファイルで完結する
 （外のファイル・ネットを使わない）ので、スマホに送ってそのまま開ける。PDF はブラウザの「印刷」→「PDF に保存」で作る
 （印刷用の見た目にしてある）。前に解析した出力先からは `python -m smash_speed.rally_report out\IMG_4397_shots`。
 GUI では「ショットの一覧」の「レポートを開く」で開ける（前の解析で `report.html` がなければ、その場で書く）。
@@ -922,12 +931,29 @@ GUI では「ショットの一覧」の「レポートを開く」で開ける�
 種類の割合と種類ごとの初速（棒と表。打った側ごとの表は畳んである）、ラリーの長さの分布、着地点の分布図、速いショット 10 本、
 ラリーの一覧。画面の明るさ（明るい・暗い）に合わせて色が変わる。選手の位置も出した解析では「選手の動き」の節
 （選手ごとの移動距離・1 分あたり・1 ラリーあたり・最高の速さ・動いていた割合、いた場所の分布図、畳んだ表で自分の半面の前・中・後と
-コートの外にいた時間の割合）が入る。選手の動きでラリーから外した打球があれば、ラリーの長さの節にその本数を書く。
+コートの外にいた時間の割合）が入る。ダブルスなら「ダブルス」の節（`docs/doubles.md`）も入る。選手の動きでラリーから外した打球があれば、ラリーの長さの節にその本数を書く。
+
+### 基礎打ちの解析（`smash_speed/drill.py`）
+
+2 人で続けて打ち合う練習（ドライブ・プッシュとレシーブ・スマッシュ・スマッシュレシーブ・クリア）の動画を、コート合わせなしで解析する。
+打った時刻は画像の上のシャトルの向きの変わり方と打球音から、打った側は画像の上の 2 人の枠から決める。速さ（km/h）はコート合わせが
+要るので出さない。GUI では「基礎打ちの解析」。
+
+```powershell
+python -m smash_speed.drill 動画.MOV --people --kind drive      # 出力先は outputs\drills\<動画の名前>（--out で変えられる）
+python -m smash_speed.drill --bench                              # 合成の基礎打ちで、打球の見つけ方を測る
+```
+
+書き出すもの：`hits.csv`（打球の時刻と打った側）、`drill_segments.csv`（続いた打ち合い）、`drill_stats.json`（打った数・テンポ・続いた本数・
+ばらつき・時間の中の変化）、`report.html`（1 枚のレポート）、`detections.csv`・`people.csv`（シャトルと人の検出）。
+練習の種類は `--kind` で渡す（`drive` `push_receive` `smash` `smash_receive` `clear` `other`）。見どころの動画は `docs/overlay.md`。
 
 ### セッションをまたいだ記録（`smash_speed/history.py`）
 
 出力の場所の下のショットの一覧の出力先（`shot_list.json` と `shots.csv` がある所）をすべて集め、撮った日ごとにまとめて
 `history.csv`（1 行 1 日）と `history.html`（スマッシュの初速の最高・平均の推移、種類の割合の変化、日ごとの表）を書き出す。
+基礎打ちの解析の出力先（`drill_stats.json` がある所）も集め、練習の種類ごとのテンポ・続いた本数・ばらつきの推移と月ごとのまとめを
+同じページに足す（表は `drill_history.csv`・`drill_monthly.csv`）。
 
 ```powershell
 python -m smash_speed.history out      # out\history.csv・out\history.html
@@ -993,7 +1019,9 @@ python -m smash_speed.movement out\players      # players.csv（と rallies.csv�
 品質チェックは `agent/checks/check_movement.py`。ならし方の強さで距離が変わる（実動画の IMG_4397 80〜100 s の手前の選手で、
 0.08 秒 23 m・0.2 秒 17 m・0.25 秒 16 m）ので、本当の距離（巻き尺で測った経路を歩くなど）と比べるまでは目安の値。
 実動画の 15 区間（各 8 秒）では、1 分あたり 26〜80 m、手前の選手の最高の速さは 1.6〜4.9 m/s（跳んだ間を補った後）。
-奥の選手は 2 区間で 8.0・8.6 m/s と高すぎる値が出る（ネットの近くで足元の位置が 0.3 秒ほどで 2〜4 m 動く所。外れとしては落ちない）。
+奥の選手は 2 区間で 8.0・8.6 m/s と高すぎる値が出ていた（ネットの近くで足元の位置が 0.3 秒ほどで 2〜4 m 動く所）。今は、足元が不確かな
+コマ（画面の端・ネットの帯・相手の枠に掛かる所）を前後から補い、1 px のずれが大きく効く奥の選手ほど強くならすので 3.8〜5.5 m/s になる
+（ROADMAP v2 の I5）。
 
 ### 打つ人の足元（`smash_speed/hitter.py`）
 
@@ -1063,7 +1091,8 @@ python -m smash_speed.form_table out\clear_01_form --ref out\ref.npz --stature 1
 ```
 
 手で付けた関節の位置と比べるとき（どの姿勢推定のモデルを使うか決める）は `python -m smash_speed.pose pck labels.csv a.npz b.npz`。
-実際の動画・実際のモデルでの確かめはまだ（デスクトップで行う）。
+実動画では関節が出ることと速さだけを確かめた（`docs/pose_features.md` の 1 節）。手で付けた関節・打点がまだないので、角度や打点の
+正しさは分からない。
 
 #### 関節・打点を手で付ける（GUI の「関節・打点を付ける」、`smash_speed/pose_label.py`）
 
@@ -1128,10 +1157,10 @@ python -m smash_speed.pose_label impacts outputs\pose_labels\impacts.csv outputs
 | 1 | 合成データ生成、物理モデルのフィッティング・信頼区間 | ✅ |
 | 2 | 動画読み込み（VFR・撮影 fps の上書き）、キャリブレーション GUI | ✅（GUI の実操作は未確認） |
 | 3 | 平面拘束による3次元化（平面の補正つき） | ✅ |
-| 4 | ベースライン検出、イベント検出、`analyze` の通し処理 | ✅（合成動画。240fps 実動画は未確認） |
+| 4 | ベースライン検出、イベント検出、`analyze` の通し処理 | ✅（合成動画と、30・240 fps の実動画。上の「実動画の回帰チェック」の 4 本） |
 | 5 | アノテーションツール、疑似低 fps データ生成、学習データの書き出し | ✅（GUI の実操作は未確認） |
-| 6 | TrackNetV3 の導入とファインチューニング | ✅ ラッパー・Colab ノートブックまで（重みでの実行は未確認） |
-| 7 | 精度検証、レポート出力 | ✅（合成データ。実データは 240fps 動画のラベル待ち） |
+| 6 | TrackNetV3 の導入とファインチューニング | ✅（実動画の正解で追加学習したモデルを、ショットの一覧・基礎打ちの既定の検出に使う。`docs/gpu.md`） |
+| 7 | 精度検証、レポート出力 | ✅（合成データと、コマを見て決めた実動画のスマッシュ 11 本。スピードガンなどの外の計測とはまだ比べていない） |
 | 8 | 2台カメラモード | ✅（合成データ） |
 | 8b | 2 台のスマホからの、ラリー全体の正しい初速（`stereo-truth`） | ✅（合成データ。実動画は撮影待ち） |
 
@@ -1154,24 +1183,32 @@ smash_speed/
   stereo_truth.py       2 台からの、ラリーのすべてのショットの正しい初速と 3 次元の軌道・1 台の解析との答え合わせ
   stereo_study.py       2 台のカメラの合成データと、置き方・fps・時刻合わせの誤差の調べ
   annotate/             アノテーションツール
-  train/                疑似低 fps・学習データ・ファインチューニング・検出の評価
+  train/                疑似低 fps・学習データ・ファインチューニング・学習したモデルでの検出（tracknet_train.py）・ONNX への書き出し
   validate.py           精度検証（合成・実データ）、Bland–Altman、補正
   report.py             CSV・グラフ・オーバーレイ動画
   batch.py              動画の中のスマッシュをまとめて解析する（候補探し → 詳しい解析 → 順位表）
   shots.py              ショットとラリーのデータ形式（shots.csv・rallies.csv）
   hits.py               すべての打球（打った時刻と打った側）を見つける
   shot_fit.py           ショットごとの軌道と初速（打点をつないで飛行平面を決める）
+  rally_fit.py          ラリー全体をまとめて当てはめる仕上げ（--joint-fit）
+  fit_batch.py          たくさんの軌道の当てはめをまとめて解く（速くするため）
   shot_types.py         ショットの種類の判定（ルール）
   shot_list.py          動画 1 本のすべてのショット（検出 → 打球 → 軌道と初速 → ラリーの区切り → 種類）
   rallies.py            ラリーの区切り（打球の間隔・着地・シャトルが飛んでいるか）と終わり方
   rally_stats.py        ラリーの統計（長さ・種類の割合・種類ごとの速さ・着地点の分布図）
   rally_report.py       1 本の動画の統計を 1 枚のページ（report.html）にまとめる
-  history.py            日付ごとの記録の推移（history.csv・history.html）
+  history.py            日付ごとの記録の推移（history.csv・history.html。基礎打ちは drill_history.csv・drill_monthly.csv）
+  drill.py              基礎打ちの解析（コート合わせなし：打球・打った側・続いた打ち合い・まとめ）
+  video_queue.py        フォルダの中の新しい動画をまとめて解析する
+  overlay.py            シャトルの通り道・種類・初速を重ねた動画と、見どころの動画
   shot_labels.py        ショットの種類の正解ラベル（shot_labels.csv）
   shot_learn.py         ショットの種類の判定（学習。ラベルが集まるまでは比べるだけ）
   side_clear.py         側方から撮ったクリアの初速（打った直後の数コマと姿勢の手首から）
   players.py            選手の検出と追跡（YOLOX の ONNX。コートの上の位置）
+  player_ids.py         ダブルスの 4 人を同じ番号のまま追う
+  doubles.py            ダブルスの解析（誰が打ったか・陣形・ローテーション）
   movement.py           選手の移動距離・速さ・いた場所
+  footwork.py           ショットごとのフットワークと、出来の目安の点（--footwork）
   hitter.py             打つ人の足元（選手の位置から）
   feet_speed.py         足元からの初速の目安
   pose.py               姿勢推定（RTMPose・MediaPipe）と、手で付けた関節との比べ方（PCK）
@@ -1186,11 +1223,15 @@ smash_speed/
   synth_rally.py        すべての種類のショットと、1 ラリー分・続けて打った複数のラリーの合成データ
   synth_ambiguous.py    種類の範囲を重ねた（あいまいな）合成ラリーの設定
   synth_clutter.py      実動画に近い条件（検出の抜け・人・隣のコート・低いカメラ）の合成ラリーと、その測り方
+  synth_drill.py        基礎打ちの合成データ
+  synth_doubles.py      ダブルスの合成ラリー
   synth_players.py ほか  選手・姿勢の合成データ（synth_rally_players.py・synth_pose.py）
   cli.py                コマンドライン
   webapp/               GUI（ローカル Web アプリ。smash-speed-gui.bat から起動）
 agent/                  自律開発エージェント（ロードマップ・1 回分の指示・品質チェック・繰り返し起動するスクリプト）
-docs/                   速さ（speed.md）・GPU と学習（gpu.md）・フォームの特徴量（pose_features.md）の詳しい記録
+docs/                   使い方の手引き（manual.md）・2 台での撮り方（stereo_shooting_guide.md）と、詳しい記録：速さ（speed.md）・
+                        GPU と学習（gpu.md）・ラリーの当てはめ（rally_fit.md）・ダブルス（doubles.md）・フットワーク（footwork.md）・
+                        重ねた動画（overlay.md）・フォームの特徴量（pose_features.md）
 notebooks/              Colab でのファインチューニング
 tests/                  合成データによるテスト
 data/, outputs/         動画・ラベル・出力（Git 管理外）
