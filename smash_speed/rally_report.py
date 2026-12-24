@@ -379,7 +379,7 @@ def trend_svg(trend: list[dict[str, Any]], key: str, label: str, fmt: str = "{:.
     grid = "".join(f'<line x1="{L}" x2="{W - R}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="var(--grid)"/>'
                    f'<text x="{L - 6}" y="{Y(v) + 4:.1f}" text-anchor="end" font-size="14" fill="var(--muted)">'
                    f'{escape(fmt.format(v))}</text>' for v in np.linspace(lo + pad, hi - pad, 3))
-    xt = "".join(f'<text x="{X(m):.1f}" y="{H - 8}" text-anchor="middle" font-size="14" fill="var(--muted)">'
+    xt = "".join(f'<text x="{min(X(m), W - 22):.1f}" y="{H - 8}" text-anchor="middle" font-size="14" fill="var(--muted)">'
                  f'{m:.0f} 分</text>' for m in np.unique(np.round(np.linspace(0, x_max, 5))))
     return (f'<figure style="margin:0 0 10px"><figcaption class="note">{escape(label)}</figcaption>'
             f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="{escape(label)}">'
@@ -441,10 +441,20 @@ def build_drill_report(stats: dict[str, Any], title: str | None = None) -> str:
             f'<body><main>{"".join(parts)}</main></body></html>')
 
 
+def _with_summary_link(html: str, summary: Path) -> str:
+    """レポートの見出しの下に、同じフォルダに書いた 1 枚の練習まとめへのリンクを足す。"""
+    return html.replace("</header>", f'<p class="meta"><a href="{summary.name}">1 枚の練習まとめ（印刷用）</a></p></header>', 1)
+
+
 def write_drill_report(out_dir: str | Path, stats: dict[str, Any]) -> Path:
     """基礎打ちの出力先に ``report.html`` を書く。"""
     path = Path(out_dir) / REPORT_FILE
-    path.write_text(build_drill_report(stats), encoding="utf-8")
+    html = build_drill_report(stats)
+    from smash_speed.practice_summary import DRILL_STATS_FILE, write_summary
+
+    if (Path(out_dir) / DRILL_STATS_FILE).exists():
+        html = _with_summary_link(html, write_summary(out_dir, drill=True))
+    path.write_text(html, encoding="utf-8")
     return path
 
 
@@ -466,8 +476,12 @@ def write_report(out_dir: str | Path, court: dict[str, Any] | None = None, shots
     from smash_speed.doubles import load_doubles
 
     doubles = load_doubles(out_dir) if (info.get("players") or {}).get("doubles") else None
-    path.write_text(build_report(shots, rallies, info, court, movement=movement, movement_svg=svg, doubles=doubles),
-                    encoding="utf-8")
+    html = build_report(shots, rallies, info, court, movement=movement, movement_svg=svg, doubles=doubles)
+    from smash_speed.practice_summary import write_summary
+
+    if (out_dir / SHOTS_FILE).exists():
+        html = _with_summary_link(html, write_summary(out_dir, court))
+    path.write_text(html, encoding="utf-8")
     return path
 
 
