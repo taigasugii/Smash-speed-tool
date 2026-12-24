@@ -94,3 +94,11 @@ def test_write_report_and_cli(tmp_path, capsys):
     (tmp_path / REPORT_FILE).unlink()
     main([str(tmp_path)])
     assert "書き出しました" in capsys.readouterr().out and (tmp_path / REPORT_FILE).exists()
+
+
+def test_report_says_provisional_calibration():
+    """仮の合わせで解析したときは、レポートの上に「仮の合わせ」と出す（H3）。"""
+    html = build_report(_shots(), _rallies(), {"calib_provisional": True,
+                                               "calib_note": "仮の合わせ（モデルが作ったコート合わせ）"}, COURT)
+    assert "仮の合わせ" in html
+    assert "仮の合わせ" not in build_report(_shots(), _rallies(), {}, COURT)

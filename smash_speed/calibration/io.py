@@ -37,6 +37,54 @@ def save_calibration(result: CalibrationResult, path: str | Path, video: str | N
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+# モデル（エージェント）が作った「仮の合わせ」。人の合わせ（``<保存先>/<動画>_calibration.json``）がないときだけ使う
+# （ROADMAP v2 の H3。2026-12-23 に「仮の合わせで進める」と決まった）
+AGENT_CALIB_FILE = "calibration_agent.json"
+PROVISIONAL_LABEL = "仮の合わせ"
+
+
+def human_calibration_path(out_root: str | Path, stem: str) -> Path:
+    """人が GUI の手順 2 で保存するコート合わせの場所。"""
+    return Path(out_root) / f"{stem}_calibration.json"
+
+
+def agent_calibration_path(out_root: str | Path, stem: str) -> Path:
+    """仮の合わせの場所（基礎打ちの解析の出力先 ``<保存先>/drills/<動画>/`` の中）。"""
+    return Path(out_root) / "drills" / stem / AGENT_CALIB_FILE
+
+
+def find_calibration(out_root: str | Path, stem: str) -> tuple[Path | None, bool]:
+    """動画のコート合わせを探す。人の合わせを先に使い、なければ仮の合わせを使う。
+
+    Returns:
+        (場所, 仮の合わせか)。どちらもなければ (None, False)
+    """
+    human = human_calibration_path(out_root, stem)
+    if human.exists():
+        return human, False
+    agent = agent_calibration_path(out_root, stem)
+    if agent.exists():
+        return agent, True
+    return None, False
+
+
+def is_provisional(data: dict[str, Any]) -> bool:
+    """保存したコート合わせが仮の合わせか（``provisional`` が真）。"""
+    return bool(data.get("provisional"))
+
+
+def provisional_fields(calib: str | Path) -> dict[str, Any]:
+    """解析の結果（``shot_list.json``・``players.json``）に足す、コート合わせが仮かどうかの項目。"""
+    try:
+        data = json.loads(Path(calib).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    prov = is_provisional(data) or Path(calib).name == AGENT_CALIB_FILE
+    return {"calib_provisional": prov,
+            "calib_note": (f"{PROVISIONAL_LABEL}（モデルが作ったコート合わせ。人の合わせが入ったらやり直す）"
+                           if prov else None)}
+
+
 def load_calibration(path: str | Path) -> tuple[Camera, dict[str, Any]]:
     """JSON からカメラと保存内容全体を読み込む。"""
     data = json.loads(Path(path).read_text(encoding="utf-8"))

@@ -606,7 +606,7 @@ def analyze_players(video: str | Path, calib: str | Path, out_dir: str | Path, c
                     progress: Callable[[str], None] = print) -> dict[str, Any]:
     """動画の区間で選手を検出・追跡し、``players.csv`` と確かめ用の画像を書き出す。"""
     from smash_speed.batch import stream_bgr
-    from smash_speed.calibration.io import load_calibration
+    from smash_speed.calibration.io import load_calibration, provisional_fields
     from smash_speed.movement import movement_brief, write_movement
     from smash_speed.video_io import probe
 
@@ -651,7 +651,7 @@ def analyze_players(video: str | Path, calib: str | Path, out_dir: str | Path, c
     per_side = players_per_side(players)
     players.to_csv(out_dir / PLAYERS_FILE, index=False, float_format="%.4f")
     info = {
-        "video": str(Path(video).resolve()), "calib": str(Path(calib).resolve()),
+        "video": str(Path(video).resolve()), "calib": str(Path(calib).resolve()), **provisional_fields(calib),
         "start_s": start_s, "end_s": end_s, "n_frames": len(frame_t), "n_people": len(people),
         "coverage": coverage(players, len(frame_t), per_side),
         "per_side": per_side,        # 側ごとの人数（2 ならダブルスとして追った）
