@@ -511,7 +511,7 @@ App.views.shots = {
     const show = (i) => {
       k = Math.min(frames.length - 1, Math.max(0, i));
       const [f, t, x, y] = frames[k];
-      img.src = `/api/frame?i=${f}&w=1280`;
+      img.src = frameUrl(f, 1280);
       sl.value = k;
       put($("#now-det", scene), x != null ? [x, y] : null);
       put($("#now-fit", scene), fitAt(t));

@@ -53,7 +53,7 @@ class FrameView {
       if (this.want !== i) this._load();
     };
     img.onerror = () => { this.loading = false; };
-    img.src = `/api/frame?i=${i}&w=${w}`;
+    img.src = frameUrl(i, w);
   }
 
   // ---- 座標変換 ----

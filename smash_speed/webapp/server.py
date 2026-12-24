@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 import webbrowser
+import zlib
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -199,8 +200,17 @@ def out_root() -> Path:
     return Path(S.state.get("out_root") or PROJECT_ROOT / "outputs")
 
 
+def _video_tag(m: VideoMeta) -> str:
+    """開いている動画の印。コマの画像の番地に付けて、ブラウザが前の動画の同じ番号のコマを使い回さないようにする。"""
+    try:
+        st = Path(m.path).stat()
+        return f"{zlib.crc32(f'{m.path}|{st.st_size}|{st.st_mtime_ns}'.encode()):08x}"
+    except OSError:
+        return f"{zlib.crc32(m.path.encode()):08x}"
+
+
 def meta_dict(m: VideoMeta) -> dict[str, Any]:
-    return {"path": m.path, "name": Path(m.path).name, "width": m.width, "height": m.height,
+    return {"tag": _video_tag(m), "path": m.path, "name": Path(m.path).name, "width": m.width, "height": m.height,
             "fps": m.fps_meta, "capture_fps": m.capture_fps, "slow": m.time_scale != 1.0,
             "n_frames": m.n_frames, "duration": float(m.timestamps[-1]), "vfr": m.is_vfr,
             "has_audio": m.has_audio, "timestamps": [round(float(t), 5) for t in m.timestamps]}
@@ -431,9 +441,39 @@ def open_video():
     return ok(meta=meta_dict(meta), calib=calib, state=S.state)
 
 
+BACK_FRAMES = 12         # 前のコマへ戻るとき、まとめて読んでおく数（1 コマずつ読む位置を決め直すと、4K では 1 コマ 0.4 秒かかる）
+
+
+def _frame_jpeg(img: np.ndarray, w: int) -> bytes:
+    if w and w < img.shape[1]:
+        img = cv2.resize(img, (w, int(round(img.shape[0] * w / img.shape[1]))), interpolation=cv2.INTER_AREA)
+    return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
+
+
+def _read_frame(i: int, w: int) -> bytes | None:
+    """コマ ``i`` を読む。すぐ前のコマへ戻るときは、その手前から順に読んで、間のコマも取っておく（``S.lock`` の中で呼ぶ）。"""
+    if i == S.pos + 1:
+        good, img = S.cap.read()
+        S.pos = i if good else -2
+        return _frame_jpeg(img, w) if good else None
+    first = max(0, i - BACK_FRAMES + 1) if i < S.pos <= i + BACK_FRAMES else i
+    # 番号で読む位置を決めるとずれることがあるので、読んだフレームの時刻で確かめる
+    img = seek_read(S.cap, S.meta, first)
+    for k in range(first, i):
+        if img is None:
+            break
+        S.cache[(k, w)] = _frame_jpeg(img, w)
+        good, img = S.cap.read()
+        img = img if good else None
+    S.pos = i if img is not None else -2
+    return _frame_jpeg(img, w) if img is not None else None
+
+
 @app.get("/api/frame")
 def frame():
     if S.meta is None:
+        abort(404)
+    if request.args.get("v") not in (None, _video_tag(S.meta)):      # 画面が見ている動画は、もう開いていない
         abort(404)
     i = int(np.clip(int(request.args.get("i", 0)), 0, S.meta.n_frames - 1))
     w = int(request.args.get("w", 1280))
@@ -442,17 +482,9 @@ def frame():
         if key in S.cache:
             data = S.cache[key]
         else:
-            if i == S.pos + 1:
-                good, img = S.cap.read()
-            else:  # 番号で読む位置を決めるとずれることがあるので、読んだフレームの時刻で確かめる
-                img = seek_read(S.cap, S.meta, i)
-                good = img is not None
-            if not good:
+            data = _read_frame(i, w)
+            if data is None:
                 abort(404)
-            S.pos = i
-            if w and w < img.shape[1]:
-                img = cv2.resize(img, (w, int(round(img.shape[0] * w / img.shape[1]))), interpolation=cv2.INTER_AREA)
-            data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
             S.cache[key] = data
             while len(S.cache) > 240:  # ショットの場面を続けて再生しても読み直さない数
                 S.cache.popitem(last=False)
