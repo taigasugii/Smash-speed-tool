@@ -278,7 +278,10 @@ def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rall
         fast = [s for s in shots if s.shot_type in SPEED_TYPES and _usable(s)]
         top = max(fast, key=lambda s: s.speed_kmh, default=None)
         rs = st["rally_shots"]
-        tiles.append(_tile("ショット", f"{len(shots)} 本", f"初速が出たもの {st['n_shots_with_speed']} 本"))
+        if drill:       # 打球の本数は基礎打ちの方で出ている。別の見つけ方で数えた本数を並べると、どちらが本当か分からない
+            tiles.append(_tile("初速が出たショット", f"{st['n_shots_with_speed']} 本", "ショットの一覧から"))
+        else:
+            tiles.append(_tile("ショット", f"{len(shots)} 本", f"初速が出たもの {st['n_shots_with_speed']} 本"))
         if not drill and rs["n"]:
             tiles.append(_tile("ラリー", f"{st['n_rallies']} 回", f"平均 {_f(rs['mean'], '{:.1f}')} 本・最長 {_f(rs['max'])} 本"))
         smash = [s.speed_kmh for s in fast if s.shot_type == "smash"]

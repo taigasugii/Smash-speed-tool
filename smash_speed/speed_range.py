@@ -37,6 +37,11 @@ MAX_FACTOR = 3.0           # 範囲が「1/3 倍〜3 倍」より広いときは
 AV_SYNC_S = 0.005          # 音と映像のずれ [s]
 VT_REL = 0.03              # シャトルの落ちる速さ（0.2 / 6.7 m/s）
 MIN_CONFIDENCE = 0.4       # 確かさがこれより低い初速は、平均・最高に入れない（画面の「低い」と同じ）
+# 人が打てない所の打点（当てはめの失敗のしるし）：コートの中心から [m]、床から [m]
+MAX_HIT_X_M = 8.2          # エンドライン（6.7）の 1.5 m 後ろ
+MAX_HIT_Y_M = 4.55         # サイドライン（3.05）の 1.5 m 外
+HIT_Z_M = (0.0, 3.4)
+IMPOSSIBLE_CONFIDENCE = 0.2     # そのときの確かさの上限
 NEAR = 0.10                # 確かさ：本当の初速が、出した値のこの割合の中にある見込み
 
 
@@ -62,10 +67,16 @@ def confidence_of(sigma: float) -> float:
     return float(np.interp(math.log(1.0 + NEAR) / sigma, (0.0, *z), (0.0, *p)))
 
 
+def possible_hit(p0) -> bool:
+    """打点が、人が打てる所にあるか。"""
+    x, y, z = (float(v) for v in p0)
+    return abs(x) <= MAX_HIT_X_M and abs(y) <= MAX_HIT_Y_M and HIT_Z_M[0] <= z <= HIT_Z_M[1]
+
+
 def fit_range(fit, obs, phys) -> tuple[float | None, float | None, float] | None:
     """当てはめ（``physics.FitResult``）と使った観測から、95% の範囲 [m/s] と確かさ。
 
-    範囲が広すぎるときは下と上が None。計算できないときは全体が None。
+    範囲が広すぎるとき・打点がありえない所のときは、下と上が None。計算できないときは全体が None。
     """
     from smash_speed.physics import simulate
 
@@ -77,6 +88,8 @@ def fit_range(fit, obs, phys) -> tuple[float | None, float | None, float] | None
     if not math.isfinite(dist):
         return None
     s = relative_sigma(fit.speed0, fit.speed0_sd_fit, dist, fit.rms_px, ph.k, float(obs.camera.width))
+    if not possible_hit(fit.p0):         # 奥行きを取り違えた当てはめ。範囲は出さず、確かさを低くする
+        return None, None, min(confidence_of(s), IMPOSSIBLE_CONFIDENCE)
     return (*(range_of(fit.speed0, s) or (None, None)), confidence_of(s))
 
 
