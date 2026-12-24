@@ -471,6 +471,8 @@ def heatmap_point(hm: np.ndarray, threshold: float = 0.5, center: str | None = N
     if center not in POINT_CENTERS:
         raise ValueError(f"塊の中心の取り方は {', '.join(POINT_CENTERS)} のどれかにしてください: {center!r}")
     scale = 255.0 if hm.dtype == np.uint8 else 1.0
+    if hm.max() < threshold * scale:         # シャトルのないコマ（3 割ほど）は、塊を探すまでもない
+        return None
     binary = (hm >= threshold * scale).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
     if n <= 1:
@@ -486,21 +488,29 @@ def heatmap_point(hm: np.ndarray, threshold: float = 0.5, center: str | None = N
 
 def predictions_table(data_dir: Path, heat: np.ndarray, threshold: float = 0.5, center: str | None = None):
     """熱の地図を、フォルダーごとの元の解像度の予測（frame, x_px, y_px, visible）にする（点は ``heatmap_point``）。"""
+    from concurrent.futures import ThreadPoolExecutor
+
     import pandas as pd
 
     meta = json.loads((Path(data_dir) / "meta.json").read_text(encoding="utf-8"))
     clips = np.load(Path(data_dir) / "clips.npy")
     n = int(meta["seq_len"])
-    rows = []
-    for k, (di, s) in enumerate(clips):
+
+    def clip_rows(k: int) -> list[dict[str, Any]]:
+        di, s = clips[k]
         dm = meta["dirs"][int(di)]
         sx, sy = dm["width"] / WIDTH, dm["height"] / HEIGHT
+        rows = []
         for j in range(n):
             hm = np.asarray(heat[k, j])
             pt = heatmap_point(hm, threshold, center)
             rows.append({"dir": int(di), "frame": int(s) + j, "visible": int(pt is not None),
                          "x_px": pt[0] * sx if pt else np.nan, "y_px": pt[1] * sy if pt else np.nan,
                          "peak": float(hm.max()) / (255.0 if hm.dtype == np.uint8 else 1.0)})
+        return rows
+
+    with ThreadPoolExecutor(4) as ex:      # 区間どうしは関係しない（OpenCV は計算の間 GIL を放す）
+        rows = [r for part in ex.map(clip_rows, range(len(clips))) for r in part]
     # 答え合わせ用の最後の区間は前と重なることがあるので、後の方を使う
     return pd.DataFrame(rows).drop_duplicates(["dir", "frame"], keep="last")
 

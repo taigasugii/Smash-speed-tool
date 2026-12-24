@@ -42,9 +42,29 @@ def find_tool(name: str, cfg: dict[str, Any] | None = None) -> str:
     return path
 
 
+_JSON_CACHE: dict[tuple, str] = {}    # ffprobe の出力（コマンドと、最後の引数のファイルの大きさ・更新時刻ごと）
+_JSON_KEEP = 6
+
+
 def _run_json(cmd: list[str]) -> dict[str, Any]:
-    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
-    return json.loads(out.stdout)
+    """ffprobe を動かして JSON を読む。同じファイルに同じことを聞くのが 2 回目からなら、前の答えを使う。
+
+    長い 4K の動画（6 GB）では、全コマの時刻を調べるのに 2〜5 秒かかり、1 回の解析で 3〜4 回調べていた。
+    ファイルが変われば（大きさか更新時刻が違えば）調べ直す。
+    """
+    try:
+        st = Path(cmd[-1]).stat()
+        key = (*cmd, st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    text = _JSON_CACHE.get(key) if key else None
+    if text is None:
+        text = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
+        if key:
+            _JSON_CACHE[key] = text
+            while len(_JSON_CACHE) > _JSON_KEEP:
+                _JSON_CACHE.pop(next(iter(_JSON_CACHE)), None)
+    return json.loads(text)
 
 
 class VideoFileError(AnalysisError, ValueError):

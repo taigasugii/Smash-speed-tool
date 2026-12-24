@@ -9,23 +9,49 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
+import cv2
 import numpy as np
 
 from smash_speed.video_io import VideoMeta, VideoReader
 
 MIN_CHUNK = 150          # 区間の長さの下限 [コマ]（頭を探す手間より短くしない）
-MAX_READERS = 6          # 同時に開く数の上限（4K の 1 本で 0.2〜0.3 GB のメモリを使う）
+MAX_READERS = 4          # 同時に開く数の上限（6 本にしても、4K で 2 割ほどしか速くならない）
+READER_GB = 0.7          # 4K の動画 1 本を開いて読むのに使うメモリ [GB]（測った値は 0.6）
+KEEP_FREE_GB = 2.0       # ほかのアプリのために残すメモリ [GB]
 
 
-def n_readers(n_frames: int, cpus: int | None = None) -> int:
-    """同時に読む数。CPU の 4 スレッドに 1 つまで（1 つの読み込みの中でも、復号は並んで動く）。"""
+def free_memory_gb() -> float | None:
+    """いま使えるメモリ [GB]（Windows のコミットの残り。ほかの OS・調べられないときは None）。"""
+    if sys.platform != "win32":
+        return None
+
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong) for n in ("phys", "phys_free", "commit", "commit_free", "virt", "virt_free", "ext")]
+
+    st = Status()
+    st.length = ctypes.sizeof(Status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+        return None
+    return min(st.phys_free, st.commit_free) / 2**30
+
+
+def n_readers(n_frames: int, cpus: int | None = None, free_gb: float | None = None) -> int:
+    """同時に読む数。CPU の 4 スレッドに 1 つまで（1 つの読み込みの中でも、復号は並んで動く）で、空きメモリに入るだけ。"""
     cpus = cpus or os.cpu_count() or 1
-    return max(1, min(MAX_READERS, cpus // 4, n_frames // MIN_CHUNK))
+    n = min(MAX_READERS, cpus // 4, n_frames // MIN_CHUNK)
+    if n > 1:
+        free_gb = free_memory_gb() if free_gb is None else free_gb
+        if free_gb is not None:
+            n = min(n, int((free_gb - KEEP_FREE_GB) / READER_GB))
+    return max(1, n)
 
 
 def read_into(meta: VideoMeta, i0: int, i1: int, convert: Callable[[np.ndarray], np.ndarray], out: np.ndarray,
@@ -63,7 +89,7 @@ def read_into(meta: VideoMeta, i0: int, i1: int, convert: Callable[[np.ndarray],
         with ThreadPoolExecutor(readers) as ex:
             try:
                 got = list(ex.map(run, edges[:-1], edges[1:] - 1))
-            except (OSError, RuntimeError):      # 動画をいくつも開けないとき
+            except (OSError, RuntimeError, MemoryError, cv2.error):      # 動画をいくつも開けないとき
                 got = [0]
         if sum(got) == n:
             return n
