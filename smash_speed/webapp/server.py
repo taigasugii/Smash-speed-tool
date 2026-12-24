@@ -1334,6 +1334,8 @@ def run(kind: str):
                        "動画全体を調べるときは「いちばん速いスマッシュ」か「ショットの一覧」を使ってください。")
         if not st.get("video") or not st.get("calib"):
             return err("動画を開き、手順 2 でコートを合わせてから解析してください。")
+        if st.get("impact_method") == "manual" and st.get("impact_time") is None:
+            return err("打点時刻を入れてください（打った瞬間の求め方を「手動で指定」にしているため）。分からないときは「自動（おすすめ）」に戻してください。")
         out = _result_dir(root, _file_name(st.get("shot") or "") or f"{_name()}_{float(st['start']):.1f}s", st["video"],
                           float(st["start"]), float(st["end"]))
         name = out.name
@@ -1834,7 +1836,10 @@ def result():
     files = {k: str(d / f) for k, f in (("image_fit", "image_fit.png"), ("speed_time", "speed_time.png"),
                                         ("trajectory", "trajectory.png"), ("overlay", "overlay_web.mp4"),
                                         ("overlay_raw", "overlay.mp4"), ("csv", "result.csv")) if (d / f).exists()}
-    return ok(row=r, log=log, files=files, dir=str(d))
+    # 図と動画は result.csv の後に書く。「動画を作らない」で解析し直したときに残っている、前の回の動画は出さない
+    made = (d / "result.csv").stat().st_mtime
+    files = {k: p for k, p in files.items() if not k.startswith("overlay") or Path(p).stat().st_mtime >= made}
+    return ok(row=r, log=log, files=files, dir=str(d), current=str(d) == S.state.get("last_result"))
 
 
 # =============================================================================

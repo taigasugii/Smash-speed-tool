@@ -335,7 +335,8 @@ App.views.plane = {
     const hit = hits.reduce((x, r) => (!x || r[1] > x[1] ? r : x), null);
     const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), marks: () => hits, range: () => [st.start, st.end] });
 
-    side.appendChild(h(`<div class="callout">シャトルは「打つ人の足元」と「着地点」を通る<b>縦の面</b>の中を飛ぶとして計算します。<br>動画を動かして、それぞれの位置を<b>床の上で</b>クリックしてください。</div>`));
+    side.appendChild(h(`<div class="callout">シャトルは「打つ人の足元」と「着地点」を通る<b>縦の面</b>の中を飛ぶとして計算します。<br>動画を動かして、それぞれの位置を<b>床の上で</b>クリックしてください。
+      <div class="small" style="margin-top:6px"><b>①はていねいに</b>（1 m ずれると、速さが 1 割近く変わることがあります）。②は<b>飛んだ向き</b>が合っていれば、落ちた所がだいたいでもかまいません。</div></div>`));
     const card = h(`<div class="card"><h2>位置を決める</h2>
       <div class="stack" style="margin-top:10px">
         <button class="btn block" data-t="hitter"></button>
@@ -518,7 +519,16 @@ App.views.result = {
     const q = h(`<div class="card" style="margin-top:16px"><h2>結果の信頼性</h2><div class="stack" style="margin-top:8px"></div>
       <p class="muted small" style="margin:10px 0 0">参考：単純に 2 コマの間の距離から計算すると ${fmt(R.naive_first_interval_kmh, 1)} km/h（低い fps ほど実際より小さく出ます）。</p></div>`);
     for (const [k, t] of quality) $(".stack", q).appendChild(h(`<div class="row"><span class="badge ${k}">${k === "ok" ? "✓ 良好" : k === "warn" ? "注意" : "要確認"}</span><span>${t}</span></div>`));
-    for (const l of r.log) $(".stack", q).appendChild(h(`<div class="row"><span class="badge">メモ</span><span class="muted">${esc(l)}</span></div>`));
+    if (r.log.length) q.appendChild(h(`<details class="adv"><summary>計算のくわしいメモ（${r.log.length} 件）</summary>
+      <ul class="muted small" style="margin:6px 0 0;padding-left:20px">${r.log.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>`));
+    // 今の動画のいまの結果を見ているときだけ、次にすることを出す（「結果の一覧」で開いた古い結果では、今の手順 1・3 とは別のもの）
+    if (App.meta && r.current) {
+      const poor = quality.some(([k]) => k !== "ok");
+      const next = h(`<div class="row" style="margin-top:12px"><button class="btn${poor ? " primary" : ""}" id="fix">打つ人と着地点を直す</button><button class="btn${poor ? "" : " primary"}" id="another">同じ動画の別のスマッシュを測る</button></div>`);
+      $("#fix", next).onclick = () => go("plane");
+      $("#another", next).onclick = () => go("clip");
+      q.appendChild(next);
+    }
     el.appendChild(q);
     const figs = [["image_fit", "画面上の当てはめ"], ["speed_time", "速さの変化"], ["trajectory", "飛んだ軌道（横・上から）"], ["overlay", "結果を描き込んだ動画"]].filter(([k]) => r.files[k]);
     const fc = h(`<div class="card" style="margin-top:16px"><div class="tabs"></div><div id="fig"></div>

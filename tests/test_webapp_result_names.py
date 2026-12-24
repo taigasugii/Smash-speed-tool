@@ -120,3 +120,37 @@ def test_one_smash_cannot_be_the_whole_video(client, tmp_path, monkeypatch, star
     assert not r["ok"] and "いちばん速いスマッシュ" in r["error"]
     core = (Path(server.__file__).parent / "static" / "core.js").read_text(encoding="utf-8")
     assert f"const ONE_SMASH_MAX_S = {server.ONE_SMASH_MAX_S:.0f};" in core
+
+
+def test_result_knows_if_it_is_the_current_one(client, analyze):  # noqa: F811
+    """次にすることのボタンは、いまの結果にだけ出す（一覧から開いた古い結果には出さない）（N41）。"""
+    t = analyze(WRITE)
+    assert _finish(t) == "done"
+    now = client.get("/api/result").get_json()
+    assert now["current"]
+    old = Path(now["dir"]).with_name("old")
+    old.mkdir()
+    (old / "result.csv").write_text((Path(now["dir"]) / "result.csv").read_text())
+    assert not client.get("/api/result", query_string={"dir": str(old)}).get_json()["current"]
+
+
+def test_manual_impact_needs_a_time(client, analyze):  # noqa: F811
+    """打点時刻を「手動」にして時刻を入れていないときは、始める前に知らせる（前は途中で分かりにくい失敗になった）。"""
+    assert _finish(analyze(WRITE)) == "done"
+    client.post("/api/state", json={"impact_method": "manual", "impact_time": None})
+    r = client.post("/api/run/analyze", json={}).get_json()
+    assert not r["ok"] and "打点時刻" in r["error"]
+
+
+def test_old_overlay_is_not_shown_with_a_new_result(client, analyze):  # noqa: F811
+    """動画を作らずに解析し直したら、前の回の「結果を描き込んだ動画」を今の結果として出さない（N41）。"""
+    import os
+
+    assert _finish(analyze(WRITE)) == "done"
+    d = Path(client.get("/api/result").get_json()["dir"])
+    (d / "overlay_web.mp4").write_bytes(b"x")
+    t = (d / "result.csv").stat().st_mtime
+    os.utime(d / "overlay_web.mp4", (t + 5, t + 5))
+    assert "overlay" in client.get("/api/result").get_json()["files"]
+    os.utime(d / "overlay_web.mp4", (t - 5, t - 5))
+    assert "overlay" not in client.get("/api/result").get_json()["files"]
