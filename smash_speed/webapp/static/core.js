@@ -103,24 +103,26 @@ function toast(msg, kind = "") {
 const NAV = [
   { group: "はじめに" },
   { id: "home", num: "⌂", label: "ホーム", sub: "使い方と動画の選択" },
-  { group: "解析の手順" },
+  { group: "動画全体を調べる" },
+  { id: "drill", num: "⇄", label: "基礎打ちの解析", sub: "打った数・テンポ・続いた本数" },
+  { id: "fastest", num: "★", label: "いちばん速いスマッシュ", sub: "動画の中をまとめて解析" },
+  { id: "shots", num: "▤", label: "ショットの一覧", sub: "すべての球の種類と速さ" },
+  { id: "queue", num: "⇶", label: "まとめて解析", sub: "新しい動画を順に解析" },
+  { id: "form", num: "人", label: "フォームを比べる", sub: "横から撮ったスイング" },
+  { group: "スマッシュ 1 本を詳しく測る" },
   { id: "clip", num: 1, label: "スマッシュを選ぶ", sub: "動画の中の区間" },
   { id: "calib", num: 2, label: "コートを合わせる", sub: "画面の位置を実際の距離に" },
   { id: "plane", num: 3, label: "打つ人と着地点", sub: "シャトルが飛ぶ面" },
   { id: "analyze", num: 4, label: "解析する", sub: "設定を確認して実行" },
   { id: "result", num: 5, label: "結果", sub: "初速・平均速度" },
-  { group: "そのほか" },
-  { id: "fastest", num: "★", label: "いちばん速いスマッシュ", sub: "動画の中をまとめて解析" },
-  { id: "drill", num: "⇄", label: "基礎打ちの解析", sub: "打った数・テンポ・続いた本数" },
-  { id: "shots", num: "▤", label: "ショットの一覧", sub: "すべての球の種類と速さ" },
-  { id: "queue", num: "⇶", label: "まとめて解析", sub: "新しい動画を順に解析" },
-  { id: "form", num: "人", label: "フォームを比べる", sub: "横から撮ったスイング" },
-  { id: "posejoints", num: "✎", label: "関節・打点を付ける", sub: "フォームの答え合わせ用" },
+  { group: "記録と設定" },
   { id: "list", num: "≡", label: "結果の一覧", sub: "これまでの解析" },
   { id: "history", num: "↗", label: "記録の推移", sub: "日ごとの速さ・練習の月ごと" },
+  { id: "settings", num: "⚙", label: "設定", sub: "出力先・詳細設定" },
+  { group: "開発用（ふだんは使いません）" },
+  { id: "posejoints", num: "✎", label: "関節・打点を付ける", sub: "フォームの答え合わせ用" },
   { id: "tools", num: "⚗", label: "研究ツール", sub: "ラベル付け・検証など" },
   { id: "agent", num: "🤖", label: "開発エージェント", sub: "自動で機能を増やす" },
-  { id: "settings", num: "⚙", label: "設定", sub: "出力先・詳細設定" },
 ];
 
 function stepDone(id) {
@@ -167,9 +169,14 @@ async function go(id, opts = {}) {
   $("#page-title").textContent = v.title;
   $("#page-crumb").textContent = v.crumb ? v.crumb() : "";
   refreshNav();
-  // 狭い画面では、メニューの横に隠れた項目も見えるようにする
+  // メニューの下（狭い画面では横）に隠れた項目を選んだときは、見える所まで動かす
   const act = $("#nav button.active"), nav = $("#nav");
   if (act && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = act.offsetLeft - nav.offsetLeft - 12;
+  else if (act) {
+    const a = act.getBoundingClientRect(), b = nav.getBoundingClientRect();
+    if (a.bottom > b.bottom) nav.scrollTop += a.bottom - b.bottom + 12;
+    else if (a.top < b.top) nav.scrollTop -= b.top - a.top + 12;
+  }
   if (App.opening && !WITHOUT_VIDEO.includes(id)) {
     content.appendChild(h(`<div class="card"><h2>前回の動画を開いています…</h2>
       <p class="desc" style="margin:0">${esc(App.opening.split(/[\\/]/).pop())}　長い動画では 10 秒ほどかかります。開き終わると、この画面が出ます。</p></div>`));

@@ -159,3 +159,14 @@ def test_first_screen_leads_to_real_screens():
     ids = re.findall(r'\{ id: "(\w+)"', views[views.index("const AIMS = ["):views.index("];", views.index("const AIMS = ["))])
     nav = re.findall(r'id: "(\w+)"', core[core.index("const NAV = ["):core.index("];", core.index("const NAV = ["))])
     assert ids == ["drill", "fastest", "shots"] and set(ids) <= set(nav)
+
+
+def test_menu_keeps_developer_screens_apart():
+    """開発用の画面は、メニューのいちばん下のまとまりだけに置く。画面の並びに重なりはない（N35）。"""
+    core = (STATIC / "core.js").read_text(encoding="utf-8")
+    nav = core[core.index("const NAV = ["):core.index("];", core.index("const NAV = ["))]
+    parts = {g.split('"')[0]: re.findall(r'id: "(\w+)"', g) for g in nav.split('group: "')[1:]}
+    dev = [k for k in parts if k.startswith("開発用")]
+    assert dev == [list(parts)[-1]] and parts[dev[0]] == ["posejoints", "tools", "agent"]
+    ids = sum(parts.values(), [])
+    assert len(ids) == len(set(ids)) == 17
