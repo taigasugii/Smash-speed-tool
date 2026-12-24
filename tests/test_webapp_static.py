@@ -80,3 +80,15 @@ def test_reopening_a_video_uses_the_saved_times(tmp_path, monkeypatch):
         f.write_text("{", encoding="utf-8")
     server._probe_cached(str(v), None)
     assert len(calls) == 4
+
+
+def test_choosing_a_candidate_does_not_rebuild_the_page():
+    """候補に印を付けるたびに画面を作り直すと、いちばん上へ飛んで、続けて選べない（N23）。"""
+    line = next(x for x in _js("fastest.js").splitlines() if "selected: e.target.checked" in x)
+    assert "count()" in line and "go(" not in line
+
+
+def test_same_page_again_keeps_the_place():
+    """絞り込み・並べかえで同じ画面を出し直すときは、見ていた所を覚えて戻す（N23）。"""
+    js = _js("core.js")
+    assert "id === App.current ? boxes.map((b) => b.scrollTop)" in js

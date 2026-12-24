@@ -233,14 +233,14 @@ App.views.shots = {
     const sideName = (s) => !s ? "—" : cx == null ? (s === "h" ? "片側" : "反対側") : ((s === "h") === (cx < 0) ? "手前" : "奥");
     const fwOn = !!info.footwork && !info.footwork.error;
     const card = h(`<div class="card"><div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-        <h2 style="margin:0;flex:1">ショット（${shown.length} 本）</h2>
+        <h2 style="margin:0;flex:1 0 auto">ショット（${shown.length} 本）</h2>
         <div class="seg" id="flt"><button data-v="all">すべて</button>${types.map((k) => `<button data-v="${k}">${esc(this.labels[k] || k)}</button>`).join("")}</div>
         <div class="seg" id="srt"><button data-v="time">時刻の順</button><button data-v="speed">速い順</button></div></div>
       <p class="small" style="margin:0 0 10px">正しい種類が分かるショットは、「正しい種類」の欄か、行を押して出る詳しい所で選んでください。
         打っていない所がショットになっていたら「${esc(this.choiceLabel(this.notHit))}」を選んでください。
         選んだ種類は、解析し直しても残り、決まりの判定を良くするのに使います。<br><span id="lstat" class="muted"></span></p>
-      <div style="overflow:auto;max-height:70vh"><table class="tbl"><thead><tr><th>時刻</th><th>ラリー</th><th>打った人</th><th>種類</th>
-        <th class="r">初速 km/h</th><th class="r">95% の範囲</th><th>確かさ</th>${fwOn ? '<th title="相手が打つ時の構え（小さなジャンプ）と、動き出しまでの時間">構え・動き出し</th><th class="r" title="打点の高さ・速さ・落ちた所・打つ前の余裕から出した目安（100 点満点）">出来</th>' : ""}<th>正しい種類</th></tr></thead><tbody></tbody></table></div>
+      <div style="overflow:auto;max-height:70vh"><table class="tbl"><thead><tr><th>時刻</th><th class="not-sm">ラリー</th><th class="not-sm">打った人</th><th>種類</th>
+        <th class="r">初速 km/h</th><th class="r not-sm">95% の範囲</th><th class="not-sm">確かさ</th>${fwOn ? '<th class="not-sm" title="相手が打つ時の構え（小さなジャンプ）と、動き出しまでの時間">構え・動き出し</th><th class="r not-sm" title="打点の高さ・速さ・落ちた所・打つ前の余裕から出した目安（100 点満点）">出来</th>' : ""}<th>正しい種類</th></tr></thead><tbody></tbody></table></div>
       ${files.shots ? `<p class="small" style="margin:10px 0 0"><a href="${fileUrl(files.shots)}" download="shots.csv">一覧を CSV で保存（Excel で開けます）</a></p>` : ""}</div>`);
     $$("#flt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.filter); b.onclick = () => { this.filter = b.dataset.v; go("shots"); }; });
     $$("#srt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.sort); b.onclick = () => { this.sort = b.dataset.v; go("shots"); }; });
@@ -255,9 +255,9 @@ App.views.shots = {
       const c = s.speed_kmh == null ? null : s.confidence;  // 初速が出なかったショットの確かさは出さない
       const conf = c == null ? '<span class="badge">—</span>' : c >= 0.7 ? '<span class="badge ok">高い</span>' : c >= 0.4 ? '<span class="badge warn">ふつう</span>' : '<span class="badge bad">低い</span>';
       const rally = s.rally_id != null ? `${s.rally_id}${s.index_in_rally != null ? `<span class="muted small">（${s.index_in_rally} 本目）</span>` : ""}` : "—";
-      const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td>${rally}</td><td>${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
+      const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td class="not-sm">${rally}</td><td class="not-sm">${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
         <td>${s.shot_type === "unknown" ? `<span class="muted">${esc(s.label)}</span>` : `<span class="badge info">${esc(s.label)}</span>`}</td>
-        <td class="r">${s.speed_kmh != null ? `<b>${fmt(s.speed_kmh, 0)}</b>` : `<span class="muted" title="${esc(s.note)}">出せず</span>`}</td><td class="r">${ci}</td><td>${conf}</td>
+        <td class="r">${s.speed_kmh != null ? `<b>${fmt(s.speed_kmh, 0)}</b>` : `<span class="muted" title="${esc(s.note)}">出せず</span>`}</td><td class="r not-sm">${ci}</td><td class="not-sm">${conf}</td>
         ${fwOn ? this.footworkCells(s.footwork) : ""}
         <td><select class="input truth" style="height:30px;font-size:13px"><option value="">—</option>
           ${this.truthTypes().map((k) => `<option value="${k}">${esc(this.choiceLabel(k))}</option>`).join("")}</select></td></tr>`));
@@ -282,12 +282,12 @@ App.views.shots = {
   // ---- 選手の動き（フットワーク）と出来の目安（smash_speed/footwork.py）
   sec(v) { return v == null ? "—" : `${fmt(v, 2)} 秒`; },
   footworkCells(f) {
-    if (!f) return '<td class="muted">—</td><td class="r muted">—</td>';
+    if (!f) return '<td class="muted not-sm">—</td><td class="r muted not-sm">—</td>';
     const split = f.split_step === true ? "構え ○" : f.split_step === false ? "構え ×" : "";
     const react = f.reaction_s != null ? `動き出し ${fmt(f.reaction_s, 2)} 秒` : "";
     const txt = [split, react].filter(Boolean).join("・") || "—";
     const warn = f.uncertain ? ` <span class="badge warn" title="${esc(f.uncertain_reason || "")}">確かでない</span>` : "";
-    return `<td class="small">${txt}${warn}</td><td class="r">${f.quality != null ? `<b>${fmt(f.quality, 0)}</b>` : '<span class="muted">—</span>'}</td>`;
+    return `<td class="small not-sm">${txt}${warn}</td><td class="r not-sm">${f.quality != null ? `<b>${fmt(f.quality, 0)}</b>` : '<span class="muted">—</span>'}</td>`;
   },
 
   // 手前・奥のどちらの選手か（カメラの位置で決まる。分からなければ片側・反対側）

@@ -86,6 +86,7 @@ App.views.fastest = {
       $("button", tr).onclick = () => go("result", { dir: R.dir });
       tb.appendChild(tr);
     });
+    stackOnPhone($("table", card));
     el.appendChild(card);
   },
 
@@ -93,15 +94,22 @@ App.views.fastest = {
   renderList(el) {
     const all = this.cands.slice().sort((a, b) => (b.rough_kmh ?? -1) - (a.rough_kmh ?? -1));
     const shown = all.filter((c) => this.filter === "all" ? true : this.filter === "ok" ? c.status === "ok" : c.status === "ok" && c.smash_like);
-    const nSel = this.cands.filter((c) => c.selected && c.status === "ok").length;
     const card = h(`<div class="card"><div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
         <h2 style="margin:0;flex:1">① 見つかった候補（だいたいの初速が速い順）</h2>
         <div class="seg" id="flt"><button data-v="smash">スマッシュらしいもの</button><button data-v="ok">軌道が見つかったもの</button><button data-v="all">すべての打球音</button></div></div>
       <p class="desc">「詳しく解析する」に印をつけた候補だけを ③ で解析します。<b>確認する</b>を押すと、打つ人の足元と着地点を動画の上で確かめて直せます。</p>
       <div style="overflow:auto"><table class="tbl"><thead><tr><th>詳しく<br>解析する</th><th></th><th>時刻</th><th class="r">だいたいの<br>初速 km/h</th><th>状態</th><th></th></tr></thead><tbody></tbody></table></div>
-      <div class="row" style="margin-top:14px"><button class="btn primary big" id="run" ${nSel ? "" : "disabled"}>③ 選んだ ${nSel} 個を詳しく解析する</button>
-        <span class="muted small">目安 約 ${Math.max(1, Math.round(nSel * 20 / 60))} 分。打つ人・着地点を確認していない候補は、推定値のまま解析します。</span></div></div>`);
+      <div class="row" style="margin-top:14px"><button class="btn primary big" id="run" ></button>
+        <span class="muted small">目安 約 <span id="eta"></span> 分。打つ人・着地点を確認していない候補は、推定値のまま解析します。</span></div></div>`);
     $$("#flt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.filter); b.onclick = () => { this.filter = b.dataset.v; go("fastest"); }; });
+    // 印を付けたときは、画面を作り直さずに本数だけ直す
+    const count = () => {
+      const n = this.cands.filter((c) => c.selected && c.status === "ok").length;
+      $("#run", card).disabled = !n;
+      $("#run", card).textContent = `③ 選んだ ${n} 個を詳しく解析する`;
+      $("#eta", card).textContent = Math.max(1, Math.round(n * 20 / 60));
+    };
+    count();
     const tb = $("tbody", card);
     if (!shown.length) tb.appendChild(h(`<tr><td colspan="6" class="muted">この絞り込みでは候補がありません。上の切り替えで「軌道が見つかったもの」を選んでください。</td></tr>`));
     for (const c of shown) {
@@ -115,12 +123,13 @@ App.views.fastest = {
         <td>${c.thumb_path ? `<img src="${fileUrl(c.thumb_path)}" style="width:160px;border-radius:6px;display:block">` : ""}</td>
         <td>${fmt(c.t_onset, 2)} s</td><td class="r"><b>${c.rough_kmh != null ? fmt(c.rough_kmh, 0) : "—"}</b></td><td>${st}</td>
         <td>${c.status === "ok" ? `<button class="btn sm ${this.editing === c.id ? "primary" : ""}">確認する</button>` : ""}</td></tr>`);
-      $("input", tr).onchange = async (e) => { await api.post("/api/batch/update", { id: c.id, selected: e.target.checked }); c.selected = e.target.checked; go("fastest"); };
+      $("input", tr).onchange = async (e) => { await api.post("/api/batch/update", { id: c.id, selected: e.target.checked }); c.selected = e.target.checked; count(); };
       const btn = $("button", tr);
       if (btn) btn.onclick = () => { this.editing = c.id; go("fastest"); };
       tb.appendChild(tr);
     }
     $("#run", card).onclick = () => Task.start("batch_analyze", {}, (okk) => { toast(okk ? "詳しい解析が終わりました" : "一部の候補を解析できませんでした", okk ? "ok" : "bad"); go("fastest"); }, "選んだ候補を詳しく解析しています");
+    stackOnPhone($("table", card));
     el.appendChild(card);
   },
 

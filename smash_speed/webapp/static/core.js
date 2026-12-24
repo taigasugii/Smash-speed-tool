@@ -133,6 +133,9 @@ const WITHOUT_VIDEO = ["queue", "list", "history", "agent", "settings"];
 async function go(id, opts = {}) {
   const prev = App.views[App.current];
   if (prev && prev.leave) prev.leave();
+  // 同じ画面を出し直すとき（絞り込み・並べかえなど）は、見ていた所を動かさない
+  const boxes = [$("#content"), document.scrollingElement];
+  const at = id === App.current ? boxes.map((b) => b.scrollTop) : [0, 0];
   App.current = id;
   const v = App.views[id];
   // 画面ごとに入れ物を作り直す（前の画面の読み込みが後から終わっても、今の画面に混ざらない）
@@ -166,8 +169,29 @@ async function go(id, opts = {}) {
     content.appendChild(c);
   } finally {
     clearTimeout(slow);
-    if (content.isConnected) $("#page-loading").classList.add("hidden");
+    if (content.isConnected) {
+      $("#page-loading").classList.add("hidden");
+      const back = () => boxes.forEach((b, i) => { b.scrollTop = at[i]; });
+      back();
+      // 図が後から出て高さが変わる分も合わせる（その前に自分で画面を動かしたら、もう触らない）
+      if (at.some((y) => y > 0)) {
+        let moved = false;
+        for (const ev of ["wheel", "touchstart", "mousedown", "keydown"]) addEventListener(ev, () => { moved = true; }, { once: true, passive: true });
+        $$("img", content).filter((x) => !x.complete).forEach((x) => x.addEventListener("load", () => {
+          requestAnimationFrame(() => { if (content.isConnected && !moved) back(); });
+        }, { once: true }));
+      }
+    }
   }
+}
+
+/** 列の多い表を、スマホでは 1 行ずつ縦に並べる。見出しの言葉を、値の前に付ける。 */
+function stackOnPhone(table) {
+  table.classList.add("stack-sm");
+  const heads = $$("thead th", table).map((x) => x.textContent.trim());
+  $$("tbody tr", table).forEach((tr) => [...tr.children].forEach((td, i) => {
+    if (heads[i] && td.colSpan === 1 && !td.dataset.l) td.dataset.l = heads[i];
+  }));
 }
 
 /** コート合わせの注意書きを、点の名前と画面の言葉に直す（ファイルには計算の言葉で残っている）。 */

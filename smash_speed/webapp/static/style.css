@@ -311,6 +311,8 @@ video.figure { background: #000; }
 /* 列の多い表は、スマホでは 1 行を 1 つのまとまりにして縦に並べる（ボタンが画面の外に隠れないように） */
 @media (max-width: 700px) {
   .tbl.stack-sm thead { display: none; }
+  .not-sm { display: none !important; }
+  .tbl select.truth { max-width: 96px; }
   .tbl.stack-sm tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .tbl.stack-sm td { display: block; border: 0; padding: 2px 4px; text-align: left; }
   .tbl.stack-sm td[data-l]::before { content: attr(data-l) "："; color: var(--muted); font-size: 12.5px; }
