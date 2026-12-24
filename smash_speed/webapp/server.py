@@ -1547,6 +1547,49 @@ def results():
     return ok(rows=rows)
 
 
+@app.get("/api/sessions")
+def sessions():
+    """動画 1 本ずつの解析（基礎打ち・ショットの一覧）の一覧。新しい順。動画がもうなくても、レポートは見られる。"""
+    from smash_speed import drill
+    from smash_speed import video_queue as vq
+    from smash_speed.rally_report import REPORT_FILE
+
+    def read(p: Path) -> dict[str, Any]:
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    rows = []
+    for kind, done in [*(("drill", p) for p in out_root().glob(f"drills/*/{vq.DRILL_DONE}")),
+                       *(("shots", p) for p in out_root().glob(f"*_shots/{vq.SHOTS_DONE}"))]:
+        d, info = done.parent, read(done)
+        video = str(info.get("video") or "")
+        row = {"kind": kind, "dir": str(d), "video": video, "name": Path(video).name if video else d.name,
+               "video_exists": bool(video) and Path(video).is_file(), "mtime": done.stat().st_mtime, "report": (d / REPORT_FILE).exists()}
+        if kind == "drill":
+            st = read(d / drill.STATS_FILE)
+            row.update(n=st.get("n_hits", info.get("n_hits")), longest=(st.get("streak_hits") or {}).get("max"),
+                       label=drill.DRILL_KINDS.get(st.get("kind")))
+        else:
+            row.update(n=info.get("n_hits"), n_rallies=info.get("n_rallies"),
+                       fastest=max((t["max_kmh"] for t in (info.get("by_type") or {}).values() if t.get("max_kmh")), default=None))
+        rows.append(row)
+    return ok(rows=sorted(rows, key=lambda r: -r["mtime"]))
+
+
+@app.get("/report/saved")
+def report_saved():
+    """前に解析した結果のレポート（``dir`` は ``/api/sessions`` の ``dir``。動画を開いていなくても見られる）。"""
+    from smash_speed.rally_report import REPORT_FILE
+
+    p = _under_out_root(Path(request.args.get("dir") or "") / REPORT_FILE)
+    if p is None:
+        abort(404)
+    return _page(p)
+
+
 @app.get("/api/result")
 def result():
     d = Path(request.args.get("dir") or S.state.get("last_result") or "")

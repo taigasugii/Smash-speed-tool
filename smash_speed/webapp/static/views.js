@@ -14,6 +14,9 @@ async function openVideo(path, captureFps) {
 // =====================================================================
 // ホーム
 // =====================================================================
+// 打った瞬間の求め方（result.csv の impact_method）の名前
+const IMPACT_NAMES = { audio: "打球音", crossing: "軌道の交点", hitter_position: "打つ人の位置", first_frame: "最初に写ったコマ", manual: "手動" };
+
 App.views.home = {
   title: "ホーム",
 
@@ -436,7 +439,7 @@ App.views.result = {
     else quality.push(["ok", "画面上のずれは小さい（" + fmt(R.rms_px, 1) + " px）"]);
     if (R.n_frames_used < 6) quality.push(["bad", `使えたコマが ${R.n_frames_used} 個と少ない。手順 3 の「打つ人の足元」「着地点」を正確に指定し直すか、「検出する範囲」で打った後にシャトルが飛ぶ範囲を囲むと拾いやすくなります`]);
     else quality.push(["ok", `${R.n_frames_used} コマを使って計算`]);
-    const impName = { audio: "打球音", crossing: "軌道の交点", hitter_position: "打つ人の位置", first_frame: "最初に写ったコマ", manual: "手動" }[R.impact_method] || R.impact_method;
+    const impName = IMPACT_NAMES[R.impact_method] || R.impact_method;
     quality.push([R.impact_method === "audio" || R.impact_method === "manual" ? "ok" : "warn", `打った瞬間は「${impName}」から推定（±${fmt(R.impact_sigma_s * 1000, 1)} ms）`]);
 
     el.appendChild(h(`<div class="kpis">
@@ -470,9 +473,33 @@ App.views.result = {
 // =====================================================================
 App.views.list = {
   title: "結果の一覧",
+  // 動画 1 本ずつの解析（基礎打ち・ショットの一覧）
+  async sessions(el) {
+    const r = await api.get("/api/sessions");
+    const rows = r.rows || [];
+    const c = h(`<div class="card"><h2>動画ごとの解析（${rows.length} 件）</h2>
+      <div style="overflow:auto"><table class="tbl"><thead><tr><th>動画</th><th>解析</th><th>内容</th><th>解析した日時</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
+    el.appendChild(c);
+    const tb = $("tbody", c);
+    if (!rows.length) tb.appendChild(h(`<tr><td colspan="5" class="muted">まだありません。「基礎打ちの解析」か「ショットの一覧」で解析すると、ここに並びます</td></tr>`));
+    for (const R of rows) {
+      const what = R.kind === "drill"
+        ? [R.label, R.n != null ? `${R.n} 本` : "", R.longest ? `最長 ${R.longest} 本続いた` : ""]
+        : [R.n != null ? `${R.n} 本` : "", R.n_rallies != null ? `ラリー ${R.n_rallies} 回` : "", R.fastest ? `最高 ${fmt(R.fastest, 0)} km/h` : ""];
+      const tr = h(`<tr><td><b>${esc(R.name)}</b>${R.video_exists ? "" : `<div class="muted small">動画が元の場所にありません</div>`}</td>
+        <td>${R.kind === "drill" ? "基礎打ち" : "ショットの一覧"}</td><td>${esc(what.filter(Boolean).join("・"))}</td>
+        <td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td>
+        <td class="r" style="white-space:nowrap"><button class="btn sm" data-a="open" ${R.video_exists ? "" : "disabled"}>開く</button>
+          <button class="btn sm ghost" data-a="rep" ${R.report ? "" : "disabled"}>レポート</button></td></tr>`);
+      $("[data-a=open]", tr).onclick = async () => { if (await openVideo(R.video)) go(R.kind); };
+      $("[data-a=rep]", tr).onclick = () => window.open(`/report/saved?dir=${encodeURIComponent(R.dir)}`, "_blank");
+      tb.appendChild(tr);
+    }
+  },
   async render(el) {
+    await this.sessions(el);
     const r = await api.get("/api/results");
-    const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">これまでの解析（${r.rows.length} 件）</h2>
+    const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">スマッシュ 1 本ずつの解析（${r.rows.length} 件）</h2>
       <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm" id="open">出力フォルダを開く</button></div>
       <div style="overflow:auto"><table class="tbl"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th></tr></thead><tbody></tbody></table></div></div>`);
     el.appendChild(c);
@@ -484,7 +511,7 @@ App.views.list = {
       // まとめて解析したスマッシュは名前が「smash_01_2.1s」なので、どの動画のものか（入っているフォルダ）も出す
       const from = (/[\\/]([^\\/]+)_smashes[\\/]/.exec(R.dir || "") || [])[1];
       const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r">${ci}</td><td class="r">${fmt(R.speed_mean_path_kmh, 1)}</td>
-        <td class="r">${fmt(R.capture_fps, 0)}</td><td>${esc(R.impact_method || "")}</td><td class="r"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
+        <td class="r">${fmt(R.capture_fps, 0)}</td><td>${esc(IMPACT_NAMES[R.impact_method] || R.impact_method || "")}</td><td class="r"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
       tr.onclick = () => go("result", { dir: R.dir });
       tb.appendChild(tr);
     }

@@ -291,3 +291,33 @@ def test_queue_can_split_sides(web, monkeypatch):
     for kw, want in (({}, True), ({"people": False}, False)):
         assert client.post("/api/run/queue", json={"paths": [path], **kw}).get_json()["ok"]
         assert ("--people" in next(c for c in started[-1] if "smash_speed.drill" in c)) == want
+
+
+def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_path):
+    """動画ごとの解析が新しい順に並ぶ。動画がなくなっていても、レポートは開ける。保存先の外は開かない（N16）。"""
+    import os
+
+    from smash_speed.rally_report import REPORT_FILE
+
+    client, dd = web
+    assert client.get("/api/sessions").get_json()["rows"] == []
+    _fake_drill(dd)
+    client.get("/api/drill")
+    client.post("/api/drill/kind", json={"kind": "smash"})
+    shots = dd.parents[1] / "IMG_9_shots"
+    shots.mkdir()
+    (shots / vq.SHOTS_DONE).write_text(json.dumps({"video": str(tmp_path / "web" / "synthetic.mp4"), "n_hits": 5, "n_rallies": 2,
+                                                   "by_type": {"smash": {"max_kmh": 201.5}, "drop": {"max_kmh": None}}}), encoding="utf-8")
+    os.utime(shots / vq.SHOTS_DONE, (1, 1))
+    broken = dd.parent / "broken"
+    broken.mkdir()
+    (broken / vq.DRILL_DONE).write_text("{", encoding="utf-8")
+    os.utime(broken / vq.DRILL_DONE, (0, 0))
+    a, b, c = client.get("/api/sessions").get_json()["rows"]
+    assert (a["kind"], a["n"], a["longest"], a["label"], a["video_exists"], a["report"]) == ("drill", 14, 8, "スマッシュ", False, True)
+    assert (b["kind"], b["n"], b["n_rallies"], b["fastest"], b["video_exists"], b["report"]) == ("shots", 5, 2, 201.5, True, False)
+    assert c["name"] == "broken" and not c["video_exists"]
+    assert client.get("/report/saved", query_string={"dir": a["dir"]}).status_code == 200
+    (tmp_path / REPORT_FILE).write_text("x", encoding="utf-8")
+    for d in (b["dir"], str(tmp_path), a["dir"] + "/../../..", ""):
+        assert client.get("/report/saved", query_string={"dir": d}).status_code == 404
