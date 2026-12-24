@@ -61,6 +61,15 @@ def test_constant_values_do_not_break():
     assert "あまり変わらない" in change_words("打つ間隔", c, "", "", " 秒", 2)
 
 
+def test_mostly_equal_integers_are_not_called_a_change():
+    # 両端を除くと全部同じ値になる並び（揺れが 0 に見える）
+    x = [4, 4, 4, 4, 9] + [4, 5, 4, 5, 4] + [5, 5, 5, 5, 2]
+    assert not compare_ends(range(15), x)["changed"]
+    rng = np.random.default_rng(6)
+    hits = [compare_ends(range(30), rng.integers(3, 6, 30))["changed"] for _ in range(400)]
+    assert np.mean(hits) < 0.08
+
+
 def test_words_say_what_could_not_be_seen():
     rng = np.random.default_rng(4)
     w = change_words("初速", compare_ends(range(18), rng.normal(200, 30, 18)), "上", "下", " km/h")

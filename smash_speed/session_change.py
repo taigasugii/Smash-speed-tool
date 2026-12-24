@@ -38,6 +38,12 @@ SPEED_TYPES = ("smash", "clear", "lob", "drive", "push", "drop")  # ばらつき
 MAX_ANGLE_SD = 15.0      # 打ち出しの角度のばらつきがこれより大きい種類は、向きが安定して出ていないので角度を出さない
 
 
+def _inner_range(v: np.ndarray) -> float:
+    """両端の ``TRIM`` ずつを除いた値の幅。"""
+    v, k = np.sort(v), int(TRIM * len(v))
+    return float(v[len(v) - 1 - k] - v[k])
+
+
 def compare_ends(t: Iterable[float], x: Iterable[float], n_compare: int = 1) -> dict[str, Any] | None:
     """始めと終わりの 3 分の 1 ずつを比べる。数が足りなければ None。``n_compare`` は一度に比べる数。
 
@@ -56,11 +62,15 @@ def compare_ends(t: Iterable[float], x: Iterable[float], n_compare: int = 1) -> 
     m = len(x) // 3
     a, b = x[:m], x[-m:]
     fa, fb = float(stats.trim_mean(a, TRIM)), float(stats.trim_mean(b, TRIM))
-    if max(np.ptp(a), np.ptp(b)) < 1e-9 * max(abs(fa), abs(fb), 1e-9):
-        fb = fa if abs(fb - fa) < 1e-9 * max(abs(fa), 1e-9) else fb
+    scale = max(abs(fa), abs(fb), 1e-9)
+    if max(np.ptp(a), np.ptp(b)) < 1e-9 * scale:          # どちらも全部同じ値
+        fb = fa if abs(fb - fa) < 1e-9 * scale else fb
         lo = hi = fb - fa
     else:
-        ci = stats.ttest_ind(b, a, equal_var=False, trim=TRIM).confidence_interval(1 - FAMILY_ALPHA / max(n_compare, 1))
+        # 整数の値（続いた本数など）は、両端を除くと残りが全部同じになり、揺れが 0 に見えることがある。そのときは除かずに比べる
+        trim = TRIM if min(_inner_range(a), _inner_range(b)) > 1e-9 * scale else 0.0
+        fa, fb = float(stats.trim_mean(a, trim)), float(stats.trim_mean(b, trim))
+        ci = stats.ttest_ind(b, a, equal_var=False, trim=trim).confidence_interval(1 - FAMILY_ALPHA / max(n_compare, 1))
         lo, hi = float(ci.low), float(ci.high)
     return {"n": int(len(x)), "n_part": int(m), "first": fa, "last": fb, "diff": fb - fa, "lo": lo, "hi": hi,
             "detectable": (hi - lo) / 2, "changed": bool(lo > 0 or hi < 0)}
