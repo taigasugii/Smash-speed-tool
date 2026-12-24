@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import signal
@@ -575,13 +576,71 @@ def _probe_cached(path: str, fps: float | None) -> VideoMeta:
     return meta
 
 
+# 動画ごとに覚えておくもの（別の動画を開いて戻ってきたときに、続きから始める）と、はじめて開いたときの値
+PER_VIDEO: dict[str, Any] = {
+    "start": None, "end": None, "shot": "", "hitter": None, "landing": None, "roi": None, "draft_points": {}, "draft_auto": {},
+    "draft_skipped": [], "draft_hints": None, "calib_view": None, "last_result_ok": False, "last_result": None, "audio": None,
+    "capture_fps": None, "impact_method": None, "impact_time": None, "calib": None, "calib_video": None}
+REMEMBERED_VIDEOS = 60
+
+
+def _videos_file() -> Path:
+    return STATE_FILE.with_name("web_videos.json")
+
+
+def _remembered() -> dict[str, dict[str, Any]]:
+    try:
+        d = json.loads(_videos_file().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _video_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _remember_video() -> None:
+    """今の動画で選んだ所を覚えておく（新しいものから ``REMEMBERED_VIDEOS`` 本）。"""
+    v = S.state.get("video")
+    if not v:
+        return
+    mine = {k: S.state[k] for k, first in PER_VIDEO.items() if S.state.get(k) not in (None, first)}
+    if mine.get("calib_video") != v:       # 動画の名前で決まる場所の合わせは、覚えなくても見つかる
+        mine.pop("calib", None)
+        mine.pop("calib_video", None)
+    d = _remembered()
+    d.pop(_video_key(v), None)
+    if mine:
+        d[_video_key(v)] = mine
+    try:
+        write_text(_videos_file(), json.dumps(dict(list(d.items())[-REMEMBERED_VIDEOS:]), ensure_ascii=False, indent=1))
+    except OSError:
+        pass                               # 覚えられなくても、動画は開ける
+
+
+def _recall_video(path: str) -> dict[str, Any]:
+    """この動画で前に選んだ所（なければ、はじめての値）。前の合わせや結果のファイルが消えていたら使わない。"""
+    mine = {**copy.deepcopy(PER_VIDEO), **{k: v for k, v in _remembered().get(_video_key(path), {}).items() if k in PER_VIDEO}}
+    if not mine["calib"] or not Path(mine["calib"]).exists():
+        mine.update(calib=str(out_root() / f"{output_name(path, out_root())}_calibration.json"), calib_video=None)
+    if not mine["last_result"] or not Path(mine["last_result"]).exists():
+        mine.update(last_result=None, last_result_ok=False)
+    return mine
+
+
 @app.post("/api/video")
 def open_video():
     b = body()
     path = b.get("path") or S.state.get("video")
     if not path or not Path(path).exists():
         return err(VIDEO_GONE if path else "動画が選ばれていません")
-    fps = b.get("capture_fps", S.state.get("capture_fps"))
+    changed = S.state.get("video") != path
+    if changed:
+        _remember_video()
+    mine = _recall_video(path) if changed else {}
+    # 実際の撮影 fps は、画面で決めたとき（``capture_fps`` があるとき）だけ変える。なければ、この動画で前に入れた値
+    fps = b["capture_fps"] if "capture_fps" in b else mine.get("capture_fps") if changed else S.state.get("capture_fps")
     fps = float(fps) if fps not in (None, "", 0) else None
     try:
         meta = _probe_cached(path, fps)
@@ -594,12 +653,11 @@ def open_video():
             S.cap.release()
         S.meta, S.cap, S.pos = meta, cv2.VideoCapture(meta.path), -1
         S.cache.clear()
-    if S.state.get("video") != path:
+    if changed:
         stem = output_name(path, out_root())
-        S.state.update(video=path, start=None, end=None, shot="", hitter=None, landing=None, roi=None, draft_points={}, draft_auto={},
-                       draft_skipped=[], calib_view=None, last_result_ok=False, last_result=None, audio=None,
-                       calib=S.state.get("calib") if S.state.get("calib_video") == path else
-                       str(out_root() / f"{stem}_calibration.json"))
+        if S.state.get("calib_video") == path:       # この動画の合わせを、開く前に選んである
+            mine.update(calib=S.state.get("calib"), calib_video=path)
+        S.state.update(video=path, **mine)
         bd = out_root() / f"{stem}_smashes"  # この動画で前に探したスマッシュの候補があれば続きから
         S.state["batch_dir"] = str(bd) if (bd / "candidates.json").exists() else None
         S.state["shots_dir"] = None  # ショットの一覧も、この動画の決まった場所から読む
@@ -803,7 +861,7 @@ def calib_save():
 def calib_load():
     b = body()
     if b.get("path"):
-        S.state["calib"] = b["path"]
+        S.state.update(calib=b["path"], calib_video=S.state.get("video"))    # 選んだ合わせも、この動画と一緒に覚える
         S.save()
     info = load_camera()
     if info is None:
@@ -1028,10 +1086,12 @@ def run(kind: str):
         items = [it for it in items if not it.done]
         if not items:
             return err("解析する動画がありません（選んだ動画はどれも解析済みです）。")
-        cmds = []
+        cmds, seen = [], _remembered()
         for it in items:
             cmds.append([python_exe(), "-c", f"print({('▶ ' + it.name)!r}, flush=True)"])
-            cmds += vq.commands(it, root, cli, model=bool(b.get("model")), python=python_exe())
+            more = vq.commands(it, root, cli, model=bool(b.get("model")), python=python_exe())
+            fps = st.get("capture_fps") if st.get("video") == it.path else seen.get(_video_key(it.path), {}).get("capture_fps")
+            cmds += [c + (["--capture-fps", str(fps)] if fps else []) for c in more]   # スロー動画で前に入れた値
         t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
     elif kind == "propose_calib":
         if S.meta is None:
@@ -1208,6 +1268,7 @@ def synth_info():
     if not f.exists():
         return err("合成データがありません")
     info = json.loads(f.read_text(encoding="utf-8"))
+    _remember_video()
     S.state.update(video=str(d / "synthetic.mp4"), calib=str(d / "calibration.json"), calib_video=str(d / "synthetic.mp4"),
                    audio=str(d / "synthetic.wav"), capture_fps=None, start=0.0, end=round(info["t_land_video_s"] + 0.15, 3),
                    shot=d.name + "_analysis", hitter={"x": round(info["hitter_xy"][0], 3), "y": round(info["hitter_xy"][1], 3)},

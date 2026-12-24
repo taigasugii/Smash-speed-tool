@@ -1,6 +1,7 @@
 // 各画面（キャリブレーションとアノテーション以外）
 "use strict";
 
+/** 動画を開く。captureFps を渡さなければ、その動画で前に入れた「実際の撮影 fps」を使う。 */
 async function openVideo(path, captureFps) {
   const r = await api.post("/api/video", { path, capture_fps: captureFps });
   if (!r.ok) { toast(r.error, "bad"); return false; }
@@ -126,13 +127,13 @@ async function sendVideo() {
   const p = await uploadVideo();
   if (!p) return;
   toast("デスクトップに送りました");
-  if (await openVideo(p, null)) { toast("動画を開きました"); go("clip"); }
+  if (await openVideo(p)) { toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました"); go("clip"); }
 }
 
 async function chooseVideo() {
   const p = await pickPath("video", { initial: App.state.video ? App.state.video.replace(/[\\/][^\\/]*$/, "") : "" });
   if (!p) return;
-  if (await openVideo(p, null)) { toast("動画を開きました"); go("clip"); }
+  if (await openVideo(p)) { toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました"); go("clip"); }
 }
 
 async function makeDemo(speed = 80, fps = 240, exposure = 0) {
