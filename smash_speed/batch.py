@@ -670,6 +670,7 @@ def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None =
                 raise first_err
             c.result = {"kmh": _num(row["speed_initial_kmh"]), "ci_low_kmh": _num(row["speed_initial_ci_low_kmh"]),
                         "ci_high_kmh": _num(row["speed_initial_ci_high_kmh"]), "rms_px": _num(row["rms_px"]),
+                        "same_low_kmh": _num(row["same_video_ci_low_kmh"]), "same_high_kmh": _num(row["same_video_ci_high_kmh"]),
                         "n_frames": int(row["n_frames_used"]), "impact_method": row["impact_method"],
                         "confirmed": c.confirmed, "dir": str(out_dir / c.label)}
             progress(f"[進行] {c.t_onset:.2f} s → {row['speed_initial_kmh']:.1f} km/h")

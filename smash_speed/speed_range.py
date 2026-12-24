@@ -33,6 +33,9 @@ REF_WIDTH = 1920.0
 # |ln(推定 / 正解)| ÷ 上の大きさ、の分布：（割合, その割合が収まる値）
 Z_TABLE = ((0.1, 0.12), (0.2, 0.27), (0.3, 0.41), (0.4, 0.60), (0.5, 0.80), (0.6, 1.08), (0.7, 1.46), (0.8, 2.03), (0.9, 3.20), (0.95, 4.45))
 MAX_FACTOR = 3.0           # 範囲が「1/3 倍〜3 倍」より広いときは、範囲としては出さない（確かさは低いまま残す）
+# 1 本のスマッシュの解析（``widen_ci``）で足す、当てはめに入っていない誤差（標準偏差）
+AV_SYNC_S = 0.005          # 音と映像のずれ [s]
+VT_REL = 0.03              # シャトルの落ちる速さ（0.2 / 6.7 m/s）
 NEAR = 0.10                # 確かさ：本当の初速が、出した値のこの割合の中にある見込み
 
 
@@ -74,3 +77,23 @@ def fit_range(fit, obs, phys) -> tuple[float | None, float | None, float] | None
         return None
     s = relative_sigma(fit.speed0, fit.speed0_sd_fit, dist, fit.rms_px, ph.k, float(obs.camera.width))
     return (*(range_of(fit.speed0, s) or (None, None)), confidence_of(s))
+
+
+def widen_ci(fit, obs, phys) -> tuple[float, float] | None:
+    """1 本のスマッシュの解析の 95% の範囲（``fit.speed0_ci``）に、音と映像のずれと落ちる速さの分を足す。
+
+    この 2 つは同じ動画のショットをみな同じ向きにずらすので、同じ動画の中の比べには足す前の範囲を使う。それを返す（なければ None）。
+    """
+    from smash_speed.physics import simulate
+
+    narrow = fit.speed0_ci
+    if narrow is None or not len(obs.t):
+        return narrow
+    ph, v = fit.phys(phys), fit.speed0
+    pos, _ = simulate(fit.p0, fit.v0, fit.t_ref, np.maximum(obs.t, fit.t_ref), ph)
+    dist = float(np.mean(np.linalg.norm(pos - fit.p0, axis=1)))
+    if not math.isfinite(dist):
+        return narrow
+    extra = 1.96 * v * math.hypot(AV_SYNC_S * ph.k * v, VT_REL * 2 * ph.k * min(dist, MAX_DIST_M))
+    fit.speed0_ci = (max(v - math.hypot(v - narrow[0], extra), 0.0), v + math.hypot(narrow[1] - v, extra))
+    return narrow

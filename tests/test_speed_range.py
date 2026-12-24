@@ -60,3 +60,29 @@ def test_shots_carry_the_wider_range():
     shots = shot_fit.shot_fits_to_shots(fits, phys)
     got = [(a.speed_ci_low_kmh <= b.speed0 * 3.6 <= a.speed_ci_high_kmh, 0 < a.confidence < 1) for a, b in zip(shots, s)]
     assert len(got) == 6 and sum(x for x, _ in got) >= 5 and all(y for _, y in got)
+
+
+def test_smash_range_covers_realistic_errors_and_keeps_the_speed():
+    """1 本のスマッシュ：落ちる速さと音のずれがあると当てはめだけの範囲は外れ、足した範囲は正解を含む。"""
+    import dataclasses
+
+    from smash_speed import synth
+    from smash_speed.physics import FitOptions, Observations, fit_trajectory
+    from smash_speed.speed_range import widen_ci
+
+    cfg = load_config()
+    phys, cam = PhysicsParams.from_config(cfg), synth.default_camera(cfg)
+    real = dataclasses.replace(phys, terminal_velocity=6.3)
+    rng = np.random.default_rng(2)
+    shot = synth.make_shot(80.0, cfg, real, elevation_deg=-12.0)
+    d = synth.observe(shot, cam, 60.0, real, rng, noise_px=0.5, dropout=0.0)
+    d = d[d.visible == 1]
+    obs = Observations(cam, d.timestamp.to_numpy(), d[["x_px", "y_px"]].to_numpy())
+    fit = fit_trajectory(obs, shot.t_impact - 0.005, "plane", shot.plane, phys, FitOptions(refine_plane=True, t_ref_sigma=0.002))
+    v = fit.speed0
+    narrow = widen_ci(fit, obs, phys)
+    lo, hi = fit.speed0_ci
+    assert fit.speed0 == v and lo < narrow[0] < v < narrow[1] < hi
+    assert not narrow[0] <= 80.0 <= narrow[1] and lo <= 80.0 <= hi
+    fit.speed0_ci = None
+    assert widen_ci(fit, obs, phys) is None and fit.speed0_ci is None        # 範囲が出ない当てはめには付けない
