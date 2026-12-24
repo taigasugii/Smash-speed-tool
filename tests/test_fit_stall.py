@@ -80,9 +80,12 @@ def _sleep_in_child(x):
 
 @pytest.fixture
 def quick_stall(monkeypatch):
-    """止まったとみなすまでの時間を短くする（0.2 秒ごとに見て、3 回続いたら）。"""
+    """止まったとみなすまでの時間を短くする（0.2 秒ごとに見て、25 回 = 5 秒続いたら）。
+
+    短すぎると、PC が混んでいて子の起動や計算がなかなか進まないときに、動いている子まで止まったとみなしてしまう
+    （品質チェックを並べて流したときに、3 回 = 0.6 秒では何度か落ちた）。"""
     monkeypatch.setattr(shot_fit, "POOL_POLL_S", 0.2)
-    monkeypatch.setattr(shot_fit, "POOL_STALL_POLLS", 3)
+    monkeypatch.setattr(shot_fit, "POOL_STALL_POLLS", 25)
     monkeypatch.setattr(shot_fit, "POOL_DEAD_POLLS", 2)
 
 
@@ -110,8 +113,9 @@ def test_exception_in_child_refits_that_chunk_here():
     assert len(notes) == 1 and "ValueError" in notes[0]
 
 
-def test_child_dying_refits_the_rest_here(quick_stall):
+def test_child_dying_refits_the_rest_here(quick_stall, monkeypatch):
     """子のプロセスが落ちても待ち続けず、返っていない組をこのプロセスで計算する。"""
+    monkeypatch.setattr(shot_fit, "POOL_STALL_POLLS", 500)     # 「落ちた」と分かることだけを見る
     got, notes = _within(120, _run_chunks, _groups_die_first, CHUNKS)
     assert set(got) == {0, 1, 2, 3}
     assert got[0] == ("parent", 0)
