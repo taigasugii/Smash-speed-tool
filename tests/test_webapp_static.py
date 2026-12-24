@@ -180,3 +180,10 @@ def test_long_videos_get_a_zoomed_timeline():
     assert "for (const c of [this.canvas, this.zoom])" in body
     clip = (STATIC / "views.js").read_text(encoding="utf-8")
     assert "rows.slice(n, n + 30).forEach(add)" in clip
+
+
+def test_calib_draft_stays_with_its_video():
+    """コート合わせの途中で別の動画を開いたとき（下の帯のボタンなど）、前の動画の点を今の動画に書かない（N43）。"""
+    js = (STATIC / "calib.js").read_text(encoding="utf-8")
+    assert "saveDraft() { if (this.points && App.meta && App.meta.path === this.video) App.save(" in js
+    assert "this.video = App.meta.path;" in js

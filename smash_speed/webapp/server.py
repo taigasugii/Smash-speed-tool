@@ -1219,6 +1219,39 @@ def calib_provisional():
         "human_exists": human_calibration_path(out_root(), _name()).exists()})
 
 
+REUSE_TRIES = 8          # 使い回せる合わせを探すときに調べる、ほかの動画の合わせの数（1 つ 1 秒ほどかかる）
+
+
+def _other_calibrations() -> list[Path]:
+    """保存先にある、ほかの動画の人の合わせ。撮った日時がこの動画に近い動画のものから。"""
+    def when(p: Path) -> float:
+        try:
+            v = json.loads(p.read_text(encoding="utf-8")).get("video")
+            return Path(v if v and Path(v).exists() else p).stat().st_mtime
+        except (OSError, ValueError, AttributeError):
+            return 0.0
+
+    own = human_calibration_path(out_root(), _name())
+    now = Path(S.meta.path).stat().st_mtime
+    found = [p for p in out_root().glob("*_calibration.json") if p != own]
+    return sorted(found, key=lambda p: abs(when(p) - now))[:REUSE_TRIES]
+
+
+@app.post("/api/calib/reusable")
+def calib_reusable():
+    """ほかの動画の合わせの中から、今のコマにラインが重なるもの（同じカメラ位置で撮ったもの）を探す。なければ ``found`` は None。"""
+    from smash_speed.calibration.reuse import find_reusable
+
+    if S.meta is None:
+        return err("動画を開いてください")
+    paths = _other_calibrations()
+    img = _calib_image(body()) if paths else None
+    got = find_reusable(img, paths) if img is not None else None
+    if got:
+        got["name"] = Path(got["video"]).name if got.get("video") else Path(got["path"]).name
+    return ok(found=got, tried=len(paths))
+
+
 @app.post("/api/calib/accept_provisional")
 def calib_accept_provisional():
     """仮の合わせを、人の合わせとして保存する（人が「この合わせを使う」を押したときだけ）。

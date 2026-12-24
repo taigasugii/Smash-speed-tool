@@ -25,6 +25,7 @@ App.views.calib = {
     if (App.calib && App.calib.error) toast(App.calib.error, "bad");
     if (!App.landmarks) App.landmarks = await api.get("/api/landmarks");
     this.el = el;
+    this.video = App.meta.path;
     const st = App.state;
     this.view = st.calib_view || (App.calib && App.calib.view) || null;
     this.points = { ...(st.draft_points || {}) };
@@ -45,7 +46,8 @@ App.views.calib = {
 
   leave() { this.unbindKeys(); this.saveDraft(); },
   unbindKeys() { if (this.keyh) { window.removeEventListener("keydown", this.keyh); this.keyh = null; } },
-  saveDraft() { if (this.points) App.save({ draft_points: this.points, draft_skipped: [...this.skipped], draft_auto: this.auto, draft_hints: this.hints, calib_view: this.view }); },
+  // 別の動画を開いた後にこの画面を離れるときは、前の動画の途中を今の動画に書かない
+  saveDraft() { if (this.points && App.meta && App.meta.path === this.video) App.save({ draft_points: this.points, draft_skipped: [...this.skipped], draft_auto: this.auto, draft_hints: this.hints, calib_view: this.view }); },
 
   header(active) {
     const steps = [["view", "カメラの位置"], ["points", "点をクリック"], ["check", "確認して保存"]];
@@ -118,6 +120,7 @@ App.views.calib = {
     const p = this.prov;
     this.unbindKeys();
     this.el.innerHTML = "";
+    this.offerReuse();
     const ws = h(`<div class="workspace"><div class="left"></div><div class="side stack"></div></div>`);
     this.el.appendChild(ws);
     const left = $(".left", ws), side = $(".side", ws);
@@ -153,6 +156,32 @@ App.views.calib = {
       this.step(this.view ? "points" : "view");
     };
     tl.seek(p.time != null ? p.time : App.state.start != null ? +App.state.start : 0);
+  },
+
+  // ---------------- 同じカメラ位置で撮った、ほかの動画の合わせ ----------------
+  /** ほかの動画の合わせのうち、この動画のラインに重なるものがあれば、画面の上に出す（三脚を動かさずに何本も撮ったとき）。 */
+  async offerReuse() {
+    const box = h(`<div id="reuse"></div>`), video = App.meta.path;
+    this.el.prepend(box);
+    if (this.reuse === undefined || this.reuseVideo !== video) {
+      box.appendChild(h(`<div class="callout" style="margin-bottom:14px">前に合わせた動画に、同じカメラ位置のものがないか調べています…（下の操作は、そのまま進めてかまいません）</div>`));
+      const r = await api.post("/api/calib/reusable", { frame: nearestFrame(App.state.start ?? 0) });
+      if (!App.meta || App.meta.path !== video) return;
+      this.reuse = (r.ok && r.found) || null; this.reuseVideo = video;
+      box.innerHTML = "";
+    }
+    const f = this.reuse;
+    if (!f || !box.isConnected) return;
+    const c = h(`<div class="card" style="margin-bottom:14px"><h2>「${esc(f.name)}」と同じカメラ位置のようです</h2>
+      <p class="desc">その動画のコート合わせを、この動画でも使えます（${f.lines} 本のラインが重なりました${f.off_px > 1.5 ? "。カメラが少しだけ動いたかもしれないので、よく見てください" : ""}）。次の画面で、線が重なっているかを確かめてから保存してください。</p>
+      <button class="btn primary" id="doreuse">この合わせを重ねて確かめる →</button></div>`);
+    $("#doreuse", c).onclick = () => {
+      this.points = { ...f.points }; this.auto = {}; this.skipped = new Set(); this.history = [];
+      this.hints = Object.keys(f.hints || {}).length ? { ...f.hints } : null;
+      this.view = f.view || this.view;
+      this.saveDraft(); this.step("check");
+    };
+    box.appendChild(c);
   },
 
   async acceptProvisional() {
@@ -204,6 +233,7 @@ App.views.calib = {
 
   // ---------------- ① カメラの位置 ----------------
   viewStep() {
+    if (!Object.keys(this.points).length) this.offerReuse();
     this.el.appendChild(this.header("view"));
     const v = this.view || {};
     let edge = v.edge || null, hitter = v.hitter || null, camXY = v.camXY || null;
