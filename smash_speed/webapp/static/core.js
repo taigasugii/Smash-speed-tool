@@ -211,6 +211,19 @@ function calibWarnText(w) {
   return w;
 }
 
+/** 保存済みのコート合わせの注意書きの並び。「ずれが大きめ」は点の数だけ出るので、大きい順に 3 つまでを 1 行にまとめる。 */
+function calibWarnList(ws) {
+  const big = [], rest = [];
+  for (const t of ws.map(calibWarnText)) {
+    const m = /^(「.+」)のずれが ([\d.]+) px と大きめです/.exec(t);
+    if (m) big.push([m[1], +m[2], t]); else rest.push(t);
+  }
+  if (big.length < 2) return [...rest, ...big.map((x) => x[2])];
+  big.sort((a, b) => b[1] - a[1]);
+  const top = big.slice(0, 3).map(([n, px]) => `${n}（${px.toFixed(1)} px）`).join("・");
+  return [...rest, `ずれが大きめの点が ${big.length} 個あります：${top}${big.length > 3 ? ` など` : ""}。「重ねて確認する」で線が合っていれば、このまま使えます。合っていなければ「点を直す」で、ずれの大きい点から直してください。`];
+}
+
 function requireVideo(container) {
   if (App.meta) return true;
   container.appendChild(h(`<div class="card"><h2>まず動画を開いてください</h2>

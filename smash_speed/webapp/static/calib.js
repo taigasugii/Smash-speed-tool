@@ -176,7 +176,7 @@ App.views.calib = {
     const k = rmseScale();
     const bad = c.rmse_px >= 8 * k || c.n_points < 6;
     const q = bad ? ["bad", "要確認"] : c.rmse_px < 3 * k ? ["ok", "良好"] : ["warn", "まずまず"];
-    const reasons = (c.warnings || []).map((w) => `<li>${esc(calibWarnText(w))}</li>`).join("");
+    const reasons = calibWarnList(c.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
     this.el.appendChild(h(`<div class="card"><h2>${bad ? "保存済みのコート合わせに問題がありそうです" : "このカメラ位置のコート合わせは済んでいます"}</h2>
       <p class="desc">${bad ? "点が少ないか、クリックした位置とコートの形が合っていません。このまま解析すると速度が大きくずれるので、<b>最初からやり直す</b>のがおすすめです。" : "カメラを動かしていなければ、このまま使えます。"}</p>
       <div class="quality"><span class="big">${fmt(c.rmse_px, 1)} px</span><span class="badge ${q[0]}">${q[1]}</span><span class="muted">${c.n_points} 点を使用${(c.excluded || []).length ? `（${c.excluded.length} 点は合わないため除外）` : ""}・ファイル：<span title="${esc(App.state.calib)}">${esc((App.state.calib || "").split(/[\\/]/).pop())}</span></span></div>

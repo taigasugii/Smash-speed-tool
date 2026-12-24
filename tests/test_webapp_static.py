@@ -114,3 +114,13 @@ def test_drill_table_says_why_its_numbers_differ():
     """まとめは数え直した本数、表は見つけたままの本数。違うときは理由を出す（N26）。"""
     js = _js("drill.js")
     assert "st.streak_hits.max !== Math.max(" in js and "この表は見つけたままの数です" in js
+
+
+def test_big_calibration_misfits_are_gathered():
+    """「ずれが大きめ」をまとめる形（正規表現）は、``calibWarnText`` が作る言葉と合っている（N27）。"""
+    core = _js("core.js")
+    line = next(x for x in core.splitlines() if "px と大きめです。点の位置を" in x)
+    text = re.search(r"return `(.+)`;", line)[1].replace("${label(m[1])}", "手前・左の角").replace("${m[3]}", "15.0")
+    rx = re.search(r"const m = /(\^\(「.+?)/\.exec\(t\)", core)[1]
+    assert re.search(rx, text).groups() == ("「手前・左の角」", "15.0")
+    assert "calibWarnList(c.warnings" in _js("calib.js")
