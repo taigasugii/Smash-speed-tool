@@ -1174,6 +1174,7 @@ smash_speed/
   shot_list.py          動画 1 本のすべてのショット（検出 → 打球 → 軌道と初速 → ラリーの区切り → 種類）
   rallies.py            ラリーの区切り（打球の間隔・着地・シャトルが飛んでいるか）と終わり方
   rally_stats.py        ラリーの統計（長さ・種類の割合・種類ごとの速さ・着地点の分布図）
+  shot_patterns.py      打った人ごとの配球（落とした所・打たされた所）と、相手のショットごとの返球
   rally_report.py       1 本の動画の統計を 1 枚のページ（report.html）にまとめる
   history.py            日付ごとの記録の推移（history.csv・history.html）
   shot_labels.py        ショットの種類の正解ラベル（shot_labels.csv）
