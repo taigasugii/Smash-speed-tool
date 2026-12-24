@@ -36,7 +36,7 @@ App.views.queue = {
     if (!items.length) tb.appendChild(h(`<tr><td colspan="8" class="muted">このフォルダには動画がありません。上の「選ぶ…」で、動画の入っているフォルダを選んでください</td></tr>`));
     const badge = (ok, txt) => `<span class="badge ${ok ? "ok" : "warn"}">${txt}</span>`;
     for (const it of items) {
-      const tr = h(`<tr><td class="pick"><input type="checkbox" aria-label="${esc(it.name)} を解析する" ${it.done ? "disabled" : ""}></td><td><b>${esc(it.name)}</b></td>
+      const tr = h(`<tr><td class="pick"><input type="checkbox" ${it.done ? "disabled" : ""} aria-label="${esc(it.name)} を解析する"></td><td><b>${esc(it.name)}</b></td>
         <td class="r inl">${fmt(it.size_mb, 0)} MB</td><td class="muted small inl">${new Date(it.mtime * 1000).toLocaleString("ja-JP")}</td>
         <td data-l="基礎打ちの解析">${badge(it.drill_done, it.drill_done ? "済み" : it.drill_partial ? "途中まで" : "まだ")}</td>
         <td data-l="コート合わせ">${it.has_calib ? badge(true, it.calib_provisional ? "仮の合わせ" : "あり") : '<span class="muted small">なし</span>'}</td>
