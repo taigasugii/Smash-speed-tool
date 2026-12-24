@@ -20,8 +20,10 @@ import numpy as np
 from smash_speed.session_change import FAMILY_ALPHA, TRIM
 
 MIN_STREAKS = 8            # 片方の回に要る、続いた打ち合いの数
-CAMERA_TEMPO = 0.03        # 同じ打ち合いを別の場所から撮ったときに出る、打つ間隔のずれ（割合）
-CAMERA_STREAK = 1.25       # 同じく、続いた本数のずれ（倍）
+# 同じ合成の練習（4 種類）を 5 通りの撮り方（場所 4 つ・30 と 60 fps）で撮ると、打つ間隔は最大 22%、続いた本数は最大 1.36 倍ずれた。
+# 下の値より大きい差だけを言うと、撮り方の違う 2 回で、まちがって「変わった」と言うのは 80 組のうちテンポ 1 組・本数 0 組
+CAMERA_TEMPO = 0.10        # 打つ間隔（割合）
+CAMERA_STREAK = 1.25       # 続いた本数（倍）
 STATS_FILE, INFO_FILE = "drill_stats.json", "drill_detect.json"      # drill と同じ（読み込みの循環を避けて、ここにも書く）
 
 

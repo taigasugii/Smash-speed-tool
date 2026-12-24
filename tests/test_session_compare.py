@@ -45,7 +45,7 @@ def test_clear_differences_are_found_with_the_right_direction():
 
 def test_differences_a_camera_move_can_make_are_not_called_changes():
     rng = np.random.default_rng(3)
-    c = compare_streaks(_rows(rng, 2000), _rows(rng, 2000, tempo=0.8 * 1.02, hits=6.0 * 1.1))
+    c = compare_streaks(_rows(rng, 2000), _rows(rng, 2000, tempo=0.8 * 1.07, hits=6.0 * 1.1))
     assert c["tempo"]["lo"] > 0 and not c["tempo"]["changed"] and not c["n"]["changed"]
 
 
