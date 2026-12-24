@@ -393,6 +393,7 @@ function pathField(label, key, kind = "file", opts = {}) {
 }
 
 // 生存確認（ブラウザを閉じるとサーバーが自動で止まる）
+addEventListener("pagehide", () => navigator.sendBeacon("/api/bye"));     // 閉じたらアプリも終わる（開き直せば取り消し）
 let pingMiss = 0;
 setInterval(() => { const seen = App.meta; api.get("/api/ping").then((r) => { pingMiss = 0; if (seen === App.meta) videoChanged(r.video); if (r.task && !Task.running) return Task.resume(); }, () => { pingMiss++; })
   .then(() => { const o = $("#offline"); if (o) o.classList.toggle("hidden", pingMiss < 2); }); }, 10000);

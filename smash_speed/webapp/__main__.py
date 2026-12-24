@@ -33,17 +33,31 @@ def _set_passphrase() -> None:
         return
 
 
+def _tell(message: str) -> None:
+    """黒い画面なし（pythonw）で起動したときは、失敗しても何も見えないので、小さな窓で知らせる。"""
+    if sys.stderr is None and sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, message, "smash-speed", 0x10 | 0x10000)   # エラーの印・手前に出す
+
+
 args = parse_args()
 if args.set_passphrase:
     _set_passphrase()
     sys.exit(0)
 
 try:
-    from smash_speed.webapp.server import DEFAULT_PORT, main
+    from smash_speed.webapp.server import main
 
-    main(open_browser=not args.no_browser, port=args.port or DEFAULT_PORT, remote=args.remote)
-except Exception:  # noqa: BLE001  pythonw ではエラーが見えないので必ず残す
+    main(open_browser=not args.no_browser, port=args.port, remote=args.remote)
+except SystemExit as e:
+    if isinstance(e.code, str):
+        _tell(e.code)
+    raise
+except Exception as e:  # noqa: BLE001  pythonw ではエラーが見えないので必ず残す
     log = PROJECT_ROOT / "outputs" / "gui_error.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(traceback.format_exc(), encoding="utf-8")
+    why = "必要な部品が入っていません。README の「セットアップ」の手順をもう一度行ってください。" if isinstance(e, ImportError) else ""
+    _tell(f"起動できませんでした。{why}\n\n{type(e).__name__}: {e}\n\nくわしい記録：{log}")
     raise

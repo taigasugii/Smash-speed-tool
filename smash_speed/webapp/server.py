@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import io
 import json
 import os
@@ -77,6 +78,7 @@ class Session:
         self.background: Background | None = None   # 人を消した画像（コート合わせの画面）
         self.state: dict[str, Any] = {"out_root": str(PROJECT_ROOT / "outputs")}
         self.last_ping = 0.0
+        self.left = False              # 画面を閉じた合図が来ている
         if STATE_FILE.exists():
             try:
                 self.state.update(json.loads(STATE_FILE.read_text(encoding="utf-8")))
@@ -420,9 +422,16 @@ def file():
 
 @app.get("/api/ping")
 def ping():
-    S.last_ping = time.time()
+    S.last_ping, S.left = time.time(), False
     t = running_task()
     return ok(app=APP_ID, busy=busy(), task=t.id if t else None, video=S.meta.path if S.meta else None)
+
+
+@app.post("/api/bye")
+def bye():
+    """画面（タブ）を閉じた合図。ほかの画面が開いていれば、次の ``ping`` で取り消される。"""
+    S.left = True
+    return ok()
 
 
 @app.post("/api/shutdown")
@@ -2013,23 +2022,70 @@ def _port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+QUIT_CLOSED_S = 120.0       # 画面を閉じてから終了するまで
+QUIT_SILENT_S = 3600.0      # 閉じた合図がないまま返事がなくなってから（ブラウザがタブを休ませると、開いたままでも返事が止まる）
+WATCH_EVERY_S = 15.0
+
+
+def _should_quit(now: float, last_look: float) -> bool:
+    """画面がもう開いていなさそうなら True。``last_look`` は前に見た時刻。
+
+    前に見てから長く空いたときは、PC がスリープしていた。画面は開いたままのはずなので、数え直す。
+    """
+    if not S.last_ping:
+        return False
+    if now - last_look > WATCH_EVERY_S * 4:
+        S.last_ping = now
+    return now - S.last_ping > (QUIT_CLOSED_S if S.left else QUIT_SILENT_S)
+
+
 def _watchdog() -> None:
     """ブラウザを閉じて 2 分たち、実行中の処理もなければ終了する（裏にサーバーが残り続けないように）。"""
+    last = time.time()
     while True:
-        time.sleep(15)
-        if S.last_ping and time.time() - S.last_ping > 120 and not busy():
+        time.sleep(WATCH_EVERY_S)
+        now = time.time()
+        if _should_quit(now, last) and not busy():
             os._exit(0)
+        last = now
 
 
-def main(open_browser: bool = True, port: int = DEFAULT_PORT, remote: bool = False) -> None:
+def _is_this_app(port: int) -> bool:
+    """そのポートで動いているのがこのアプリか。返事が遅いだけのときは、このアプリとみなす（2 つ起動しないように）。"""
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        c.request("GET", "/api/ping")
+        return json.loads(c.getresponse().read(10000)).get("app") == APP_ID
+    except TimeoutError:
+        return True
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
+        return False
+    finally:
+        c.close()
+
+
+def _choose_port(port: int | None, remote: bool = False) -> tuple[int, bool]:
+    """使うポートと、そこでもうこのアプリが動いているか。決まりのポートをほかのソフトが使っていれば、次の番号を使う。"""
+    first = port or DEFAULT_PORT
+    for p in [first] if port or remote else range(first, first + 10):
+        if not _port_in_use(p):
+            return p, False
+        if _is_this_app(p):
+            return p, True
+    raise SystemExit(f"ほかのソフトが、このアプリの使う番号（ポート {first}）を使っているため、起動できません。"
+                     "そのソフトを終了するか、PC を再起動してから、もう一度起動してください。")
+
+
+def main(open_browser: bool = True, port: int | None = None, remote: bool = False) -> None:
     """アプリを起動する。
 
     Args:
         remote: 離れた端末（Tailscale でつないだスマホ・PC）からも使えるようにする。合言葉が必要で、
             ブラウザを閉じても自動では終了しない（いつでも離れた端末から使えるように）
     """
+    port, running = _choose_port(port, remote)
     url = f"http://127.0.0.1:{port}/"
-    if _port_in_use(port):
+    if running:
         # すでに起動している場合は、ブラウザで開くだけ
         if open_browser:
             webbrowser.open(url)
@@ -2052,4 +2108,4 @@ if __name__ == "__main__":
     from smash_speed.webapp import parse_args
 
     _a = parse_args()
-    main(open_browser=not _a.no_browser, port=_a.port or DEFAULT_PORT, remote=_a.remote)
+    main(open_browser=not _a.no_browser, port=_a.port, remote=_a.remote)
