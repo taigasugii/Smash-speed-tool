@@ -108,3 +108,9 @@ def test_impossible_speed_limit_is_the_same_everywhere():
     assert float(re.search(r"const MAX_KMH = (\d+);", _js("core.js"))[1]) == MAX_PLAUSIBLE_KMH
     assert "MAX_KMH =" not in _js("fastest.js") and "speedDoubt(" in _js("fastest.js")
     assert _js("views.js").count("speedDoubt(R.speed_initial_kmh") == 2
+
+
+def test_drill_table_says_why_its_numbers_differ():
+    """まとめは数え直した本数、表は見つけたままの本数。違うときは理由を出す（N26）。"""
+    js = _js("drill.js")
+    assert "st.streak_hits.max !== Math.max(" in js and "この表は見つけたままの数です" in js
