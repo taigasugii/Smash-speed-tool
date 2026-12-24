@@ -505,3 +505,31 @@ def test_shots_api_footwork(client, tmp_path, monkeypatch):
     server.S.state.update(video=str(tmp_path / "v.mp4"), calib=str(tmp_path / "calib.json"))
     assert client.post("/api/run/shots", json={"players": True, "footwork": True}).get_json()["ok"]
     assert "--footwork" in started[0]
+
+
+def test_shots_api_movement(client, tmp_path):
+    """選手の動き（movement.json）は、この解析で選手の位置も出したときだけ返す。細かい分布の表は返さない。"""
+    import pandas as pd
+
+    from smash_speed.movement import write_movement
+    from smash_speed.shots import write_shots
+
+    out = tmp_path / "v_shots"
+    out.mkdir()
+    write_shots(out / "shots.csv", [])
+    t = np.arange(0, 10, 1 / 30)
+    players = pd.concat([pd.DataFrame({"frame": np.arange(len(t)), "t": t, "side": side, "player": 0,
+                                       "x": s * (4 + np.sin(t)), "y": np.cos(t), "conf": 0.9, "filled": False})
+                         for side, s in (("h", -1), ("o", 1))], ignore_index=True)
+    brief = write_movement(out, players)
+    assert set(brief["players"]) == {"h0", "o0"}
+    server_state = {"shots_dir": str(out)}
+    client.post("/api/state", json=server_state)
+    info = {"video": "v.mp4", "by_type": {}}
+    (out / "shot_list.json").write_text(json.dumps(info), encoding="utf-8")
+    assert client.get("/api/shots").get_json()["movement"] is None            # 前の解析の残り
+    (out / "shot_list.json").write_text(json.dumps({**info, "players": {"movement": {"h0": {}}}}), encoding="utf-8")
+    g = client.get("/api/shots").get_json()
+    p = g["movement"]["players"]["h0"]
+    assert p["distance_m"] > 5 and p["zones"]["grid"] and "heatmap" not in p
+    assert g["files"]["movement_svg"].endswith("movement.svg")

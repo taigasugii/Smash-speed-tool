@@ -1499,13 +1499,32 @@ def shots_get():
         r["footwork"] = fw.get(k)
         rows.append(r)
     files = {k: str(Path(d) / f) for k, f in (("shots", SHOTS_FILE), ("rallies", "rallies.csv"), ("report", "report.html"),
-                                              ("overlay", "overlay.mp4"), ("highlights", "highlights/highlights.mp4"),
+                                              ("overlay", "overlay.mp4"), ("movement_svg", "movement.svg"), ("highlights", "highlights/highlights.mp4"),
                                               ("highlights_dir", "highlights"))
              if (Path(d) / f).exists()}
     # 正しい種類として選べるのは、labels の 8 種類（unknown のほか）と「打球ではない」（not_hit）
     return ok(shots=rows, info=info, dir=d, labels=SHOT_TYPE_LABELS, not_hit=NOT_A_HIT, not_hit_label=NOT_A_HIT_LABEL,
-              files=files, model=model, model_hint=hint,
+              files=files, model=model, model_hint=hint, movement=_movement(Path(d)),
               label_stats=_label_stats(labels, info.get("video", "")))
+
+
+def _movement(d: Path) -> dict[str, Any] | None:
+    """選手ごとの移動距離・速さ・いた場所の割合（``movement.json``。この解析で選手の位置も出したときだけ）。
+
+    画面で使わない細かい表（0.5 m のマスごとの時間）は除く。分布の図は ``files`` の ``movement_svg``。
+    """
+    from smash_speed.movement import load_movement, movement_stats
+
+    try:
+        m = load_movement(d)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not m or not m.get("players"):
+        return None
+    st = movement_stats(m)
+    for p in st["players"].values():
+        p.pop("heatmap", None)
+    return st
 
 
 def _footwork_rows(d: Path, info: dict[str, Any]) -> dict[int, dict[str, Any]]:
