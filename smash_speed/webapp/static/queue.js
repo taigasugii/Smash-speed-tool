@@ -12,6 +12,7 @@ App.views.queue = {
       <div id="dir"></div>
       <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
         <button class="btn sm" id="reload">一覧を新しくする</button>
+        <label class="row small"><input type="checkbox" id="people" checked> 基礎打ちで、どちらが打ったかも分ける（時間が少し長くかかります）</label>
         <label class="row small"><input type="checkbox" id="model"> 練習させた見つけ方でシャトルを探す（モデルがある PC だけ）</label>
         <label class="row small"><input type="checkbox" id="awake"> 解析が終わるまで、PC を自動でスリープさせない（画面は消えます。電源につないでおいてください）</label>
       </div></div>`);
@@ -28,18 +29,22 @@ App.views.queue = {
         <button class="btn sm ghost" id="all">まだのものを全部選ぶ</button>
         <button class="btn primary" id="go" disabled>選んだ動画を順に解析する</button></div>
       <div style="overflow:auto"><table class="tbl"><thead><tr><th></th><th>動画</th><th class="r">大きさ</th><th>日時</th>
-        <th>基礎打ちの解析</th><th>コート合わせ</th><th>ショットの一覧</th></tr></thead><tbody></tbody></table></div>
+        <th>基礎打ちの解析</th><th>コート合わせ</th><th>ショットの一覧</th><th></th></tr></thead><tbody></tbody></table></div>
       <p class="muted small" style="margin-top:8px">${r.error ? esc(r.error) : "解析した結果は「設定」の保存先（" + esc(r.out_root || "") + "）に入ります。"}</p></div>`);
     el.appendChild(c);
     const tb = $("tbody", c);
-    if (!items.length) tb.appendChild(h(`<tr><td colspan="7" class="muted">このフォルダには動画がありません。上の「選ぶ…」で、動画の入っているフォルダを選んでください</td></tr>`));
+    if (!items.length) tb.appendChild(h(`<tr><td colspan="8" class="muted">このフォルダには動画がありません。上の「選ぶ…」で、動画の入っているフォルダを選んでください</td></tr>`));
     const badge = (ok, txt) => `<span class="badge ${ok ? "ok" : "warn"}">${txt}</span>`;
     for (const it of items) {
       const tr = h(`<tr><td><input type="checkbox" ${it.done ? "disabled" : ""}></td><td><b>${esc(it.name)}</b></td>
         <td class="r">${fmt(it.size_mb, 0)} MB</td><td class="muted small">${new Date(it.mtime * 1000).toLocaleString("ja-JP")}</td>
         <td>${badge(it.drill_done, it.drill_done ? "済み" : "まだ")}</td>
         <td>${it.has_calib ? badge(true, it.calib_provisional ? "仮の合わせ" : "あり") : '<span class="muted small">なし</span>'}</td>
-        <td>${it.has_calib ? badge(it.shots_done, it.shots_done ? "済み" : "まだ") : '<span class="muted small">—</span>'}</td></tr>`);
+        <td>${it.has_calib ? badge(it.shots_done, it.shots_done ? "済み" : "まだ") : '<span class="muted small">—</span>'}</td>
+        <td class="r"><button class="btn sm ${it.drill_done || it.shots_done ? "" : "ghost"}">${it.drill_done || it.shots_done ? "結果を見る" : "開く"}</button></td></tr>`);
+      $("button", tr).onclick = async () => {
+        if (await openVideo(it.path)) go(it.shots_done ? "shots" : it.drill_done ? "drill" : "home");
+      };
       tr.dataset.path = it.path;
       tb.appendChild(tr);
     }
@@ -56,7 +61,7 @@ App.views.queue = {
       const paths = $$("tbody tr", c).filter((tr) => { const x = $("input", tr); return x && x.checked && !x.disabled; })
         .map((tr) => tr.dataset.path);
       if (!paths.length) return toast("解析する動画を選んでください", "bad");
-      Task.start("queue", { paths, model: $("#model", top).checked }, (okk) => {
+      Task.start("queue", { paths, model: $("#model", top).checked, people: $("#people", top).checked }, (okk) => {
         toast(okk ? "まとめて解析が終わりました" : "止めたか、うまくいかなかった動画があります（理由は画面の下に出ています）", okk ? "ok" : "bad");
         if (App.current === "queue") go("queue");
       }, `まとめて解析（${paths.length} 本）`);

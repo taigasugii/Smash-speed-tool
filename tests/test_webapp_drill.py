@@ -264,3 +264,30 @@ def test_scene_shows_a_little_before_and_after(web):
     client.get("/api/drill")
     ts = [f[1] for f in client.get("/api/drill_scene?i=0").get_json()["frames"]]
     assert ts[-1] == pytest.approx(t[7] + 2.0, abs=0.05) and ts[-1] < t[8]
+
+
+def test_sides_can_be_added_later_without_finding_the_shuttle_again(web, monkeypatch):
+    """打った側だけを後から決める（シャトルの検出はしない）。まだ解析していなければ断る（N15）。"""
+    from smash_speed.webapp import server
+
+    client, dd = web
+    started = []
+    monkeypatch.setattr(server, "start_task", lambda title, cmds, **kw: started.append((cmds, kw)) or server.Task(title, []))
+    assert not client.post("/api/run/drill", json={"sides_only": True}).get_json()["ok"] and not started
+    _fake_drill(dd)
+    assert client.post("/api/run/drill", json={"sides_only": True, "kind": "smash"}).get_json()["ok"]
+    (cmd,), kw = started[0]
+    assert "--sides-only" in cmd and "--people" not in cmd and cmd[cmd.index("--kind") + 1] == "smash"
+    assert kw["keep"] == dd                      # 途中で止めたら前の結果に戻る
+
+
+def test_queue_can_split_sides(web, monkeypatch):
+    from smash_speed.webapp import server
+
+    client, dd = web
+    started = []
+    monkeypatch.setattr(server, "start_task", lambda title, cmds, **kw: started.append(cmds) or server.Task(title, []))
+    path = server.S.meta.path
+    for kw, want in (({}, True), ({"people": False}, False)):
+        assert client.post("/api/run/queue", json={"paths": [path], **kw}).get_json()["ok"]
+        assert ("--people" in next(c for c in started[-1] if "smash_speed.drill" in c)) == want

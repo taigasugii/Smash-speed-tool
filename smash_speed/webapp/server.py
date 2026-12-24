@@ -1268,13 +1268,17 @@ def run(kind: str):
         if not st.get("video") or not Path(st["video"]).exists():
             return err("先に動画を開いてください。")
         item = vq.item_for(Path(st["video"]), root)
+        if b.get("sides_only") and not item.drill_done:
+            return err("先に「基礎打ちを解析する」を押してください。")
         item.todo = ["drill"]          # 済んでいても、押したら解析し直す
         args = vq.commands(item, root, cli, model=bool(b.get("model")), python=python_exe())[0]
         if st.get("capture_fps"):
             args += ["--capture-fps", str(st["capture_fps"])]
         if st.get("audio"):
             args += ["--audio", st["audio"]]
-        if b.get("people", True):      # 打った側（画像の上の 2 人）も決める（G3）
+        if b.get("sides_only"):        # 前の解析の打球はそのまま、打った側だけを決める（シャトルは探し直さない）
+            args.append("--sides-only")
+        elif b.get("people", True):    # 打った側（画像の上の 2 人）も決める（G3）
             args.append("--people")
         from smash_speed.drill import DRILL_KINDS
 
@@ -1293,6 +1297,8 @@ def run(kind: str):
         for it in items:
             cmds.append([python_exe(), "-c", f"print({('▶ ' + it.name)!r}, flush=True)"])
             more = vq.commands(it, root, cli, model=bool(b.get("model")), python=python_exe())
+            if b.get("people", True):      # どちらが打ったかも分ける
+                more = [c + (["--people"] if "smash_speed.drill" in c else []) for c in more]
             fps = st.get("capture_fps") if st.get("video") == it.path else seen.get(_video_key(it.path), {}).get("capture_fps")
             cmds += [c + (["--capture-fps", str(fps)] if fps else []) for c in more]   # スロー動画で前に入れた値
         t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)

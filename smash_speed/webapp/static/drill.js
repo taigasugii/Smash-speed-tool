@@ -106,6 +106,14 @@ App.views.drill = {
         <span class="muted small" style="flex:1;min-width:200px">${r.sides.swap_all ? "<b>入れかえてあります</b>（もう一度押すと元に戻ります）。" : "どちらが打ったかが全部逆のときに押します。"}
         1 回の打ち合いだけ逆のときは、下の表の行を押して、その場面の中で直せます。</span></div>` : ""}</div>`);
     el.appendChild(card);
+    if (!sided && (r.segments || []).length) {
+      const b = card.appendChild(h(`<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><button class="btn sm">どちらが打ったかを分ける</button>
+        <span class="muted small" style="flex:1;min-width:200px">2 人の数を分けて数えます。人だけを探すので、はじめから解析し直すより早く終わります。</span></div>`));
+      $("button", b).onclick = () => Task.start("drill", { kind: r.kind || null, sides_only: true }, (okk) => {
+        toast(okk ? "どちらが打ったかを分けました" : "分けられませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
+        if (App.current === "drill") go("drill");
+      }, "どちらが打ったかを分ける");
+    }
     if (sided) $("#swap", card).onclick = () => this.swapSides();
     $("#report", card).onclick = () => window.open(`/report/drill?t=${Date.now()}`, "_blank");
   },
