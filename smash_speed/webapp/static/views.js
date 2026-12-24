@@ -27,7 +27,8 @@ App.views.home = {
     const row = (key, done, title, desc, btn) => `<div class="hs-row ${done ? "done" : ""} ${next === key ? "next" : ""}" data-k="${key}">
         <span class="hs-mark">${done ? "✓" : next === key ? "→" : "・"}</span>
         <div class="hs-body"><b>${title}</b><div class="muted small">${desc}</div></div>${btn}</div>`;
-    const nextText = { calib: "次にすること：コートを合わせる", shots: "次にすること：ショットの一覧を作る",
+    const prov = !r.calibrated && r.provisional;   // モデルが作った「仮の合わせ」があり、確かめるだけでよい
+    const nextText = { calib: prov ? "次にすること：コートの仮の合わせを確かめる" : "次にすること：コートを合わせる", shots: "次にすること：ショットの一覧を作る",
       view: "次にすること：結果を見る" }[next] || "";
     const drillDesc = D.done
       ? `打った数 <b>${D.n_hits ?? "—"} 本</b>（1 分あたり ${fmt(D.hits_per_min, 1)} 本）。テンポや続いた本数は「結果を見る」で。`
@@ -45,8 +46,9 @@ App.views.home = {
          ${D.highlights ? `<button class="btn sm" id="hs-hlopen">見どころを開く</button>` : ""}
          <button class="btn sm ${!D.done && next === "calib" ? "" : "ghost"}" id="hs-drill">${D.done ? "解析し直す" : "基礎打ちを解析する"}</button>`)}
       ${row("calib", r.calibrated, "コートを合わせる", r.calibrated ? "このカメラ位置のコート合わせは済んでいます。" :
+        prov ? "プログラムが作った「仮の合わせ」があります。線がラインに重なっているか見て、よければボタン 1 つで済みます。" :
         "画面の位置を実際の距離にするために、コートのラインに合わせます（カメラを動かさなければ 1 回だけ）。",
-        `<button class="btn sm ${next === "calib" ? "primary" : "ghost"}" id="hs-calib">${r.calibrated ? "確かめる" : "コートを合わせる →"}</button>`)}
+        `<button class="btn sm ${next === "calib" ? "primary" : "ghost"}" id="hs-calib">${r.calibrated ? "確かめる" : prov ? "仮の合わせを確かめる →" : "コートを合わせる →"}</button>`)}
       ${row("shots", S.done, "ショットの一覧を作る", shotsDesc,
         `<button class="btn sm ${next === "shots" ? "primary" : "ghost"}" id="hs-shots" ${r.calibrated ? "" : "disabled"}>${S.done ? "一覧を見る" : "ショットの一覧へ →"}</button>`)}
       ${row("view", next === "view", "結果を見る", S.done ? "1 枚のレポート（印刷して PDF にもできます）と、日ごとの記録。" : "ショットの一覧ができると見られます。",

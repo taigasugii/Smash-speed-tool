@@ -114,3 +114,66 @@ def test_run_drill_passes_kind_and_people(web, monkeypatch, tmp_path):
         time.sleep(0.2)
     argv = json.loads(seen.read_text())
     assert "--people" not in argv and "--kind" not in argv
+
+
+def _sides(dd):
+    return "".join(pd.read_csv(dd / drill.HITS_FILE).side)
+
+
+def test_swap_sides_whole_video_and_one_streak(web):
+    """「入れかえる」は、打球・表・まとめの側を入れかえ、もう一度押すと元に戻る。練習の種類は変えない。"""
+    client, dd = web
+    _fake_drill(dd)
+    client.get("/api/drill")
+    client.post("/api/drill/kind", json={"kind": "smash"})
+    auto = _sides(dd)
+    tempo = client.get("/api/drill").get_json()["stats"]["tempo_by_side"]
+    assert client.post("/api/drill/swap_sides", json={}).get_json()["swap_all"]
+    r = client.get("/api/drill").get_json()
+    assert _sides(dd) == auto.translate(str.maketrans("ho", "oh"))
+    assert r["sides"]["swap_all"] and r["kind"] == "smash" and r["stats"]["n_streaks"] == 2
+    assert r["stats"]["tempo_by_side"]["h"] == tempo["o"] and r["stats"]["tempo_by_side"]["o"] == tempo["h"]
+    # 2 回目の打ち合い（9〜14 本目）だけ
+    assert client.post("/api/drill/swap_sides", json={"i": 1}).get_json()["ok"]
+    assert _sides(dd) == auto[:8].translate(str.maketrans("ho", "oh")) + auto[8:]
+    v = client.get("/api/drill_scene?i=1").get_json()
+    assert "".join(x[1] for x in v["hits"]) == auto[8:]
+    # もう一度押すと元に戻る
+    client.post("/api/drill/swap_sides", json={"i": 1})
+    client.post("/api/drill/swap_sides", json={})
+    assert _sides(dd) == auto and not client.get("/api/drill").get_json()["sides"]["swap_all"]
+    assert not client.post("/api/drill/swap_sides", json={"i": 99}).get_json()["ok"]
+
+
+def test_swap_sides_survives_new_analysis(web):
+    """解析し直して（側がプログラムの決めた値に戻って）も、直したとおりになる。もう正しければ、逆にしない。"""
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    auto = _sides(dd)
+    client.post("/api/drill/swap_sides", json={})
+    client.post("/api/drill/swap_sides", json={"i": 1})
+    fixed = _sides(dd)
+
+    def rerun(sides, dt=0.0):
+        pd.DataFrame({"t": t + dt, "side": list(sides)}).to_csv(dd / drill.HITS_FILE, index=False)
+        drill.segments_for_dir(dd, progress=lambda m: None)
+        return drill_user.apply(dd)
+
+    assert rerun(auto, dt=0.05) and _sides(dd) == fixed
+    seg = pd.read_csv(dd / drill.SEGMENTS_FILE)
+    assert seg.n_h.sum() == fixed.count("h")
+    # 2 回目の打ち合いを、プログラムが前と逆に決めた：正しい側に合わせる
+    flip = str.maketrans("ho", "oh")
+    assert rerun(auto[:8] + auto[8:].translate(flip)) and _sides(dd) == fixed
+
+
+def test_swap_sides_needs_sides(web):
+    client, dd = web
+    t = _fake_drill(dd)
+    pd.DataFrame({"t": t, "side": [None] * len(t)}).to_csv(dd / drill.HITS_FILE, index=False)
+    client.get("/api/drill")
+    r = client.post("/api/drill/swap_sides", json={}).get_json()
+    assert not r["ok"] and "どちらが打ったか" in r["error"]
