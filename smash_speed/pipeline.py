@@ -39,6 +39,7 @@ from smash_speed.physics import (
     FitOptions, FitResult, Observations, PhysicsParams, finite_difference_speeds, fit_trajectory, simulate,
     speed_metrics,
 )
+from smash_speed.speed_range import widen_ci
 from smash_speed.repro import run_metadata, set_seed
 from smash_speed.video_io import VideoMeta, VideoReader, check_video, extract_audio, load_wav, probe
 
@@ -678,6 +679,7 @@ def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
         except AnalysisError:
             pass
 
+    same_video_ci = widen_ci(fit, obs, phys) or (np.nan, np.nan)  # 同じ動画のスマッシュどうしを比べるときの範囲
     metrics = speed_metrics(fit, phys)
     X_obs = intersect_plane(camera, obs.uv, fit.plane) if fit.plane is not None else np.empty((0, 3))
     naive = finite_difference_speeds(obs.t, X_obs)
@@ -698,7 +700,8 @@ def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
                                                     indent=1), encoding="utf-8")
     row = report.result_row(name, fit, metrics, naive, {
         "capture_fps": meta.capture_fps, "impact_method": impact.method, "impact_sigma_s": impact.sigma,
-        "plane_source": plane_src, "video": str(o.video), **o.extra})
+        "plane_source": plane_src, "video": str(o.video), "same_video_ci_low_kmh": same_video_ci[0] * 3.6,
+        "same_video_ci_high_kmh": same_video_ci[1] * 3.6, **o.extra})
     report.write_rows([row], out / "result.csv")
     report.plot_speed_time(fit, phys, naive, out / "speed_time.png", obs.t)
     report.plot_trajectory_views(fit, phys, X_obs, cfg, out / "trajectory.png")

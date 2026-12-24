@@ -63,6 +63,7 @@ from smash_speed.fit_batch import gate_session
 from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_map, abandon_pool, fit_shots, iter_done,
                                   joint_job, pool_active, pool_executor, resolve_backend, shot_fits_to_shots, worker_env,
                                   worker_pool)
+from smash_speed.speed_range import reliable
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                write_shots)
@@ -693,7 +694,7 @@ def summarize(shots: list[Shot]) -> dict[str, Any]:
         mine = [s for s in shots if s.shot_type == k]
         if not mine:
             continue
-        v = [s.speed_kmh for s in mine if s.speed_kmh is not None]
+        v = [s.speed_kmh for s in reliable(mine)]
         out[k] = {"label": SHOT_TYPE_LABELS[k], "n": len(mine),
                   "mean_kmh": round(float(np.mean(v)), 1) if v else None,
                   "max_kmh": round(float(np.max(v)), 1) if v else None}

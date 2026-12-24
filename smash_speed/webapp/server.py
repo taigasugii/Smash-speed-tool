@@ -1390,6 +1390,18 @@ def report_drill():
     return _page(p)
 
 
+@app.get("/report/summary.html")
+@app.get("/report/drill_summary.html")
+def report_summary():
+    """レポートの上のリンクから開く、1 枚の練習まとめ（印刷・スマホ用。``practice_summary``）。"""
+    drill = request.path.endswith("drill_summary.html")
+    d = _drill_out() if drill else _shots_dir()
+    p = _under_out_root(Path(d) / Path(request.path).name) if d else None
+    if p is None:
+        abort(404)
+    return _page(p)
+
+
 @app.get("/api/shot_view")
 def shot_view():
     """1 本のショットの場面と軌道（ROADMAP B5c）。

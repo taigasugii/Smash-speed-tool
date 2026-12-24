@@ -102,3 +102,16 @@ def test_report_says_provisional_calibration():
                                                "calib_note": "仮の合わせ（モデルが作ったコート合わせ）"}, COURT)
     assert "仮の合わせ" in html
     assert "仮の合わせ" not in build_report(_shots(), _rallies(), {}, COURT)
+
+
+def test_impossible_running_speed_is_not_shown():
+    """人が出せない速さ（別の人の位置が混ざった）は数字を出さず、理由を書く。"""
+    from smash_speed.rally_report import movement_section
+
+    def p(v):
+        return {"side": "h", "player": 0, "seconds": 60.0, "distance_m": 70.0, "distance_per_min_m": 70.0,
+                "max_speed_mps": v, "moving_share": 0.4}
+
+    bad, good = (movement_section({"players": {"h0": p(v)}}) for v in (15.95, 4.6))
+    assert "15.9" not in bad and "16.0" not in bad and "混ざっている" in bad
+    assert "4.6" in good and "混ざっている" not in good
