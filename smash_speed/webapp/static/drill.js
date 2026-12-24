@@ -58,11 +58,27 @@ App.views.drill = {
     }, "基礎打ちの解析");
   },
 
+  /** 打った側の名前（分け方が左右か、手前と奥か）。 */
+  sideNames(r) {
+    return r.sides && r.sides.split === "left_right" ? { h: "左の人", o: "右の人" } : { h: "手前の人", o: "奥の人" };
+  },
+
+  /** 打った側を入れかえる（i があればその打ち合いだけ）。もう一度押すと元に戻る。解析し直しても残る。 */
+  async swapSides(i = null) {
+    const q = await api.post("/api/drill/swap_sides", i == null ? {} : { i });
+    if (!q.ok) return toast(q.error, "bad");
+    toast("打った人を入れかえて、まとめを作り直しました。解析し直しても、このままです。", "ok");
+    const y = $("#content").scrollTop;
+    await go("drill");
+    $("#content").scrollTop = y;
+  },
+
   // ---- まとめのカード（G5）
   renderSummary(el, r) {
     const st = r.stats || {}, tp = st.tempo || {}, sh = st.streak_hits || {}, bs = st.tempo_by_side || {};
     const kindLabel = ((r.kinds || []).find((k) => k.id === st.kind) || {}).label || "決めていない";
-    const sideName = r.sides && r.sides.split === "left_right" ? { h: "左の人", o: "右の人" } : { h: "手前の人", o: "奥の人" };
+    const sideName = this.sideNames(r);
+    const sided = (r.segments || []).some((s) => s.n_h + s.n_o);
     const kpi = (l, v, unit, s, main = false) => `<div class="kpi ${main ? "main" : ""}"><div class="l">${l}</div>
       <div class="v">${v}<small>${unit}</small></div><div class="s">${s}</div></div>`;
     const ends = Object.entries(st.ends || {}).sort((a, b) => b[1].n - a[1].n).map(([k, v]) => `${esc(k)} ${v.n} 回`).join("・");
@@ -81,18 +97,24 @@ App.views.drill = {
       <ul class="small" style="margin:12px 0 0;padding-left:18px">
         <li>${LONG} 本以上続いた打ち合い：${fmt((sh.share_10_plus || 0) * 100, 0)}%</li>
         ${sides ? `<li>${sides}</li>` : ""}
+        ${sided ? `<li>打った数：${["h", "o"].map((k) => `${sideName[k]} ${r.segments.reduce((a, s) => a + s["n_" + k], 0)} 本`).join("・")}（続いた打ち合いの中）</li>` : ""}
         ${ends ? `<li>終わり方：${ends}</li>` : ""}
         ${(st.trend_words || []).map((w) => `<li><b>${esc(w)}</b></li>`).join("")}
       </ul>
-      <p class="muted small" style="margin:8px 0 0">数字は動画から自動で数えた<b>目安</b>です。打った瞬間を見落とすと、打ち合いが途中で切れて短く出ます。</p></div>`);
+      <p class="muted small" style="margin:8px 0 0">数字は動画から自動で数えた<b>目安</b>です。打った瞬間を見落とすと、打ち合いが途中で切れて短く出ます。</p>
+      ${sided ? `<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><button class="btn sm" id="swap">${sideName.h}と${sideName.o}を入れかえる</button>
+        <span class="muted small" style="flex:1;min-width:200px">${r.sides.swap_all ? "<b>入れかえてあります</b>（もう一度押すと元に戻ります）。" : "どちらが打ったかが全部逆のときに押します。"}
+        1 回の打ち合いだけ逆のときは、下の表の行を押して、その場面の中で直せます。</span></div>` : ""}</div>`);
     el.appendChild(card);
+    if (sided) $("#swap", card).onclick = () => this.swapSides();
     $("#report", card).onclick = () => window.open(`/report/drill?t=${Date.now()}`, "_blank");
   },
 
   // ---- 続いた打ち合いの表（G4）。行を押すとその場面へ
   renderTable(el, r) {
     const segs = r.segments || [];
-    const sideHead = r.sides && r.sides.split === "left_right" ? "左の人 / 右の人" : "手前の人 / 奥の人";
+    const names = this.sideNames(r), sideHead = `${names.h} / ${names.o}`;
+    this.names = names;
     const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
     const card = h(`<div class="card"><h2>続いた打ち合い（${segs.length} 回）</h2>
       <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。「打った側」は ${esc(sideHead)} の本数です。</p>
@@ -134,6 +156,12 @@ App.views.drill = {
       <div id="scene" style="position:relative"></div><div id="step"></div></div>`);
     host.appendChild(box);
     if (v.frames.length && v.image_size) this.renderScene(box, v);
+    if (v.hits.some((x) => x[1])) {
+      const fix = h(`<div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" id="swap1">この打ち合いの打った人を入れかえる</button>
+        <span class="muted small" style="flex:1;min-width:200px">「〇 本目」の後に出る人が、実際に打った人と逆のときに押します。</span></div>`);
+      $("#swap1", fix).onclick = () => this.swapSides(i);
+      box.appendChild(fix);
+    }
     if (scroll) box.scrollIntoView({ behavior: "smooth", block: "start" });
   },
 
@@ -165,7 +193,8 @@ App.views.drill = {
       // 通り道：このコマまでの 0.5 秒
       trail.setAttribute("points", frames.slice(0, k + 1).filter((q) => q[2] != null && q[1] >= t - 0.5).map((q) => `${q[2]},${q[3]}`).join(" "));
       const n = hitT.filter((ht) => ht <= t + 1e-3).length;
-      $("#when", step).textContent = `${fmt(t, 2)} 秒・${n ? `${n} 本目` : "打つ前"}${x == null ? "・シャトルは見つからず" : ""}`;
+      const who = n && v.hits[n - 1][1] ? `（${this.names[v.hits[n - 1][1]]}）` : "";
+      $("#when", step).textContent = `${fmt(t, 2)} 秒・${n ? `${n} 本目${who}` : "打つ前"}${x == null ? "・シャトルは見つからず" : ""}`;
       $("#prev", step).disabled = k === 0;
       $("#next", step).disabled = k === frames.length - 1;
     };
