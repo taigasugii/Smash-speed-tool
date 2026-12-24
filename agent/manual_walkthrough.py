@@ -34,7 +34,7 @@ BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
 # 左のメニューの項目（``static/core.js`` の NAV）。手引きにすべて出てくることも確かめる
 MENU = ["ホーム", "スマッシュを選ぶ", "コートを合わせる", "打つ人と着地点", "解析する", "結果", "いちばん速いスマッシュ",
-        "ショットの一覧", "まとめて解析", "フォームを比べる", "関節・打点を付ける", "結果の一覧", "記録の推移", "研究ツール",
+        "基礎打ちの解析", "ショットの一覧", "まとめて解析", "フォームを比べる", "関節・打点を付ける", "結果の一覧", "記録の推移", "研究ツール",
         "開発エージェント", "設定"]
 
 
@@ -203,6 +203,35 @@ def _wait_file(p: Path, timeout: float) -> bool:
     return False
 
 
+def make_drill_video(out: Path) -> Path:
+    """合成の基礎打ち（ドライブ。続いた打ち合い 4 回）の動画 ``drill.mp4`` と、打球音の ``drill.wav``・人の枠の ``people.csv``。
+
+    動画は白い背景にコートとシャトルだけ（人は写らない）。打った側の画面を確かめるため、人の枠は場面から直接作る。
+    """
+    sys.path.insert(0, str(ROOT))
+    import numpy as np
+
+    from smash_speed.config import load_config
+    from smash_speed.drill import DRILL_PEOPLE_FILE, synthetic_people
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_drill import DrillOptions, make_drill_scene, observe_drill
+    from smash_speed.synth_rally import SyntheticRally, rally_camera, render_rally_video
+
+    cfg = load_config()
+    phys, cam, fps = PhysicsParams.from_config(cfg), rally_camera(cfg), 60.0
+    rng = np.random.default_rng(3)
+    scene = make_drill_scene(rng, phys, "drive", DrillOptions(n_streaks=4, streak_hits=(6, 14)))
+    whole = SyntheticRally([s for r in scene.rallies for s in r.segments])
+    pre_s = 0.5
+    render_rally_video(whole, cam, cfg, phys, out / "drill.mp4", fps=fps, pre_s=pre_s, post_s=1.0,
+                       audio_path=out / "drill.wav", seed=3)
+    people = synthetic_people(observe_drill(scene, cam, fps, rng), cam, rng, extra=None)
+    people["t"] += pre_s - whole.t_start          # 場面の時刻 → 動画の時刻
+    people["frame"] = (people["t"] * fps).round().astype(int)
+    people[people["t"] >= 0].to_csv(out / DRILL_PEOPLE_FILE, index=False)
+    return out / "drill.mp4"
+
+
 STATE_FILE = ROOT / "outputs" / "web_state.json"   # GUI の状態（``webapp.server.STATE_FILE``）
 
 
@@ -301,7 +330,12 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         w.step("ホームに進み具合が出て、次は「コートを合わせる」", home_next() == "calib")
         prev = w.task_id()
         w.step("「基礎打ちを解析する」（コート合わせの前にできる）", w.click("基礎打ちを解析する"))
+        w.step("「基礎打ちの解析」の画面に練習の種類が出る", w.wait("App.current === 'drill' && document.querySelector('#kinds button')", 15))
+        w.click("そのほか", "document.querySelector('#kinds')")
+        w.step("「解析する」", w.click("解析する", "document.querySelector('#content')"))
         st = w.wait_task(prev, 900)
+        w.step("基礎打ちのまとめが出る", w.wait("App.current === 'drill' && document.querySelector('#content .kpis')", 30), st)
+        w.menu("ホーム")
         w.wait("App.current === 'home' && document.querySelector('.home-status')", 30)
         time.sleep(1.5)
         txt = c.js("document.querySelector('.hs-row[data-k=drill]').innerText")
@@ -339,6 +373,43 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         opened = c.js("window.__opened")
         rep = urllib.request.urlopen(base + (opened or "/report/shots"), timeout=120).status
         w.step("「レポートを開く」でショットの一覧のレポートが開く", opened == "/report/shots" and rep == 200, str(opened))
+
+        # ---- 基礎打ちの解析：練習の種類を選ぶ → 解析する → まとめ → 続いた打ち合いの表と場面 → レポート（G6）
+        ddir = work / "drill_video"
+        video = str(make_drill_video(ddir))
+        w.step("基礎打ちの動画を開く", c.js(f"openVideo({json.dumps(video)}, null).then(r => !!r)"))
+        c.js(f"App.save({{audio: {json.dumps(str(ddir / 'drill.wav'))}}})")
+        w.menu("基礎打ちの解析")
+        w.wait("document.querySelector('#kinds button')", 15)
+        w.click("ドライブ", "document.querySelector('#kinds')")
+        w.shot("drill_start")
+        prev = w.task_id()
+        w.step("種類を選んで「解析する」", w.click("解析する", "document.querySelector('#content')"))
+        st = w.wait_task(prev, 900)
+        w.step("まとめと続いた打ち合いの表が出る",
+               w.wait("document.querySelector('#content .kpis') && document.querySelectorAll('.drill-tbl tbody tr').length > 0", 30), st)
+        # 合成の動画には人が写らないので、場面から作った人の枠で打った側を決める（コマンドの --sides-only）
+        out = work / "drills" / "drill"
+        shutil.copy(ddir / "people.csv", out / "people.csv")
+        subprocess.run([sys.executable, "-m", "smash_speed.drill", video, "--out", str(out), "--sides-only", "--kind", "drive"],
+                       cwd=ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
+        w.menu("基礎打ちの解析")
+        w.wait("document.querySelectorAll('.drill-tbl tbody tr').length > 0", 15)
+        rows = c.js("[...document.querySelectorAll('.drill-tbl tbody tr')].map(r => r.children[1].innerText + '本 ' + r.children[3].innerText)")
+        w.step("打った側ごとの本数が出る", any(" / " in r for r in rows or []), "、".join(rows or []) + "（正解は 4 回）")
+        w.shot("drill")
+        w.step("行を押すと打ち合いの場面が出る", c.js(
+            "(() => { const r = document.querySelector('.drill-tbl tbody tr'); if (r) r.click(); return !!r; })()")
+            and w.wait("document.querySelector('#scene img') && document.querySelector('#scene img').naturalWidth > 0", 30))
+        c.js("(() => { const s = document.querySelector('#sl'); s.value = Math.round(s.max / 2); s.oninput(); "
+             "document.querySelector('#detail').scrollIntoView({block: 'start'}); })()")
+        time.sleep(2.0)
+        w.shot("drill_scene")
+        c.js("window.__opened = null")
+        w.click("レポートを開く", "document.querySelector('#content')")
+        opened = c.js("window.__opened") or ""
+        w.step("基礎打ちのレポートが開く", opened.startswith("/report/drill")
+               and urllib.request.urlopen(base + opened, timeout=60).status == 200, opened)
 
         # ---- まとめて解析：合成の動画 3 本（1 本はコート合わせつき）を順に解析・途中で止める・続きから（L3）
         vdir = work / "videos"
