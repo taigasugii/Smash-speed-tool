@@ -422,7 +422,7 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
                                 "--seed", str(10 + i)], cwd=ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
             v = vdir / f"drill_{i + 1}.mp4"
             shutil.copy(d / "rally.mp4", v)
-            os.utime(v, (now - 100 + i, now - 100 + i))
+            os.utime(v, (now - 100 - i, now - 100 - i))      # 新しい順に並ぶので、drill_1 をいちばん新しくする
         shutil.copy(work / "q0" / "calibration.json", work / "drill_1_calibration.json")
         c.js(f"App.save({{videos_dir: {json.dumps(str(vdir))}}})")
         w.menu("まとめて解析")
