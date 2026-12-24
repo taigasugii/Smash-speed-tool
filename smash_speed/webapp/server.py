@@ -1636,9 +1636,9 @@ def drill_result():
     """開いている動画の基礎打ちの解析の結果。前の解析が残っていれば、それをそのまま返す（解析し直さない）。
 
     返すもの：選べる練習の種類（``kinds``）、まとめ（``stats``：G5 の ``drill_stats.json``）、続いた打ち合いの表
-    （``segments``：G4）、打った側の分け方（``sides``：G3）。古い解析で ``drill_stats.json`` がなければ、その場で書く。
+    （``segments``：G4）、打った側の分け方（``sides``：G3）と人が直した所（``swap_all``・``streaks``：``drill_user``）。古い解析で ``drill_stats.json`` がなければ、その場で書く。
     """
-    from smash_speed import drill
+    from smash_speed import drill, drill_user
 
     kinds = [{"id": k, "label": v} for k, v in drill.DRILL_KINDS.items()]
     d = _drill_out()
@@ -1663,7 +1663,7 @@ def drill_result():
         except (OSError, json.JSONDecodeError):
             sides = {}
     return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
-              segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided")},
+              segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
               analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"))
 
 
@@ -1680,6 +1680,30 @@ def drill_kind():
         return err("先に「基礎打ちを解析する」を押してください。")
     stats = drill.summarize_dir(d, kind=k, progress=lambda m: None)
     return ok(kind=stats.get("kind"))
+
+
+@app.post("/api/drill/swap_sides")
+def drill_swap_sides():
+    """打った側（手前・奥、または左・右）を入れかえて、まとめとレポートを書き直す。もう一度押すと元に戻る。
+
+    ``i``（``drill_segments.csv`` の行）があればその打ち合いだけ、なければ動画全体。解析し直しても残る（``drill_user``）。
+    """
+    from smash_speed import drill, drill_user
+
+    d = _drill_out()
+    if d is None or not (d / drill.HITS_FILE).exists() or _under_out_root(d / drill.HITS_FILE) is None:
+        return err("先に「基礎打ちを解析する」を押してください。")
+    i = body().get("i")
+    try:
+        user = drill_user.swap(d, None if i is None else int(i))
+    except ValueError as e:
+        return err(str(e))
+    try:
+        kind = json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8")).get("kind")
+    except (OSError, json.JSONDecodeError):
+        kind = None
+    drill.summarize_dir(d, kind=kind, progress=lambda m: None)
+    return ok(**user)
 
 
 @app.get("/api/drill_scene")
