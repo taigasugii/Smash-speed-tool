@@ -478,7 +478,7 @@ App.views.list = {
     const r = await api.get("/api/sessions");
     const rows = r.rows || [];
     const c = h(`<div class="card"><h2>動画ごとの解析（${rows.length} 件）</h2>
-      <div style="overflow:auto"><table class="tbl"><thead><tr><th>動画</th><th>解析</th><th>内容</th><th>解析した日時</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
+      <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>動画</th><th>解析</th><th>内容</th><th>解析した日時</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
     el.appendChild(c);
     const tb = $("tbody", c);
     if (!rows.length) tb.appendChild(h(`<tr><td colspan="5" class="muted">まだありません。「基礎打ちの解析」か「ショットの一覧」で解析すると、ここに並びます</td></tr>`));
