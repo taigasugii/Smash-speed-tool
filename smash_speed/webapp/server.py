@@ -37,6 +37,7 @@ from smash_speed.errors import AnalysisError
 from smash_speed.geometry import floor_point
 from smash_speed.safe_file import write_text
 from smash_speed.video_io import VideoMeta, probe, seek_read
+from smash_speed.video_queue import output_name
 from smash_speed.webapp import agent, explain, form_api, keep, label_api
 from smash_speed.webapp.remote import CONFIG_FILE as _REMOTE_CONFIG
 from smash_speed.webapp.remote import REMOTE
@@ -335,6 +336,11 @@ def out_root() -> Path:
     return Path(S.state.get("out_root") or PROJECT_ROOT / "outputs")
 
 
+def _name() -> str:
+    """開いている動画の出力に使う名前（ふつうは動画の名前。同じ名前の別の動画の出力があれば番号が付く）。"""
+    return output_name(S.state["video"], out_root())
+
+
 def meta_dict(m: VideoMeta) -> dict[str, Any]:
     return {"path": m.path, "name": Path(m.path).name, "width": m.width, "height": m.height,
             "fps": m.fps_meta, "capture_fps": m.capture_fps, "slow": m.time_scale != 1.0,
@@ -589,7 +595,7 @@ def open_video():
         S.meta, S.cap, S.pos = meta, cv2.VideoCapture(meta.path), -1
         S.cache.clear()
     if S.state.get("video") != path:
-        stem = Path(path).stem
+        stem = output_name(path, out_root())
         S.state.update(video=path, start=None, end=None, shot="", hitter=None, landing=None, roi=None, draft_points={}, draft_auto={},
                        draft_skipped=[], calib_view=None, last_result_ok=False, last_result=None, audio=None,
                        calib=S.state.get("calib") if S.state.get("calib_video") == path else
@@ -884,7 +890,7 @@ def run(kind: str):
             args += ["--audio", st["audio"]]
         t = start_task("打球音を探す", [cli(*args)])
     elif kind == "analyze":
-        name = st.get("shot") or f"{Path(st['video']).stem}_{float(st['start']):.1f}s"
+        name = st.get("shot") or f"{_name()}_{float(st['start']):.1f}s"
         out = root / name
         common = [*video_args(), "--start", f"{float(st['start']):.3f}", "--end", f"{float(st['end']):.3f}"]
         args = ["analyze", *common, "--calib", st["calib"], "--out", str(out), "--name", name]
@@ -921,7 +927,7 @@ def run(kind: str):
     elif kind == "batch_find":
         if not st.get("video") or not st.get("calib"):
             return err("動画を開き、手順 2 でコートを合わせてから探してください。")
-        out = root / f"{Path(st['video']).stem}_smashes"
+        out = root / f"{_name()}_smashes"
         st["batch_dir"] = str(out)
         S.save()
         args = ["find-smashes", *video_args(), "--calib", st["calib"], "--out", out, "--select", int(b.get("select", 8))]
@@ -933,7 +939,7 @@ def run(kind: str):
             args.append("--players")
         t = start_task("スマッシュの候補を探す", [cli(*args)])
     elif kind == "batch_analyze":
-        d = st.get("batch_dir") or str(root / f"{Path(st['video']).stem}_smashes")
+        d = st.get("batch_dir") or str(root / f"{_name()}_smashes")
         if not (Path(d) / "candidates.json").exists():
             return err("先に候補を探してください。")
         args = ["analyze-smashes", "--batch", d]
@@ -943,7 +949,7 @@ def run(kind: str):
     elif kind == "shots":
         if not st.get("video") or not st.get("calib") or not Path(st["calib"]).exists():
             return err("動画を開き、手順 2 でコートを合わせてから始めてください。")
-        out = root / f"{Path(st['video']).stem}_shots"
+        out = root / f"{_name()}_shots"
         st["shots_dir"] = str(out)
         S.save()
         args = ["shots", *video_args(), "--calib", st["calib"], "--out", out]
@@ -989,7 +995,7 @@ def run(kind: str):
 
         if not st.get("video"):
             return err("先に動画を開いてください。")
-        dd = vq.drill_dir(root, Path(st["video"]).stem)
+        dd = vq.drill_dir(root, _name())
         if not (dd / vq.DRILL_DONE).exists():
             return err("先に「基礎打ちを解析する」を押してください。")
         t = start_task("基礎打ちの見どころを書き出す",
@@ -1013,7 +1019,7 @@ def run(kind: str):
 
         if b.get("kind") in DRILL_KINDS:
             args += ["--kind", b["kind"]]
-        t = start_task("基礎打ちの解析", [args], **_redo(vq.drill_dir(root, Path(st["video"]).stem), vq.DRILL_DONE))
+        t = start_task("基礎打ちの解析", [args], **_redo(vq.drill_dir(root, _name()), vq.DRILL_DONE))
     elif kind == "queue":
         from smash_speed import video_queue as vq
 
@@ -1034,7 +1040,7 @@ def run(kind: str):
         if cam is None:
             return err("手順 ① でカメラを置いた場所をクリックしてから押してください。")
         i = int(np.clip(int(b.get("frame", 0)), 0, S.meta.n_frames - 1))
-        out = root / f"{Path(st['video']).stem}_calib_proposals.json"
+        out = root / f"{_name()}_calib_proposals.json"
         st["calib_proposals"] = str(out)
         S.save()
         t = start_task("コートの候補を出す", [cli("propose-calib", *video_args(), "--time", f"{S.meta.timestamps[i]:.5f}",
@@ -1098,6 +1104,7 @@ def home_status() -> dict[str, Any]:
         return out
     stem = Path(v).stem
     out["video"] = Path(v).name
+    out["other_name"] = stem if stem != Path(v).stem else None   # 同じ名前の別の動画の結果がある
     cam = load_camera()
     out["calibrated"] = bool(cam and not cam.get("error"))
     dd = vq.drill_dir(out_root(), stem)
@@ -1132,7 +1139,7 @@ def home_status() -> dict[str, Any]:
 
 
 def _shots_dir_for_video() -> str:
-    return S.state.get("shots_dir") or str(out_root() / f"{Path(S.state['video']).stem}_shots")
+    return S.state.get("shots_dir") or str(out_root() / f"{_name()}_shots")
 
 
 @app.get("/api/home")
@@ -1255,7 +1262,7 @@ def result():
 def _batch_dir() -> Path | None:
     d = request.args.get("dir") or (body().get("dir") if request.method == "POST" else None) or S.state.get("batch_dir")
     if not d and S.state.get("video"):  # コマンドで探した結果も、決まった場所にあれば読む
-        d = str(out_root() / f"{Path(S.state['video']).stem}_smashes")
+        d = str(out_root() / f"{_name()}_smashes")
     return Path(d) if d else None
 
 
@@ -1305,7 +1312,7 @@ def batch_update():
 def _shots_dir() -> str | None:
     d = request.args.get("dir") or (body().get("dir") if request.method == "POST" else None) or S.state.get("shots_dir")
     if not d and S.state.get("video"):  # コマンドで解析した結果も、決まった場所にあれば読む
-        d = str(out_root() / f"{Path(S.state['video']).stem}_shots")
+        d = str(out_root() / f"{_name()}_shots")
     return d
 
 
@@ -1480,7 +1487,7 @@ def _drill_out() -> Path | None:
     from smash_speed import video_queue as vq
 
     v = S.state.get("video")
-    return vq.drill_dir(out_root(), Path(v).stem) if v else None
+    return vq.drill_dir(out_root(), _name()) if v else None
 
 
 def _records(df: pd.DataFrame) -> list[dict[str, Any]]:

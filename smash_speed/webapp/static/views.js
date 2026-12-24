@@ -36,7 +36,8 @@ App.views.home = {
       : r.calibrated ? "すべての球を、種類と初速つきで並べます。" : "コートを合わせると作れます。";
     const card = h(`<div class="card home-status"><div class="row" style="margin-bottom:6px">
         <h2 style="margin:0;flex:1">この動画の進み具合</h2><span class="badge info">${esc(nextText)}</span></div>
-      ${row("video", true, "動画を開く", esc(r.video), "")}
+      ${row("video", true, "動画を開く", esc(r.video) + (r.other_name
+        ? `<br>同じ名前の別の動画を前に解析しているので、この動画の結果とコート合わせは「${esc(r.other_name)}」という名前で分けて保存します。` : ""), "")}
       ${row("drill", D.done, "基礎打ちの解析", drillDesc,
         `${D.done ? `<button class="btn sm primary" id="hs-dview">結果を見る</button>` : ""}
          ${D.done ? `<button class="btn sm" id="hs-hl">見どころの動画を作る</button>` : ""}

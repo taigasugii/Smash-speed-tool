@@ -216,3 +216,56 @@ def test_queue_uses_the_provisional_calibration_without_a_human_one(tmp_path):
     cmd1 = vq.commands(items[1], out, cli, python="py")[1]
     assert cmd0[cmd0.index("--calib") + 1] == str(agent_calibration_path(out, "drill_0"))
     assert cmd1[cmd1.index("--calib") + 1] == str(human_calibration_path(out, "drill_1"))
+
+
+# --- 同じ名前の別の動画（N8） ---
+
+def _video(path, n):
+    import cv2
+    import numpy as np
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 48))
+    for i in range(n):
+        w.write(np.full((48, 64, 3), i % 255, np.uint8))
+    w.release()
+    return path
+
+
+def test_another_video_with_the_same_name_gets_its_own_outputs(tmp_path):
+    out = tmp_path / "out"
+    a, b = _video(tmp_path / "phone1" / "IMG_1.mp4", 90), _video(tmp_path / "phone2" / "IMG_1.mp4", 40)
+    assert vq.output_name(a, out) == vq.output_name(b, out) == "IMG_1"       # まだ出力がない
+    d = vq.drill_dir(out, "IMG_1")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(a), "n_frames": 90}), encoding="utf-8")
+    (out / "IMG_1_calibration.json").write_text(json.dumps({"video": str(a)}), encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1" and vq.output_name(b, out) == "IMG_1~2"
+    ia, ib = vq.item_for(a, out), vq.item_for(b, out)
+    assert ia.drill_done and ia.has_calib
+    assert not ib.drill_done and not ib.has_calib                            # 別の動画の合わせで解析しない
+    assert str(vq.drill_dir(out, "IMG_1~2")) in vq.commands(ib, out, lambda *x: list(x))[0]
+    d2 = vq.drill_dir(out, "IMG_1~2")
+    d2.mkdir(parents=True)
+    (d2 / vq.DRILL_DONE).write_text(json.dumps({"video": str(b), "n_frames": 40}), encoding="utf-8")
+    assert vq.item_for(b, out).drill_done and vq.item_for(a, out).drill_done
+
+
+def test_moved_or_copied_video_keeps_its_outputs(tmp_path):
+    """動かした・写した動画（コマ数が同じ）と、もとの動画が分からないときは、今までどおりの名前を使う。"""
+    out = tmp_path / "out"
+    a = _video(tmp_path / "v" / "IMG_1.mp4", 60)
+    moved = _video(tmp_path / "w" / "IMG_1.mp4", 60)
+    d = vq.drill_dir(out, "IMG_1")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(tmp_path / "old" / "IMG_1.mp4"), "n_frames": 60}), encoding="utf-8")
+    assert vq.output_name(moved, out) == "IMG_1"
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(tmp_path / "old" / "IMG_1.mp4")}), encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1"
+    (d / vq.DRILL_DONE).write_text("{bad", encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1"
+    s = vq.shots_dir(out, "IMG_1")                                           # 一部だけの解析のコマ数では比べない
+    s.mkdir(parents=True)
+    (s / vq.SHOTS_DONE).write_text(json.dumps({"video": str(tmp_path / "old" / "IMG_1.mp4"), "n_frames": 10, "start_s": 0, "end_s": 0.3}),
+                                   encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1"
