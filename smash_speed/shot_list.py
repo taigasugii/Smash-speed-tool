@@ -717,9 +717,9 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
 
     out = Path(o.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    camera, _ = load_calibration(o.calib)        # まちがいは、時間のかかる動画の読み込みの前に知らせる
     meta = probe(o.video, o.capture_fps, cfg)
     check_video(meta, progress)
-    camera, _ = load_calibration(o.calib)
     camera = _camera_for_video(camera, meta)
     phys = PhysicsParams.from_config(cfg)
     lap("probe")

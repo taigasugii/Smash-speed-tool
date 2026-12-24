@@ -613,8 +613,8 @@ def analyze_players(video: str | Path, calib: str | Path, out_dir: str | Path, c
     o = o or PlayerOptions()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = probe(video, capture_fps, cfg)
     camera, _ = load_calibration(calib)
+    meta = probe(video, capture_fps, cfg)
     if (camera.width, camera.height) != (meta.width, meta.height):
         camera = camera.scaled(meta.width / camera.width)
     detector = PersonDetector(ensure_model(o.model, progress=progress), o.min_score, o.nms_iou, prefer)

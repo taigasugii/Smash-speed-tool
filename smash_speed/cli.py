@@ -719,7 +719,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI を実行し、終了コードを返す。"""
     args = build_parser().parse_args(argv)
     cfg = load_config(args.config if args.command != "train" else None)
-    from smash_speed.errors import AnalysisError
+    from smash_speed.errors import AnalysisError, plain_error
 
     try:
         return int(args.func(args, cfg) or 0)
@@ -729,6 +729,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(line, flush=True)
         return 2
     except Exception as e:  # noqa: BLE001  想定外の失敗：詳細を残しつつ、最後に要点を出す
+        plain = plain_error(e, list(sys.argv[1:] if argv is None else argv))
+        if plain is not None:
+            print(*plain.report_lines(), sep="\n", flush=True)
+            return 2
         import traceback
 
         traceback.print_exc()
