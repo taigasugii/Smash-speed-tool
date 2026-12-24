@@ -13,11 +13,19 @@
     document.body.classList.add("remote");
   }
   App.landmarks = await api.get("/api/landmarks");
-  if (App.state.video) {
-    const r = await api.post("/api/video", { path: App.state.video, capture_fps: App.state.capture_fps });
-    if (r.ok) { App.meta = r.meta; App.calib = r.calib; App.state = r.state; }
-  }
   const start = location.hash.replace("#", "");
-  go(App.views[start] ? start : "home");
+  const first = App.views[start] ? start : "home";
+  if (!App.state.video) return go(first);
+  // 前回の動画を開き直す。長い動画では 10 秒ほどかかるので、その間も画面を出しておく
+  App.opening = App.state.video;
+  go(first);
+  const r = await api.post("/api/video", { path: App.state.video, capture_fps: App.state.capture_fps })
+    .catch(() => ({ ok: false, error: "アプリから返事がありませんでした" }));
+  const waiting = !WITHOUT_VIDEO.includes(App.current);
+  App.opening = null;
+  if (r.ok) { App.meta = r.meta; App.calib = r.calib; App.state = r.state; }
+  else toast(`前回の動画を開けませんでした（${r.error}）。ホームで動画を選び直してください。`, "bad");
+  refreshNav();
+  if (waiting) go(App.current);   // 待っていた画面を出す。動画のいらない画面を見ているときは、そのまま
 })();
 window.addEventListener("hashchange", () => { const v = location.hash.replace("#", ""); if (App.views[v] && v !== App.current) go(v); });

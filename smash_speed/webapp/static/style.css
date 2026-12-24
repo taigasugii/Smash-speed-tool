@@ -60,6 +60,8 @@ a { color: var(--primary); }
 /* ---------------- 部品 ---------------- */
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 18px 20px; }
 .card + .card { margin-top: 16px; }
+.grid2 > .card, .grid3 > .card, .hero > .card { margin-top: 0; }   /* 横に並べたカードの上の端をそろえる */
+.hero + .card, .grid2 + .card { margin-top: 16px; }
 .card h2 { font-size: 15px; margin: 0 0 4px; }
 .card h3 { font-size: 14px; margin: 14px 0 6px; }
 .card .desc { color: var(--muted); margin: 0 0 12px; }
@@ -168,6 +170,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .onsets .bar { height: 6px; border-radius: 3px; background: #c7d7fe; margin-top: 8px; }
 
 /* ---------------- キャリブレーション ---------------- */
+.grid2.wide-left { grid-template-columns: 1.25fr 1fr; }
 .wizard-steps { display: flex; gap: 8px; margin-bottom: 14px; }
 .wizard-steps .ws { flex: 1; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-weight: 600; cursor: pointer; }
 .wizard-steps .ws .n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: #eef0f3; }
@@ -199,6 +202,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .pointlist .p.cur { background: var(--primary-soft); }
 .pointlist .p .st { width: 18px; text-align: center; }
 .quality { display: flex; align-items: center; gap: 12px; }
+.quality .big { white-space: nowrap; }
+.badge { word-break: keep-all; }
 .quality .big { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
 
 /* ---------------- 解析・結果 ---------------- */
@@ -236,6 +241,8 @@ video.figure { background: #000; }
 @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
 .taskbar pre { margin: 0; max-height: 180px; overflow: auto; padding: 8px 24px 12px; background: #0f1218; color: #d6dbe4; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
 
+.offline { flex: none; background: var(--bad); color: #fff; padding: 8px 24px; font-weight: 600; }
+.offline.hidden { display: none; }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 50; background: #1a1d23; color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); max-width: 420px; }
 .toast.bad { background: #b91c1c; }
 .toast.ok { background: #15803d; }
@@ -273,6 +280,28 @@ video.figure { background: #000; }
   .kpis { grid-template-columns: 1fr 1fr; }
   .steps-intro { grid-template-columns: 1fr; }
   .row { flex-wrap: wrap; }
+  label.row { flex-wrap: nowrap; align-items: flex-start; }
+  label.row input { flex: none; margin-top: 4px; }
+  .grid2.wide-left { grid-template-columns: minmax(0, 1fr); }
+  .hs-row { flex-wrap: wrap; padding: 10px 4px; }
+  .hs-row .hs-body { flex: 1 1 calc(100% - 50px); }
+  .hs-row .btn { margin-left: 0; }
+  .wizard-steps { gap: 6px; }
+  .wizard-steps .ws { padding: 8px 6px; gap: 6px; font-size: 13px; line-height: 1.3; }
+  .quality { flex-wrap: wrap; }
+  .tbl th { white-space: nowrap; }
+  .tbl td:first-child { word-break: keep-all; }
+  .seg { flex-wrap: wrap; max-width: 100%; }
+  .seg button { white-space: nowrap; }
+  pre { overflow-x: auto; }
+  .keyhint { display: none; }
+  #tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }   /* 種類ごとの本数は 2 列 */
+  #tiles .card { min-width: 0 !important; }
+  .stage canvas.frame { height: 42vh; }
+  .stage .tip { white-space: normal; width: 90%; text-align: center; border-radius: 12px; }
+  .taskbar { position: sticky; bottom: 0; }
+  .taskbar .head { flex-wrap: wrap; padding: 8px 14px; gap: 8px; }
+  .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; }
   .dropzone { padding: 22px 12px; }
   .btn.big { height: auto; min-height: 46px; white-space: normal; padding: 8px 16px; }
 }

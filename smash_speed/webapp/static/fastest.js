@@ -60,10 +60,16 @@ App.views.fastest = {
     const failed = this.cands.filter((c) => c.result && c.result.error);
     if (!done.length && !failed.length && !odd.length) return;
     const top = done[0];
+    // 95% の範囲が広い（初速の 4 割より広い）結果は、たまたま大きく出ただけのことがある
+    const isWide = (R) => !(R.ci_low_kmh != null && Number.isFinite(R.ci_low_kmh)) || (R.ci_high_kmh - R.ci_low_kmh) > 0.4 * R.kmh;
+    const sure = top && isWide(top.result) ? done.find((c) => !isWide(c.result)) : null;
     const card = h(`<div class="card"><h2>③ 詳しく解析した結果（速い順）</h2>
       ${top ? `<div class="hero-num" style="margin:8px 0 12px"><span class="muted small">いちばん速いスマッシュ</span>
         <div style="font-size:30px;font-weight:800">${fmt(top.result.kmh, 1)} <span style="font-size:16px">km/h</span>
-        <span class="muted" style="font-size:14px;font-weight:600">${fmt(top.t_onset, 2)} 秒のスマッシュ（95% の範囲 ${fmt(top.result.ci_low_kmh, 0)}〜${fmt(top.result.ci_high_kmh, 0)} km/h）</span></div></div>` : ""}
+        <span class="muted" style="font-size:14px;font-weight:600">${fmt(top.t_onset, 2)} 秒のスマッシュ（95% の範囲 ${fmt(top.result.ci_low_kmh, 0)}〜${fmt(top.result.ci_high_kmh, 0)} km/h）</span></div>
+        ${isWide(top.result) ? `<div class="callout warn" style="margin-top:8px">この 1 位は<b>はっきりしない値</b>です（95% の範囲が広く、実際はもっと遅いかもしれません）。${sure
+          ? `範囲が狭い結果の中では、<b>${fmt(sure.t_onset, 2)} 秒の ${fmt(sure.result.kmh, 1)} km/h</b>（${fmt(sure.result.ci_low_kmh, 0)}〜${fmt(sure.result.ci_high_kmh, 0)} km/h）がいちばん速いです。`
+          : "ほかの結果も範囲が広いので、「確認する」で打つ人の足元・着地点を直してから、もう一度 ③ を押してください。"}</div>` : ""}</div>` : ""}
       <div style="overflow:auto"><table class="tbl"><thead><tr><th>順位</th><th></th><th>時刻</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">コマ</th><th class="r">ずれ px</th><th>打つ人・着地点</th><th></th></tr></thead><tbody></tbody></table></div>
       ${top && done[1] && overlap(top.result, done[1].result) ? `<div class="callout warn" style="margin-top:10px">1 位と 2 位の 95% の範囲が重なっています。<b>差は誤差の範囲内</b>で、どちらが速いかははっきりしません（${fmt(top.t_onset, 2)} 秒と ${fmt(done[1].t_onset, 2)} 秒）。</div>` : ""}
       ${odd.length ? `<div class="callout bad" style="margin-top:10px"><b>ありえない速さになった候補（順位から外しました）</b>：${odd.map((c) => `${fmt(c.t_onset, 2)} 秒（${fmt(c.result.kmh, 0)} km/h）`).join("、")}。
@@ -73,9 +79,8 @@ App.views.fastest = {
     done.forEach((c, k) => {
       const R = c.result, q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
       const ci = R.ci_low_kmh != null && Number.isFinite(R.ci_low_kmh) ? `${fmt(R.ci_low_kmh, 0)}–${fmt(R.ci_high_kmh, 0)}` : "—";
-      const wide = !(R.ci_low_kmh != null && Number.isFinite(R.ci_low_kmh)) || (R.ci_high_kmh - R.ci_low_kmh) > 0.4 * R.kmh;
       const tr = h(`<tr><td><b>${k + 1}</b></td><td>${c.thumb_path ? `<img src="${fileUrl(c.thumb_path)}" style="width:120px;border-radius:6px;display:block">` : ""}</td>
-        <td>${fmt(c.t_onset, 2)} s</td><td class="r"><b>${fmt(R.kmh, 1)}</b></td><td class="r">${ci}${wide ? '<br><span class="badge warn">幅が広い</span>' : ""}</td><td class="r">${R.n_frames ?? "—"}</td>
+        <td>${fmt(c.t_onset, 2)} s</td><td class="r"><b>${fmt(R.kmh, 1)}</b></td><td class="r">${ci}${isWide(R) ? '<br><span class="badge warn">幅が広い</span>' : ""}</td><td class="r">${R.n_frames ?? "—"}</td>
         <td class="r"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td>${R.confirmed ? '<span class="badge ok">確認済み</span>' : '<span class="badge warn">推定のまま</span>'}</td>
         <td><button class="btn sm">詳しく見る</button></td></tr>`);
       $("button", tr).onclick = () => go("result", { dir: R.dir });

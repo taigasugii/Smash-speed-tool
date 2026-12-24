@@ -478,7 +478,9 @@ App.views.list = {
     for (const R of r.rows) {
       const ci = R.speed_initial_ci_low_kmh != null ? `${fmt(R.speed_initial_ci_low_kmh, 0)}–${fmt(R.speed_initial_ci_high_kmh, 0)}` : "—";
       const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
-      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b></td><td class="r"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r">${ci}</td><td class="r">${fmt(R.speed_mean_path_kmh, 1)}</td>
+      // まとめて解析したスマッシュは名前が「smash_01_2.1s」なので、どの動画のものか（入っているフォルダ）も出す
+      const from = (/[\\/]([^\\/]+)_smashes[\\/]/.exec(R.dir || "") || [])[1];
+      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r">${ci}</td><td class="r">${fmt(R.speed_mean_path_kmh, 1)}</td>
         <td class="r">${fmt(R.capture_fps, 0)}</td><td>${esc(R.impact_method || "")}</td><td class="r"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
       tr.onclick = () => go("result", { dir: R.dir });
       tb.appendChild(tr);
@@ -526,7 +528,7 @@ App.views.tools = {
     val.appendChild(pathField("実データの一覧 CSV（README 参照）", "val_index", "file", { label: "CSV", pattern: "*.csv" }));
     val.appendChild(pathField("スピードガンなどの値（任意）", "val_ref", "file", { label: "CSV", pattern: "*.csv" }));
     const vd = h(`<button class="btn">実データで検証</button>`); val.appendChild(vd);
-    card("精度検証", "fps ごとに初速の誤差を比べ、表・Bland–Altman 図を作ります（研究の中核）。", val);
+    card("精度検証", "fps ごとに初速の誤差を比べ、表・Bland–Altman 図を作ります。", val);
     $("#vs", val).onclick = () => Task.start("validate_synthetic", { n: +$("#n", val).value }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/validation_synthetic" }), "精度検証（合成データ）");
     vd.onclick = () => App.state.val_index ? Task.start("validate_dataset", { index: App.state.val_index, reference: App.state.val_ref }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/validation" }), "精度検証（実データ）") : toast("一覧 CSV を選んでください", "bad");
 

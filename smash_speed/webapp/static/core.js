@@ -24,6 +24,7 @@ const App = {
   landmarks: null,   // ランドマークとコートの線分
   current: "home",
   views: {},
+  opening: null,     // 起動したときに開き直している動画（開き終わると null）
   remote: false,     // この PC 以外の端末（スマホなど）から使っている
   async save(patch) { Object.assign(this.state, patch); await api.post("/api/state", patch); refreshNav(); },
 };
@@ -40,7 +41,7 @@ const NAV = [
   { id: "home", num: "⌂", label: "ホーム", sub: "使い方と動画の選択" },
   { group: "解析の手順" },
   { id: "clip", num: 1, label: "スマッシュを選ぶ", sub: "動画の中の区間" },
-  { id: "calib", num: 2, label: "コートを合わせる", sub: "キャリブレーション" },
+  { id: "calib", num: 2, label: "コートを合わせる", sub: "画面の位置を実際の距離に" },
   { id: "plane", num: 3, label: "打つ人と着地点", sub: "シャトルが飛ぶ面" },
   { id: "analyze", num: 4, label: "解析する", sub: "設定を確認して実行" },
   { id: "result", num: 5, label: "結果", sub: "初速・平均速度" },
@@ -83,18 +84,64 @@ function refreshNav() {
   $("#foot-video").textContent = App.meta ? `動画：${App.meta.name}` : "動画：未選択";
 }
 
+// 前回の動画を開き直している間も使える画面
+const WITHOUT_VIDEO = ["queue", "list", "history", "agent", "settings"];
+
 async function go(id, opts = {}) {
   const prev = App.views[App.current];
   if (prev && prev.leave) prev.leave();
   App.current = id;
   const v = App.views[id];
-  const content = $("#content");
-  content.innerHTML = "";
+  // 画面ごとに入れ物を作り直す（前の画面の読み込みが後から終わっても、今の画面に混ざらない）
+  const content = h(`<div class="page"></div>`);
+  $("#content").replaceChildren(content);
   $("#top-actions").innerHTML = "";
+  $("#page-loading").classList.add("hidden");
   $("#page-title").textContent = v.title;
   $("#page-crumb").textContent = v.crumb ? v.crumb() : "";
   refreshNav();
-  await v.render(content, opts);
+  // 狭い画面では、メニューの横に隠れた項目も見えるようにする
+  const act = $("#nav button.active"), nav = $("#nav");
+  if (act && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = act.offsetLeft - nav.offsetLeft - 12;
+  if (App.opening && !WITHOUT_VIDEO.includes(id)) {
+    content.appendChild(h(`<div class="card"><h2>前回の動画を開いています…</h2>
+      <p class="desc" style="margin:0">${esc(App.opening.split(/[\\/]/).pop())}　長い動画では 10 秒ほどかかります。開き終わると、この画面が出ます。</p></div>`));
+    return;
+  }
+  // 中身が出るまで少しかかるときは、読み込んでいることを上に出す
+  const slow = setTimeout(() => content.isConnected && $("#page-loading").classList.remove("hidden"), 400);
+  try {
+    await v.render(content, opts);
+  } catch (e) {
+    console.error(e);
+    if (!content.isConnected) return;   // 読み込みの途中で、別の画面へ移った
+    const c = h(`<div class="card"><h2>この画面を開けませんでした</h2>
+      <p class="desc">アプリが動いているかを確かめて、もう一度開いてください。繰り返すときは、アプリを開き直してください。</p>
+      <p class="muted small mono" style="word-break:break-all">${esc(e.message || e)}</p><button class="btn primary">もう一度開く</button></div>`);
+    $("button", c).onclick = () => go(id, opts);
+    content.innerHTML = "";
+    content.appendChild(c);
+  } finally {
+    clearTimeout(slow);
+    if (content.isConnected) $("#page-loading").classList.add("hidden");
+  }
+}
+
+/** コート合わせの注意書きを、点の名前と画面の言葉に直す（ファイルには計算の言葉で残っている）。 */
+function calibWarnText(w) {
+  const label = (n) => {
+    const lm = ((App.landmarks || {}).landmarks || []).find((x) => x.name === n);
+    return lm ? Court.describe(lm, ((App.calib || {}).view || {}).theta || 0).title : n;
+  };
+  let m = /^(\w+): (再投影誤差|ネットの上の端の線からのずれ) ([\d.]+) px（/.exec(w);
+  if (m) return `「${label(m[1])}」のずれが ${m[3]} px と大きめです。点の位置を確かめてください。`;
+  m = /^(\w+): 再投影誤差 ([\d.]+) px。ほかの点と合わない/.exec(w);
+  if (m) return `「${label(m[1])}」はほかの点と合わないので使っていません（ずれ ${m[2]} px）。`;
+  if (w.startsWith("全点が同一平面上")) return "床の点しかありません。ネットの支柱の上の端など、高い所の点を足すと正確になります。";
+  if (w.startsWith("点が5点以下")) return "点が 5 つ以下です。ずれが小さく見えても、合っていないことがあります。";
+  if (w.startsWith("点が少ないため k1")) return "点が少ないので、レンズのゆがみは補正していません。";
+  if (w.startsWith("内部パラメータを固定")) return "ネットの上の端の点は使っていません。";
+  return w;
 }
 
 function requireVideo(container) {
@@ -267,4 +314,6 @@ function pathField(label, key, kind = "file", opts = {}) {
 }
 
 // 生存確認（ブラウザを閉じるとサーバーが自動で止まる）
-setInterval(() => fetch("/api/ping").catch(() => {}), 10000);
+let pingMiss = 0;
+setInterval(() => fetch("/api/ping").then(() => { pingMiss = 0; }, () => { pingMiss++; })
+  .then(() => { const o = $("#offline"); if (o) o.classList.toggle("hidden", pingMiss < 2); }), 10000);

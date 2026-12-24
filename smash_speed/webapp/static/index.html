@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>smash-speed</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M18 4 8 18h7l-1 10 10-14h-7z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -20,9 +21,11 @@
     </div>
   </aside>
   <main class="main">
+    <div class="offline hidden" id="offline">アプリとの接続が切れています。アプリを開き直してから、この画面を読み込み直してください。</div>
     <header class="topbar">
       <div class="title" id="page-title"></div>
       <div class="crumb" id="page-crumb"></div>
+      <div class="crumb hidden" id="page-loading">読み込んでいます…</div>
       <div class="spacer"></div>
       <div id="top-actions" class="row"></div>
     </header>

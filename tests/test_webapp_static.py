@@ -1,0 +1,82 @@
+"""画面の JavaScript と、サーバー側の言葉・決まりがずれていないかのテスト（ブラウザは使わない）。"""
+
+import re
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "smash_speed" / "webapp" / "static"
+
+
+def _js(name: str) -> str:
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+def test_every_calibration_warning_has_words_for_the_screen():
+    """コート合わせの注意書き（計算の言葉）は、どれも ``calibWarnText`` で画面の言葉に直る。"""
+    solve = (ROOT / "smash_speed" / "calibration" / "solve.py").read_text(encoding="utf-8")
+    core = _js("core.js")
+    fn = core[core.index("function calibWarnText"):core.index("// ---------------- 処理パネル")]
+    starts = re.findall(r'w\.startsWith\("([^"]+)"\)', fn)
+    plain = re.findall(r'warnings\.append\("([^"]+)"\)', solve)
+    assert len(plain) >= 4
+    assert [w for w in plain if not any(w.startswith(s) for s in starts)] == []
+    # 点の名前が入る注意書きは、形（正規表現）で直す
+    regs = [re.compile(r.replace("\\/", "/")) for r in re.findall(r"m = /(.+?)/\.exec\(w\)", fn)]
+    assert len(regs) == 2
+    for w in ("post_top_n: 再投影誤差 7.5 px（閾値 5.0 px）。クリック位置を確認してください。",
+              "net_top_center: ネットの上の端の線からのずれ 6.1 px（閾値 5.0 px）。クリック位置を確認してください。",
+              "post_top_n: 再投影誤差 153 px。ほかの点と合わないため、推定から外しました（別の場所をクリックした可能性があります）。"):
+        assert any(r.search(w) for r in regs), w
+        assert re.sub(r"^\w+: ", "", w)[:5] in solve
+
+
+def test_screens_usable_while_the_video_opens_exist():
+    """動画を開き直している間も使える画面（``WITHOUT_VIDEO``）は、どれもメニューにあり、動画を求めない。"""
+    core = _js("core.js")
+    ids = re.findall(r'"(\w+)"', re.search(r"const WITHOUT_VIDEO = \[(.+?)\]", core).group(1))
+    nav = re.findall(r'id: "(\w+)"', core[core.index("const NAV = ["):core.index("];", core.index("const NAV = ["))])
+    assert ids and set(ids) <= set(nav)
+    views = "".join(_js(f.name) for f in STATIC.glob("*.js"))
+    for i in ids:
+        body = views.split(f"App.views.{i} = {{", 1)[1].split("\n};", 1)[0]
+        assert "requireVideo" not in body, i
+
+
+def test_queue_starts_with_nothing_selected():
+    """まとめて解析は時間がかかるので、最初はどの動画も選ばれていない。"""
+    row = re.search(r'<input type="checkbox" \$\{it\.done \? "(\w*)" : "(\w*)"\}', _js("queue.js"))
+    assert row.groups() == ("disabled", "")
+
+
+def test_reopening_a_video_uses_the_saved_times(tmp_path, monkeypatch):
+    """同じ動画をもう一度開くときは、集めておいたコマの時刻を使う。ファイルか撮影 fps が変われば調べ直す。"""
+    from smash_speed.video_io import VideoMeta
+    from smash_speed.webapp import server
+
+    calls = []
+
+    def fake(path, fps=None):
+        calls.append(fps)
+        return VideoMeta(path=str(path), width=64, height=36, fps_meta=30.0, capture_fps=fps or 30.0, time_scale=1.0, n_frames=3,
+                         duration_s=0.1, rotation_deg=0, is_vfr=False, has_audio=True, timestamps=np.array([0.0, 1 / 30, 2 / 30]),
+                         tags={"model": "x"})
+
+    monkeypatch.setattr(server, "probe", fake)
+    monkeypatch.setattr(server, "S", server.Session())
+    server.S.state = {"out_root": str(tmp_path / "out")}
+    v = tmp_path / "動画.mp4"
+    v.write_bytes(b"abc")
+    a, b = server._probe_cached(str(v), None), server._probe_cached(str(v), None)
+    assert len(calls) == 1
+    assert np.array_equal(a.timestamps, b.timestamps) and b.timestamps.dtype == float
+    assert (a.width, a.has_audio, a.tags, a.path) == (b.width, b.has_audio, b.tags, b.path)
+    server._probe_cached(str(v), 240.0)
+    v.write_bytes(b"abcd")
+    server._probe_cached(str(v), None)
+    assert calls == [None, 240.0, None]
+    for f in (tmp_path / "out" / "web_cache").glob("*.json"):     # 壊れたファイルは使わない
+        f.write_text("{", encoding="utf-8")
+    server._probe_cached(str(v), None)
+    assert len(calls) == 4

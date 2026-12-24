@@ -67,10 +67,10 @@ App.views.calib = {
     const k = rmseScale();
     const bad = c.rmse_px >= 8 * k || c.n_points < 6;
     const q = bad ? ["bad", "要確認"] : c.rmse_px < 3 * k ? ["ok", "良好"] : ["warn", "まずまず"];
-    const reasons = (c.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
+    const reasons = (c.warnings || []).map((w) => `<li>${esc(calibWarnText(w))}</li>`).join("");
     this.el.appendChild(h(`<div class="card"><h2>${bad ? "保存済みのコート合わせに問題がありそうです" : "このカメラ位置のコート合わせは済んでいます"}</h2>
       <p class="desc">${bad ? "点が少ないか、クリックした位置とコートの形が合っていません。このまま解析すると速度が大きくずれるので、<b>最初からやり直す</b>のがおすすめです。" : "カメラを動かしていなければ、このまま使えます。"}</p>
-      <div class="quality"><span class="big">${fmt(c.rmse_px, 1)} px</span><span class="badge ${q[0]}">${q[1]}</span><span class="muted">${c.n_points} 点を使用${(c.excluded || []).length ? `（${c.excluded.length} 点は合わないため除外）` : ""}・ファイル：${esc(App.state.calib)}</span></div>
+      <div class="quality"><span class="big">${fmt(c.rmse_px, 1)} px</span><span class="badge ${q[0]}">${q[1]}</span><span class="muted">${c.n_points} 点を使用${(c.excluded || []).length ? `（${c.excluded.length} 点は合わないため除外）` : ""}・ファイル：<span title="${esc(App.state.calib)}">${esc((App.state.calib || "").split(/[\\/]/).pop())}</span></span></div>
       ${reasons ? `<ul class="muted small" style="margin:10px 0 0">${reasons}</ul>` : ""}
       <div class="row" style="margin-top:14px">
         <button class="btn ${bad ? "" : "primary"}" id="use">このまま使う（次へ）</button>
@@ -99,7 +99,7 @@ App.views.calib = {
     const L = 6.7, Wd = 3.05, S = 34, M = 3.2;           // 図の縮尺 [px/m] と余白 [m]
     const Wpx = (2 * L + 2 * M) * S, Hpx = (2 * Wd + 2 * M) * S;
     const X = (x) => (x + L + M) * S, Y = (y) => (Wd + M - y) * S;
-    const card = h(`<div class="grid2" style="grid-template-columns: 1.25fr 1fr">
+    const card = h(`<div class="grid2 wide-left">
       <div class="card"><h2>カメラと打つ人の位置を教えてください</h2>
         <p class="desc">上から見たコートの図です。<b>① カメラを置いた場所</b>をコートの外側でクリックし、<b>② スマッシュを打つ人がいる半面</b>をクリックしてください。</p>
         <div id="pick"></div>
@@ -527,7 +527,7 @@ App.views.calib = {
       $(".pointlist", list).appendChild(row);
     }
     side.appendChild(list);
-    for (const w of r.warnings.filter((w) => !w.includes("再投影誤差") && !w.includes("推定から外しました"))) side.appendChild(h(`<div class="callout warn">${esc(w)}</div>`));
+    for (const w of r.warnings.filter((w) => !w.includes("再投影誤差") && !w.includes("推定から外しました"))) side.appendChild(h(`<div class="callout warn">${esc(calibWarnText(w))}</div>`));
     const save = h(`<div class="card"><div class="stack"></div>
       <label class="row small" style="margin-top:8px"><input type="checkbox" id="k1"> レンズのゆがみも補正する（超広角で撮った場合）</label>
       <div class="row" style="margin-top:12px"><button class="btn" id="back">← 点を直す</button><button class="btn primary" id="save" style="flex:1">保存して次へ →</button></div></div>`);

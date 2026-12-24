@@ -95,7 +95,7 @@ App.views.drill = {
     const sideHead = r.sides && r.sides.split === "left_right" ? "左の人 / 右の人" : "手前の人 / 奥の人";
     const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
     const card = h(`<div class="card"><h2>続いた打ち合い（${segs.length} 回）</h2>
-      <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。「打った側」は ${esc(sideHead)} の本数です。</p>
+      <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。「打った側」は ${esc(sideHead)} の本数です。${(r.stats || {}).n_streaks_joined ? `上のまとめは、打った瞬間の見落としで切れたとみられる ${r.stats.n_streaks_joined} か所をつないで数えるので、回数が違います。` : ""}</p>
       <div class="seg" id="sort" style="margin-bottom:8px"><button data-v="time">時刻の順</button><button data-v="n">本数の多い順</button></div>
       <div style="overflow:auto;max-height:60vh"><table class="tbl drill-tbl"><thead><tr><th>始まり</th><th class="r">本数</th>
         <th class="r">長さ</th><th class="r" title="${esc(sideHead)}">打った側</th><th>終わり方</th></tr></thead><tbody></tbody></table></div>

@@ -296,7 +296,7 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         for v in ("clip", "calib", "plane"):
             c.js(f"go('{v}')")
             time.sleep(1.5)
-            w.step(f"{v} の画面", c.js("document.querySelector('#content').children.length > 0"))
+            w.step(f"{v} の画面", c.js("document.querySelector('#content').innerText.trim().length > 0"))
             if v == "calib":
                 w.shot("calib_done")
         c.js("go('analyze')")
@@ -428,10 +428,12 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         w.menu("まとめて解析")
         w.step("まとめて解析の画面に 3 本", w.wait("App.current === 'queue' && "
                                                  "document.querySelectorAll('#content tbody tr').length === 3", 15))
+        w.step("最初はどれも選ばれていない", c.js("document.querySelectorAll('#content tbody input:checked').length === 0"))
+        w.step("「まだのものを全部選ぶ」", w.click("まだのものを全部選ぶ"))
         w.shot("queue")
         t0 = time.time()
         prev = w.task_id()
-        w.step("「選んだ動画を順に解析する」", w.click("選んだ動画を順に解析する"))
+        w.step("「選んだ 3 本を順に解析する」", w.click("選んだ 3 本を順に解析する"))
         w.wait(f"Task.id && Task.id !== {json.dumps(prev)}", 30)
         qid = w.task_id()
         w.step("1 本目の基礎打ちの解析が終わる", _wait_file(work / "drills" / "drill_1" / "drill_detect.json", 600))
@@ -445,7 +447,8 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         drills = [(work / "drills" / f"drill_{i + 1}" / "drill_detect.json").exists() for i in range(3)]
         w.step("止めた所までが済み・残りはまだ", drills[0] and not drills[2] and bool(todo) and todo[2],
                f"基礎打ちの解析 済み {drills}、選べる（まだ）{todo}")
-        w.step("もう一度押して続きから", w.click("選んだ動画を順に解析する"))
+        w.click("まだのものを全部選ぶ")
+        w.step("もう一度押して続きから", w.click("本を順に解析する"))
         st = w.wait_task(qid, 1800)
         time.sleep(2.0)
         c.js("go('queue')")

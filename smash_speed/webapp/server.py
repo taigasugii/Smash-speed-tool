@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import uuid
+import zlib
 import webbrowser
 from collections import OrderedDict
 from pathlib import Path
@@ -399,6 +400,36 @@ def open_path():
 # =============================================================================
 # 動画
 # =============================================================================
+PROBE_CACHE_FILES = 40   # とっておく動画の情報の数
+
+
+def _probe_cached(path: str, fps: float | None) -> VideoMeta:
+    """``probe`` の結果を ``web_cache`` に残し、同じ動画（大きさ・更新日時・撮影 fps が同じ）は次からすぐ開く。
+
+    全コマの時刻を集めるのに、長い 4K の動画では 10 秒ほどかかるため。使えないファイルは作り直す。
+    """
+    f, st = Path(path), Path(path).stat()
+    key = f"{zlib.crc32(str(f.resolve()).lower().encode()):08x}_{st.st_size}_{st.st_mtime_ns}_{fps or 0:g}"
+    d = out_root() / "web_cache"
+    c = d / f"probe_{key}.json"
+    try:
+        v = json.loads(c.read_text(encoding="utf-8"))
+        return VideoMeta(**{**v, "path": str(f), "timestamps": np.array(v["timestamps"], dtype=float)})
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    meta = probe(path, fps)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = c.with_suffix(".tmp")
+        tmp.write_text(json.dumps(meta.to_dict(), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(c)
+        for old in sorted(d.glob("probe_*.json"), key=lambda x: x.stat().st_mtime)[:-PROBE_CACHE_FILES]:
+            old.unlink()
+    except OSError:
+        pass    # 書けない所（読み取り専用など）でも、動画は開ける
+    return meta
+
+
 @app.post("/api/video")
 def open_video():
     b = body()
@@ -408,7 +439,7 @@ def open_video():
     fps = b.get("capture_fps", S.state.get("capture_fps"))
     fps = float(fps) if fps not in (None, "", 0) else None
     try:
-        meta = probe(path, fps)
+        meta = _probe_cached(path, fps)
     except Exception as e:  # noqa: BLE001
         return err(f"動画を読み込めませんでした: {e}")
     with S.lock:

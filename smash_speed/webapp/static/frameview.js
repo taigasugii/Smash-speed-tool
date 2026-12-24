@@ -179,8 +179,39 @@ class FrameView {
       }
       this.redraw();
     });
+    this._bindTouch(pos);
     window.addEventListener("keydown", (e) => { if (e.code === "Space" && this.el.isConnected && e.target.tagName !== "INPUT") { this.spaceDown = true; e.preventDefault(); } });
     window.addEventListener("keyup", (e) => { if (e.code === "Space") this.spaceDown = false; });
+  }
+
+  // スマホ：2 本指で拡大・移動、範囲を囲む時だけ 1 本指でなぞる（1 本指の軽いタップは、ブラウザがクリックとして送ってくる）
+  _bindTouch(pos) {
+    const c = this.canvas;
+    let pinch = null;
+    const two = (e) => { const [a, b] = [pos(e.touches[0]), pos(e.touches[1])]; return [Math.hypot(a[0] - b[0], a[1] - b[1]), (a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+    c.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) { e.preventDefault(); pinch = two(e); this.dragStart = null; this.mouse = null; }
+      else if (this.mode === "rect") { e.preventDefault(); this.dragStart = this.mouse = pos(e.touches[0]); }
+    }, { passive: false });
+    c.addEventListener("touchmove", (e) => {
+      if (pinch && e.touches.length === 2) {
+        e.preventDefault();
+        const [d, x, y] = two(e), [d0, x0, y0] = pinch;
+        this.zoomAt(d / Math.max(1, d0), x0, y0);
+        this.cx = (this.cx ?? this.W / 2) - (x - x0) / this.scale; this.cy = (this.cy ?? this.H / 2) - (y - y0) / this.scale;
+        this._clamp(); this.redraw();
+        pinch = [d, x, y];
+      } else if (this.mode === "rect" && this.dragStart) { e.preventDefault(); this.mouse = pos(e.touches[0]); this.redraw(); }
+    }, { passive: false });
+    c.addEventListener("touchend", (e) => {
+      if (pinch) { if (e.touches.length < 2) pinch = null; e.preventDefault(); return; }
+      if (this.mode !== "rect" || !this.dragStart) return;
+      e.preventDefault();
+      const t = e.changedTouches[0];   // 離した所で、マウスを離したときと同じ処理をする
+      window.dispatchEvent(new MouseEvent("mouseup", { clientX: t.clientX, clientY: t.clientY, button: 0 }));
+      this.mouse = null; this.redraw();
+    }, { passive: false });
+    c.addEventListener("touchcancel", () => { pinch = null; this.dragStart = null; this.redraw(); });
   }
 }
 
@@ -240,6 +271,8 @@ class Timeline {
     this.canvas.addEventListener("mousedown", (e) => { drag = true; seekAt(e); });
     window.addEventListener("mousemove", (e) => drag && seekAt(e));
     window.addEventListener("mouseup", () => drag = false);
+    // スマホ：時間軸の上を指でなぞって動かす
+    for (const ev of ["touchstart", "touchmove"]) this.canvas.addEventListener(ev, (e) => { e.preventDefault(); seekAt(e.touches[0]); }, { passive: false });
     this.keyh = (e) => {
       if (!this.el.isConnected || e.target.tagName === "INPUT" || this.opt.keys === false) return;
       if (e.key === "ArrowRight") { this.step(e.shiftKey ? "1s" : "1"); e.preventDefault(); }
