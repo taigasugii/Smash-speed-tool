@@ -72,6 +72,7 @@ class RuleThresholds:
     push_fast_mps: float = 30.0       # ネットの近く（push_net_m より近い）・高い打点（push_high_m 以上）で打つプッシュの速さの上限
     push_net_m: float = 2.3
     push_high_m: float = 1.6
+    push_fast_land_m: float = 6.25    # 速いプッシュの落ちる深さの上限（エンドラインの近くまで伸びる速い球はドライブ）
     # サーブらしさ（打点は腰より下・上向き。当てはめの誤差の分だけ広くとる）
     serve_max_z_m: float = 1.5
     serve_min_elev_deg: float = 0.0
@@ -141,7 +142,8 @@ def classify_features(f: ShotFeatures, th: RuleThresholds | None = None) -> str:
 
 def _flat_type(f: ShotFeatures, th: RuleThresholds) -> str:
     """平らな球：ネットの近くから上げずに打てばプッシュ、コートの中ほどから・上向きに打てばドライブ（遅くても）。"""
-    at_net = f.hit_depth_m <= th.push_net_m and f.hit_z_m >= th.push_high_m
+    land = f.land_depth_m if np.isfinite(f.land_depth_m) else 0.0
+    at_net = f.hit_depth_m <= th.push_net_m and f.hit_z_m >= th.push_high_m and land <= th.push_fast_land_m
     if (f.hit_depth_m <= th.push_depth_m and f.elevation_deg <= th.push_elev_deg
             and f.speed_mps < (th.push_fast_mps if at_net else th.drive_speed_mps)):
         return "push"

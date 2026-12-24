@@ -77,6 +77,7 @@ def test_flat_shots_are_drive_or_push():
     assert classify_features(ShotFeatures(17.0, 15.0, 0.9, 3.5, 2.0, 1.8, 3.5)) == "drive"
     assert classify_features(ShotFeatures(27.0, 1.0, 2.2, 4.0, 2.2, 1.9, 4.5)) == "drive"
     assert classify_features(ShotFeatures(25.0, 0.0, 2.1, 1.7, 2.1, 1.9, 5.6)) == "push"
+    assert classify_features(ShotFeatures(26.3, 6.1, 1.8, 1.85, 1.93, 1.84, 6.5)) == "drive"   # エンドラインの近くまで伸びる
     assert classify_features(ShotFeatures(28.0, 20.0, 2.1, 5.5, 5.0, 4.5, 5.6)) == "clear"
 
 
