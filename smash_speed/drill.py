@@ -28,7 +28,7 @@ from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, ShotList
                                    detect_all, hit_onsets, load_detections, one_per_frame, recorded_at, select_tracks,
                                    tracknet_detections, tracknet_hint)
 from smash_speed.synth_drill import DrillOptions
-from smash_speed.video_io import probe
+from smash_speed.video_io import check_video, probe
 
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
@@ -318,6 +318,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     out = Path(o.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     meta = probe(o.video, o.capture_fps, cfg)
+    check_video(meta, progress)
     lap("probe")
     onsets = hit_onsets(meta, cfg, out, o.audio, o.start_s, o.end_s) if o.use_audio else None
     if onsets is not None:
@@ -361,7 +362,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     lap("hits")
     t_lo = float(det.timestamp.min())
     minutes = max((float(det.timestamp.max()) - t_lo) / 60.0, 1e-9)
-    info = {"video": str(o.video), "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
+    info = {"video": str(o.video), "video_warnings": meta.warnings, "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
             "n_visible": n_vis, "n_tracks": int(tab.selected.sum()), "n_onsets": None if onsets is None else len(onsets),
             "n_hits": len(hits), "hits_per_min": round(len(hits) / minutes, 2),
             "detector": "tracknet" if tracknet is not None else ("detections" if det_path is not None else "baseline"),

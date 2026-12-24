@@ -40,7 +40,7 @@ from smash_speed.physics import (
     speed_metrics,
 )
 from smash_speed.repro import run_metadata, set_seed
-from smash_speed.video_io import VideoMeta, VideoReader, extract_audio, load_wav, probe
+from smash_speed.video_io import VideoMeta, VideoReader, check_video, extract_audio, load_wav, probe
 
 
 @dataclass
@@ -243,6 +243,8 @@ def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
 
     # --- 動画・カメラ
     meta = probe(o.video, o.capture_fps, cfg)
+    check_video(meta)
+    log += meta.warnings
     meta.save(out / "video_meta.json")
     camera, _ = load_calibration(o.calib)
     camera = _camera_for_video(camera, meta)
