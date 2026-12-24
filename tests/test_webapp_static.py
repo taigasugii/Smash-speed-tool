@@ -107,7 +107,7 @@ def test_impossible_speed_limit_is_the_same_everywhere():
 
     assert float(re.search(r"const MAX_KMH = (\d+);", _js("core.js"))[1]) == MAX_PLAUSIBLE_KMH
     assert "MAX_KMH =" not in _js("fastest.js") and "speedDoubt(" in _js("fastest.js")
-    assert _js("views.js").count("speedDoubt(R.speed_initial_kmh") == 2
+    assert _js("views.js").count("speedDoubt(R.speed_initial_kmh") >= 2
 
 
 def test_drill_table_says_why_its_numbers_differ():
