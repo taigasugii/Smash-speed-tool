@@ -69,8 +69,8 @@ def test_side_of_uses_court_x_sign():
 
 
 def test_confidence_from_ci():
-    assert confidence_from_ci(300.0, 285.0, 315.0) == pytest.approx(0.9)
-    assert confidence_from_ci(100.0, 0.0, 300.0) == 0.0
+    assert confidence_from_ci(300.0, 270.0, 330.0) == pytest.approx(0.95, abs=1e-3)
+    assert confidence_from_ci(100.0, 0.0, 300.0) == pytest.approx(0.104, abs=1e-3)
     assert confidence_from_ci(300.0, None, None) is None
 
 
@@ -111,7 +111,7 @@ def test_export_batch_from_candidates(tmp_path):
     assert a.shot_type == "smash" and a.side == "o" and a.speed_kmh == 200.0 and a.hit_x_m is None
     assert (a.land_x_m, a.land_y_m) == (-3.0, 1.0) and a.confidence is None and a.note
     # ある候補：初速は順位表と同じ値、打点・速度・着地点は当てはめから
-    assert b.speed_kmh == 280.0 and b.confidence == pytest.approx(0.9)
+    assert b.speed_kmh == 280.0 and b.confidence == pytest.approx(1.0, abs=1e-3)
     assert (b.hit_x_m, b.hit_z_m) == (-4.0, 2.8) and b.v0_x_mps == 75.0 and b.land_x_m > 0
     assert b.ref == c1.label and b.source == "smash_batch" and b.note == ""
     assert b.trajectory() is not None

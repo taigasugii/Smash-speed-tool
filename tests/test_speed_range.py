@@ -86,3 +86,18 @@ def test_smash_range_covers_realistic_errors_and_keeps_the_speed():
     assert not narrow[0] <= 80.0 <= narrow[1] and lo <= 80.0 <= hi
     fit.speed0_ci = None
     assert widen_ci(fit, obs, phys) is None and fit.speed0_ci is None        # 範囲が出ない当てはめには付けない
+
+
+def test_low_confidence_speeds_do_not_become_the_maximum():
+    from smash_speed.rally_stats import type_table
+    from smash_speed.shots import Shot
+    from smash_speed.speed_range import reliable
+
+    def shot(v, c):
+        return Shot(t_hit_s=0.0, side="h", shot_type="smash", speed_kmh=v, confidence=c)
+
+    good = [shot(250.0, 0.6), shot(270.0, None)]
+    r = type_table([*good, shot(480.0, 0.2), shot(None, 0.9)])["smash"]
+    assert (r["n"], r["n_speed"], r["n_low_confidence"], r["mean_kmh"], r["max_kmh"]) == (4, 3, 1, 260.0, 270.0)
+    assert reliable([shot(480.0, 0.2)])[0].speed_kmh == 480.0        # どれも低いときは、ある分で出す
+    assert reliable([]) == []

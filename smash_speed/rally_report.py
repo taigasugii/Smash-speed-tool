@@ -37,6 +37,7 @@ from smash_speed.rally_stats import END_REASON_LABELS, landing_svg, landing_type
 from smash_speed.session_change import consistency_section
 from smash_speed.shot_patterns import patterns_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
+from smash_speed.speed_range import reliable
 
 REPORT_FILE = "report.html"
 SHOT_LIST_FILE = "shot_list.json"   # shot_list.SHOT_LIST_FILE と同じ（読み込みの循環を避けて、ここにも書く）
@@ -253,6 +254,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     share_bars = bars_html([(v["label"], v["share"] or 0.0, f"{v['n']} 本（{100 * (v['share'] or 0):.0f}%）")
                           for _, v in known])
     unknown = types.get("unknown", {}).get("n", 0)
+    n_low = sum(v.get("n_low_confidence", 0) for _, v in known)
     speed_rows = [[v["label"], str(v["n"]), _f(v["mean_kmh"]), _f(v["max_kmh"])] for _, v in known]
     side_rows = []
     for side in ("h", "o"):
@@ -268,7 +270,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     wins = "、".join(f"{SIDE_NAMES[k]} {n}" for k, n in sorted(st["points_won"].items()))
 
     land = "".join(f"<div>{landing_svg(shots, court, columns=1, types=[k])}</div>" for k in landing_types(shots))
-    top10 = sorted((s for s in shots if s.speed_kmh is not None), key=lambda s: -s.speed_kmh)[:10]
+    top10 = sorted(reliable(shots), key=lambda s: -s.speed_kmh)[:10]
     top_rows = [[f"{s.t_hit_s:.2f}", SHOT_TYPE_LABELS[s.shot_type], _f(s.speed_kmh),
                  f"{s.rally_id or '—'}・{s.index_in_rally or '—'}", SIDE_NAMES.get(s.side, s.side)] for s in top10]
     rally_rows = [[str(r.rally_id), f"{r.t_start_s:.1f}", str(r.n_shots),
@@ -288,6 +290,8 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
         + (f'<details><summary>打った側ごと</summary>'
            + _table(["打った側", "種類", "本数", "平均 km/h", "最高 km/h"], side_rows, {2, 3, 4}) + '</details>'
            if side_rows else "")
+        + (f'<p class="note">初速の確かさが低いショット {n_low} 本は、平均と最高に入れていません（大きく外れた 1 本が最高になるのを防ぐため）。</p>'
+           if n_low else "")
         + '</section>',
     ]
     if hist_bars:

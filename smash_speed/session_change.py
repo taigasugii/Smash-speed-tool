@@ -25,12 +25,12 @@ from typing import Any, Iterable
 import numpy as np
 
 from smash_speed.shots import SHOT_TYPE_LABELS, Shot
+from smash_speed.speed_range import MIN_CONFIDENCE
 
 MIN_N = 15               # 始めと終わりを比べる、いちばん少ない数（3 分の 1 ずつで 5）
 MIN_SPREAD_N = 8         # ばらつきを出す、いちばん少ない数
 MIN_STREAK_INTERVALS = 3  # 打ち合いの平均のテンポに使う、いちばん少ない間の数
 MAX_KMH = 450.0          # これより速い初速は当てはめの失敗とみなし、数えない（``batch.MAX_PLAUSIBLE_KMH`` と同じ）
-MIN_CONFIDENCE = 0.4     # 初速の確かさ（``speed_range``）がこれより低いものは、あてにならないので数えない
 TRIM = 0.2
 FAMILY_ALPHA = 0.05      # 1 つのレポートの比べ全部で、まちがって「変わった」と言う割合の上限
 SAME_FRAC = 0.05         # 見分けられる差が値のこの割合より小さいときだけ「あまり変わらない」と言い切る

@@ -28,6 +28,7 @@ import numpy as np
 
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, read_rallies,
                                read_shots, shots_of)
+from smash_speed.speed_range import reliable
 
 STATS_FILE = "stats.json"
 LANDING_FILE = "landing.svg"
@@ -49,8 +50,9 @@ def _summary(values: Iterable[float | None]) -> dict[str, Any]:
 
 
 def _speeds(shots: list[Shot]) -> dict[str, Any]:
-    v = [s.speed_kmh for s in shots if s.speed_kmh is not None]
-    return {"n_speed": len(v), "mean_kmh": round(float(np.mean(v)), 1) if v else None,
+    v = [s.speed_kmh for s in reliable(shots)]
+    n = sum(s.speed_kmh is not None for s in shots)
+    return {"n_speed": n, "n_low_confidence": n - len(v), "mean_kmh": round(float(np.mean(v)), 1) if v else None,
             "max_kmh": round(float(np.max(v)), 1) if v else None}
 
 

@@ -36,6 +36,7 @@ MAX_FACTOR = 3.0           # 範囲が「1/3 倍〜3 倍」より広いときは
 # 1 本のスマッシュの解析（``widen_ci``）で足す、当てはめに入っていない誤差（標準偏差）
 AV_SYNC_S = 0.005          # 音と映像のずれ [s]
 VT_REL = 0.03              # シャトルの落ちる速さ（0.2 / 6.7 m/s）
+MIN_CONFIDENCE = 0.4       # 確かさがこれより低い初速は、平均・最高に入れない（画面の「低い」と同じ）
 NEAR = 0.10                # 確かさ：本当の初速が、出した値のこの割合の中にある見込み
 
 
@@ -77,6 +78,15 @@ def fit_range(fit, obs, phys) -> tuple[float | None, float | None, float] | None
         return None
     s = relative_sigma(fit.speed0, fit.speed0_sd_fit, dist, fit.rms_px, ph.k, float(obs.camera.width))
     return (*(range_of(fit.speed0, s) or (None, None)), confidence_of(s))
+
+
+def reliable(shots: list) -> list:
+    """平均・最高の初速に使うショット：初速があって、確かさが低くないもの。どれも低いときは、初速のあるもの全部。
+
+    最高は、ずれの大きい 1 本を拾いやすい。確かさのないもの（手で入れた値など）はそのまま使う。
+    """
+    v = [s for s in shots if s.speed_kmh is not None and math.isfinite(s.speed_kmh)]
+    return [s for s in v if s.confidence is None or s.confidence >= MIN_CONFIDENCE] or v
 
 
 def widen_ci(fit, obs, phys) -> tuple[float, float] | None:
