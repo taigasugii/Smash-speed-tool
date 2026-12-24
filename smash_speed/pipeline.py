@@ -39,8 +39,8 @@ from smash_speed.physics import (
     FitOptions, FitResult, Observations, PhysicsParams, finite_difference_speeds, fit_trajectory, simulate,
     speed_metrics,
 )
-from smash_speed.repro import run_metadata, set_seed
 from smash_speed.speed_range import widen_ci
+from smash_speed.repro import run_metadata, set_seed
 from smash_speed.video_io import VideoMeta, VideoReader, extract_audio, load_wav, probe
 
 

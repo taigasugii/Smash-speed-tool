@@ -63,10 +63,10 @@ from smash_speed.fit_batch import gate_session
 from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_map, abandon_pool, fit_shots, iter_done,
                                   joint_job, pool_active, pool_executor, resolve_backend, shot_fits_to_shots, worker_env,
                                   worker_pool)
+from smash_speed.speed_range import reliable
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                write_shots)
-from smash_speed.speed_range import reliable
 from smash_speed.video_io import VideoMeta, extract_audio, load_wav, probe
 
 SHOT_LIST_FILE = "shot_list.json"
