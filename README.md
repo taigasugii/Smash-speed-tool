@@ -1153,7 +1153,8 @@ smash_speed/
   camera.py             カメラモデル（投影・視線）
   calibration/          推定（DLT・焦点距離探索 + LM）、GUI、保存
   video_io.py           ffprobe・タイムスタンプ・区間の切り出し・音声
-  detection/            ベースライン検出、TrackNetV3 ラッパー
+  detection/            ベースライン検出、TrackNetV3 ラッパー、動画を区間に分けて同時に読む所（fast_read.py）
+  run_ahead.py          用意 → モデル → 後始末を重ねて進める（GPU を待たせない）
   events.py             打点（音声・交点・打者の位置・最初の検出）と着地
   geometry.py           飛行平面・三角測量
   physics.py            運動方程式・フィッティング・信頼区間・速度指標
