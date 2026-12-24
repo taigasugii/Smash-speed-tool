@@ -272,6 +272,7 @@ class Timeline {
         <span class="time">0.000 s</span>
         <button class="btn sm" data-d="-1s">« 1秒</button><button class="btn sm" data-d="-1">‹ 1コマ</button>
         <button class="btn sm primary" data-play>▶ 再生</button>
+        <button class="btn sm" data-slow title="4 分の 1 の速さで再生します">ゆっくり</button>
         <button class="btn sm" data-d="1">1コマ ›</button><button class="btn sm" data-d="1s">1秒 »</button>
         <span class="spacer" style="flex:1"></span>
         <span class="muted small keyhint"><span class="kbd">←</span><span class="kbd">→</span> 1コマ　<span class="kbd">Shift</span>+<span class="kbd">←</span><span class="kbd">→</span> 1秒</span>
@@ -284,6 +285,8 @@ class Timeline {
     this.t = 0; this.playing = false;
     $$("[data-d]", this.el).forEach((b) => b.onclick = () => this.step(b.dataset.d));
     $("[data-play]", this.el).onclick = () => this.togglePlay();
+    this.rate = 1;              // 再生の速さ
+    $("[data-slow]", this.el).onclick = (e) => { this.rate = this.rate === 1 ? 0.25 : 1; e.target.classList.toggle("on", this.rate !== 1); };
     this.drag = null;           // なぞっている時間軸
     const seekAt = (e) => {
       const r = this.drag.getBoundingClientRect(), x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
@@ -327,10 +330,16 @@ class Timeline {
     $("[data-play]", this.el).textContent = this.playing ? "■ 停止" : "▶ 再生";
     if (!this.playing) return;
     this.until = until;
+    // 動画の時刻を、時計に合わせて進める（コマの用意が間に合わないときは飛ばす。1 コマずつ進めると、混んでいる PC では遅く見える）
+    let t0, w0, rate, last = null;
     const tick = () => {
       if (!this.playing || !this.el.isConnected) return;
-      if (this.index >= App.meta.n_frames - 1 || (this.until !== null && this.t >= this.until)) { this.togglePlay(); return; }
-      this.step("1");
+      if (this.index >= App.meta.n_frames - 1 || (this.until !== null && this.index >= nearestFrame(this.until))) { this.togglePlay(); return; }
+      const now = performance.now();
+      if (this.t !== last || rate !== this.rate) { t0 = this.t; w0 = now; rate = this.rate; }     // 始めたとき・途中で動かしたとき
+      const t = t0 + (now - w0) / 1000 * rate;
+      this.seek(this.until !== null ? Math.min(t, this.until) : t);
+      last = this.t;
       setTimeout(tick, 1000 / Math.min(App.meta.fps, 30));
     };
     tick();

@@ -59,6 +59,15 @@ def test_stepping_back_reads_the_right_frames_once(client, tmp_path, monkeypatch
     assert _level(client, 31) == pytest.approx(155, abs=3) and _level(client, 0) == pytest.approx(0, abs=3)
 
 
+def test_skipping_ahead_reads_on_without_seeking(client, tmp_path, monkeypatch):
+    """再生でコマが飛んでも、読む位置を決め直さずに先へ進む（決め直すと 4K で 1 回 0.3 秒かかり、遅れたままになる）（N42）。"""
+    _open(client, _video(tmp_path / "a.mp4"))
+    assert _level(client, 2) == pytest.approx(10, abs=3)
+    monkeypatch.setattr(server, "seek_read", lambda *a: pytest.fail("読む位置を決め直した"))
+    for i in (5, 6, 14, 30):
+        assert _level(client, i) == pytest.approx(5 * i, abs=3)
+
+
 def test_every_frame_url_has_the_video_tag():
     from pathlib import Path
 

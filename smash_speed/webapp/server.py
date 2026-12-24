@@ -894,6 +894,7 @@ def open_video():
     return ok(meta=meta_dict(meta), calib=calib, state=S.state)
 
 
+FORWARD_FRAMES = 45      # これより近い先のコマへは、読む位置を決め直さずに読み飛ばす（4K で決め直し 1 回 0.3 秒、読み飛ばし 1 コマ 0.005 秒）
 BACK_FRAMES = 12         # 前のコマへ戻るとき、まとめて読んでおく数（1 コマずつ読む位置を決め直すと、4K では 1 コマ 0.4 秒かかる）
 
 
@@ -905,7 +906,9 @@ def _frame_jpeg(img: np.ndarray, w: int) -> bytes:
 
 def _read_frame(i: int, w: int) -> bytes | None:
     """コマ ``i`` を読む。すぐ前のコマへ戻るときは、その手前から順に読んで、間のコマも取っておく（``S.lock`` の中で呼ぶ）。"""
-    if i == S.pos + 1:
+    if 0 <= S.pos < i <= S.pos + FORWARD_FRAMES:
+        for _ in range(S.pos + 1, i):
+            S.cap.grab()
         good, img = S.cap.read()
         S.pos = i if good else -2
         return _frame_jpeg(img, w) if good else None
