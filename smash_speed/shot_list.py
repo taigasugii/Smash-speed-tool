@@ -66,7 +66,7 @@ from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_ma
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                write_shots)
-from smash_speed.video_io import VideoMeta, extract_audio, load_wav, probe
+from smash_speed.video_io import VideoMeta, check_video, extract_audio, load_wav, probe
 
 SHOT_LIST_FILE = "shot_list.json"
 DETECTIONS_FILE = "detections.csv"
@@ -718,6 +718,7 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     out = Path(o.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     meta = probe(o.video, o.capture_fps, cfg)
+    check_video(meta, progress)
     camera, _ = load_calibration(o.calib)
     camera = _camera_for_video(camera, meta)
     phys = PhysicsParams.from_config(cfg)
@@ -782,7 +783,7 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     info = {
         "video": str(Path(o.video).resolve()), "calib": str(Path(o.calib).resolve()), **provisional_fields(o.calib),
         "capture_fps": o.capture_fps, "fps": meta.capture_fps, "width": meta.width, "height": meta.height,
-        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "recorded_at": recorded_at(meta),
+        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "video_warnings": meta.warnings, "recorded_at": recorded_at(meta),
         "audio": str(Path(o.audio).resolve()) if o.audio else None,
         "detector": "tracknet" if tracknet is not None else ("file" if o.detections is not None else "baseline"),
         "detections": str(Path(det_path).resolve()) if det_path is not None else None,

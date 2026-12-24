@@ -37,6 +37,7 @@ from scipy.optimize import linear_sum_assignment
 
 from smash_speed.camera import Camera
 from smash_speed.geometry import floor_point
+from smash_speed.run_ahead import run_ahead
 
 PLAYERS_FILE = "players.csv"
 PLAYERS_PREVIEW_FILE = "players_preview.jpg"
@@ -179,7 +180,14 @@ class PersonDetector:
 
     def detect(self, img: np.ndarray) -> np.ndarray:
         x, r = letterbox(img, self.size)
-        raw = self.session.run(None, {self.input_name: x})[0][0]
+        return self.boxes(self.run(x), r)
+
+    def run(self, x: np.ndarray) -> np.ndarray:
+        """モデルの出力（``letterbox`` した画像 1 枚分）。"""
+        return self.session.run(None, {self.input_name: x})[0][0]
+
+    def boxes(self, raw: np.ndarray, r: float) -> np.ndarray:
+        """モデルの出力から人の枠を取り出す（``r`` は ``letterbox`` の縮めた率）。"""
         d = decode_yolox(raw, self.size)
         score = d[:, 4] * d[:, 5 + PERSON_CLASS]
         keep = score >= self.min_score
@@ -246,11 +254,21 @@ def detect_people(frames: Iterable[tuple[int, float, np.ndarray]], detector: Per
 
     ``appearance`` が真なら、枠の中の色（``box_appearance``）を ``app`` の列に 16 進の文字列で入れる。
     """
-    rows = []
-    for i, t, img in frames:
-        for x0, y0, x1, y1, s in detector.detect(img):
+    def rows_of(item: tuple[int, float, np.ndarray], boxes: np.ndarray) -> list[tuple]:
+        i, t, img = item
+        out = []
+        for x0, y0, x1, y1, s in boxes:
             row = (i, t, x0 / scale, y0 / scale, x1 / scale, y1 / scale, s)
-            rows.append(row + (encode_appearance(box_appearance(img, (x0, y0, x1, y1))),) if appearance else row)
+            out.append(row + (encode_appearance(box_appearance(img, (x0, y0, x1, y1))),) if appearance else row)
+        return out
+
+    if type(detector) is PersonDetector:
+        # 読み込み・縮小・枠の取り出しを先に・後から進める（順番と結果は同じ。4K の動画でおよそ半分の時間）
+        parts = run_ahead(frames, lambda it: letterbox(it[2], detector.size), lambda x: (detector.run(x[0]), x[1]),
+                          lambda it, y: rows_of(it, detector.boxes(*y)))
+    else:
+        parts = (rows_of(it, detector.detect(it[2])) for it in frames)
+    rows = [r for part in parts for r in part]
     return pd.DataFrame(rows, columns=["frame", "t", "x0", "y0", "x1", "y1", "score"] + (["app"] if appearance else []))
 
 
