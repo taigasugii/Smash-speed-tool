@@ -73,6 +73,7 @@ a { color: var(--primary); }
 .small { font-size: 12px; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .hidden { display: none !important; }
+.remote .pc-only { display: none; }
 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line-strong); background: #fff; cursor: pointer; font-weight: 600; white-space: nowrap; }
 .btn:hover { background: #f4f6f8; }

@@ -26,6 +26,27 @@ const api = {
   },
 };
 
+/** できたファイル・フォルダを開く。スマホなどからは、ファイルは新しいタブで見て、フォルダは開けないと伝える。 */
+async function openPath(p) {
+  if (!App.remote) {
+    const r = await api.post("/api/open", { path: p });
+    if (!r.ok) toast(r.error, "bad");
+    return;
+  }
+  const name = p.split(/[\\/]/).pop();
+  if (!/\.\w{2,4}$/.test(name)) return toast(`デスクトップの「${name}」フォルダに入れました`, "ok");
+  if (!window.open(fileUrl(p), "_blank")) toast(`できました（デスクトップの保存先の「${name}」）`, "ok");
+}
+
+/** 画面の表を、Excel でそのまま開ける CSV にして保存する。 */
+function saveCsv(name, rows) {
+  const q = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const url = URL.createObjectURL(new Blob(["\ufeff" + rows.map((r) => r.map(q).join(",")).join("\r\n") + "\r\n"], { type: "text/csv" }));
+  const a = document.body.appendChild(h(`<a class="hidden" download="${esc(name)}" href="${url}"></a>`));
+  a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1000);
+}
+
 // アプリ全体の状態（サーバーにも保存される）
 const App = {
   state: {},

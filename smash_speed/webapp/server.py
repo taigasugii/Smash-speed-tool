@@ -1513,14 +1513,7 @@ def home_status() -> dict[str, Any]:
         out["drill"] = {"done": True, "dir": str(dd), "n_hits": info.get("n_hits"),
                         "hits_per_min": info.get("hits_per_min"), "n_onsets": info.get("n_onsets"),
                         "duration_s": info.get("duration_s") or (float(S.meta.timestamps[-1]) if S.meta else None)}
-        hj = dd / "highlights" / "highlights.json"
-        if hj.exists():   # 基礎打ちの見どころ（K2）
-            try:
-                h = json.loads(hj.read_text(encoding="utf-8"))
-                out["drill"]["highlights"] = str(dd / "highlights" / (h.get("joined") or ""))
-                out["drill"]["n_highlights"] = len(h.get("clips") or [])
-            except (OSError, json.JSONDecodeError):
-                pass
+        out["drill"]["highlights"] = _drill_highlights(dd)
     sd = Path(_shots_dir_for_video())
     _settled(sd, SHOT_LIST_FILE)
     if (sd / SHOT_LIST_FILE).exists():
@@ -1994,6 +1987,16 @@ def _records(df: pd.DataFrame) -> list[dict[str, Any]]:
     return df.astype(object).where(df.notna(), None).to_dict("records")
 
 
+def _drill_highlights(dd: Path) -> str | None:
+    """基礎打ちの見どころの動画（K2。つないだ 1 本）。まだなければ None。"""
+    hd = dd / "highlights"
+    try:
+        joined = json.loads((hd / "highlights.json").read_text(encoding="utf-8")).get("joined")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return str(hd / joined) if joined and (hd / joined).is_file() else None
+
+
 @app.get("/api/drill")
 def drill_result():
     """開いている動画の基礎打ちの解析の結果。前の解析が残っていれば、それをそのまま返す（解析し直さない）。
@@ -2031,7 +2034,7 @@ def drill_result():
             sides = {}
     return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
-              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"))
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), highlights=_drill_highlights(d))
 
 
 @app.post("/api/drill/kind")

@@ -17,6 +17,7 @@ App.views.drill = {
     if (!r.ok || !r.done) return;
     this.renderSummary(el, r);
     this.renderTable(el, r);
+    this.renderExport(el, r);
   },
 
   leave() { this.unbindKeys(); },
@@ -116,6 +117,28 @@ App.views.drill = {
     }
     if (sided) $("#swap", card).onclick = () => this.swapSides();
     $("#report", card).onclick = () => window.open(`/report/drill?t=${Date.now()}`, "_blank");
+  },
+
+  // ---- 見どころの動画と、表の CSV
+  renderExport(el, r) {
+    const segs = r.segments || [];
+    if (!segs.length) return;
+    const names = this.sideNames(r), sided = segs.some((s) => s.n_h + s.n_o);
+    const card = h(`<div class="card"><h2>動画と表にして保存する</h2>
+      <p class="desc">見どころは、長く続いた打ち合いを、シャトルの通り道・打った印・続いた本数を重ねた動画にし、つないだ 1 本も作ります（1 回 1 分まで。4K で 3 回 2〜3 分）。</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><span class="small">長く続いた打ち合いの上位</span>
+        <select class="input" id="hln" style="width:auto"><option>1</option><option selected>3</option><option>5</option><option>10</option></select><span class="small">回</span>
+        <button class="btn" id="hlgo">見どころの動画を作る</button>${r.highlights ? '<button class="btn sm" id="hlopen">見どころを開く</button>' : ""}</div>
+      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm" id="csv">打ち合いの表を保存（Excel で開けます）</button></div></div>`);
+    el.appendChild(card);
+    $("#hlgo", card).onclick = () => Task.start("drill_highlights", { n: +$("#hln", card).value }, (okk) => {
+      toast(okk ? "見どころの動画を作りました" : "作れませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
+      Task.finished(okk, "drill");
+    }, "基礎打ちの見どころを書き出しています");
+    if (r.highlights) $("#hlopen", card).onclick = () => openPath(r.highlights);
+    $("#csv", card).onclick = () => saveCsv(`${App.meta.name.replace(/\.[^.]+$/, "")}_打ち合い.csv`, [
+      ["始まり（秒）", "終わり（秒）", "長さ（秒）", "本数", ...(sided ? [`${names.h}の本数`, `${names.o}の本数`] : []), "終わり方"],
+      ...segs.map((s) => [fmt(s.t_start, 2), fmt(s.t_end, 2), fmt(s.t_end - s.t_start, 2), s.n_hits, ...(sided ? [s.n_h, s.n_o] : []), s.end || "分からない"])]);
   },
 
   // ---- 続いた打ち合いの表（G4）。行を押すとその場面へ

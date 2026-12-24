@@ -192,8 +192,9 @@ def test_home_drill_highlights(tmp_path, monkeypatch):
     (dd / vq.DRILL_DONE).write_text(json.dumps({"n_hits": 3}), encoding="utf-8")
     (dd / "highlights" / "highlights.json").write_text(json.dumps({"joined": "highlights.mp4", "clips": [{}, {}, {}]}),
                                                      encoding="utf-8")
-    r = client.get("/api/home").get_json()
-    assert r["drill"]["n_highlights"] == 3 and r["drill"]["highlights"].endswith("highlights.mp4")
+    assert client.get("/api/home").get_json()["drill"]["highlights"] is None      # 動画そのものがなければ「開く」を出さない
+    (dd / "highlights" / "highlights.mp4").write_bytes(b"x")
+    assert client.get("/api/home").get_json()["drill"]["highlights"].endswith("highlights.mp4")
 
 
 def test_queue_uses_the_provisional_calibration_without_a_human_one(tmp_path):

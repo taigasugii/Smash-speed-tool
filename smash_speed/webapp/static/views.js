@@ -69,7 +69,7 @@ App.views.home = {
       if (App.current === "home") go("home");
     }, "基礎打ちの見どころを書き出しています");
     if ($("#hs-hlopen", card)) $("#hs-hlopen", card).onclick = () =>
-      api.post("/api/open", { path: D.highlights }).then((r) => r.ok || toast(r.error, "bad"));
+      openPath(D.highlights);
     $("#hs-calib", card).onclick = () => go("calib");
     $("#hs-shots", card).onclick = () => go("shots");
     $("#hs-report", card).onclick = () => window.open("/report/shots", "_blank");
@@ -471,7 +471,7 @@ App.views.result = {
     el.appendChild(q);
     const figs = [["image_fit", "画面上の当てはめ"], ["speed_time", "速さの変化"], ["trajectory", "飛んだ軌道（横・上から）"], ["overlay", "結果を描き込んだ動画"]].filter(([k]) => r.files[k]);
     const fc = h(`<div class="card" style="margin-top:16px"><div class="tabs"></div><div id="fig"></div>
-      <div class="row" style="margin-top:10px"><button class="btn sm" id="folder">結果のフォルダを開く</button><button class="btn sm" id="csv">CSV を開く</button><span class="spacer" style="flex:1"></span><button class="btn sm" onclick="go('list')">ほかの結果を見る</button></div></div>`);
+      <div class="row" style="margin-top:10px"><button class="btn sm pc-only" id="folder">結果のフォルダを開く</button><button class="btn sm" id="csv">CSV を開く</button><span class="spacer" style="flex:1"></span><button class="btn sm" onclick="go('list')">ほかの結果を見る</button></div></div>`);
     el.appendChild(fc);
     const show = (k) => {
       $$(".tabs button", fc).forEach((b) => b.classList.toggle("on", b.dataset.k === k));
@@ -479,8 +479,8 @@ App.views.result = {
     };
     for (const [k, l] of figs) { const b = h(`<button data-k="${k}">${l}</button>`); b.onclick = () => show(k); $(".tabs", fc).appendChild(b); }
     if (figs.length) show(figs[0][0]);
-    $("#folder", fc).onclick = () => api.post("/api/open", { path: r.dir });
-    $("#csv", fc).onclick = () => api.post("/api/open", { path: r.files.csv });
+    $("#folder", fc).onclick = () => openPath(r.dir);
+    $("#csv", fc).onclick = () => openPath(r.files.csv);
   },
 };
 
@@ -517,7 +517,7 @@ App.views.list = {
     await this.sessions(el);
     const r = await api.get("/api/results");
     const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">スマッシュ 1 本ずつの解析（${r.rows.length} 件）</h2>
-      <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm" id="open">出力フォルダを開く</button></div>
+      <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm pc-only" id="open">出力フォルダを開く</button></div>
       <div class="seg" id="srt" style="margin-bottom:8px"><button data-v="new">新しい順</button><button data-v="speed" title="ありえない速さのものは最後に並べます">速い順</button></div>
       <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th></tr></thead><tbody></tbody></table></div></div>`);
     el.appendChild(c);
@@ -539,8 +539,8 @@ App.views.list = {
       tb.appendChild(tr);
     }
     foldRows($("table", c), this, "smashes");
-    $("#sum", c).onclick = () => Task.start("summarize", {}, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/summary.csv" }), "集計表を作成");
-    $("#open", c).onclick = () => api.post("/api/open", { path: App.state.out_root });
+    $("#sum", c).onclick = () => Task.start("summarize", {}, (okk) => okk && openPath(App.state.out_root + "/summary.csv"), "集計表を作成");
+    $("#open", c).onclick = () => openPath(App.state.out_root);
   },
 };
 
@@ -575,7 +575,7 @@ App.views.tools = {
     $("#go", lowOpt).onclick = () => {
       if (!App.meta) return toast("先に動画を開いてください", "bad");
       const fps = $$("[data-f]", lowOpt).filter((c) => c.checked).map((c) => +c.dataset.f);
-      Task.start("lowfps", { fps, blur: $("#blur", lowOpt).checked, labels: App.state.low_labels }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/lowfps" }), "疑似低 fps 動画を作成");
+      Task.start("lowfps", { fps, blur: $("#blur", lowOpt).checked, labels: App.state.low_labels }, (okk) => okk && openPath(App.state.out_root + "/lowfps"), "疑似低 fps 動画を作成");
     };
 
     const val = h(`<div class="stack"><div class="row"><div class="field"><label>合成データの本数</label><input class="input num" id="n" value="100"></div><button class="btn" id="vs" style="margin-top:20px">合成データで検証（数分）</button></div></div>`);
@@ -583,16 +583,16 @@ App.views.tools = {
     val.appendChild(pathField("スピードガンなどの値（任意）", "val_ref", "file", { label: "CSV", pattern: "*.csv" }));
     const vd = h(`<button class="btn">実データで検証</button>`); val.appendChild(vd);
     card("精度検証", "fps ごとに初速の誤差を比べ、表・Bland–Altman 図を作ります。", val);
-    $("#vs", val).onclick = () => Task.start("validate_synthetic", { n: +$("#n", val).value }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/validation_synthetic" }), "精度検証（合成データ）");
-    vd.onclick = () => App.state.val_index ? Task.start("validate_dataset", { index: App.state.val_index, reference: App.state.val_ref }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/validation" }), "精度検証（実データ）") : toast("一覧 CSV を選んでください", "bad");
+    $("#vs", val).onclick = () => Task.start("validate_synthetic", { n: +$("#n", val).value }, (okk) => okk && openPath(App.state.out_root + "/validation_synthetic"), "精度検証（合成データ）");
+    vd.onclick = () => App.state.val_index ? Task.start("validate_dataset", { index: App.state.val_index, reference: App.state.val_ref }, (okk) => okk && openPath(App.state.out_root + "/validation"), "精度検証（実データ）") : toast("一覧 CSV を選んでください", "bad");
 
     const tn = h(`<div class="stack"></div>`);
     tn.appendChild(pathField("データ一覧 CSV", "exp_index", "file", { label: "CSV", pattern: "*.csv" }));
     const tnb = h(`<div class="row"><button class="btn">TrackNetV3 の形式で書き出す</button><button class="btn ghost">Colab 用ノートブックを開く</button></div>`); tn.appendChild(tnb);
     card("TrackNetV3 の学習データ", "ラベル付きの動画を撮影セッション単位で学習 / テストに分けて書き出します。学習は Google Colab で行います。", tn);
     const [b1, b2] = $$("button", tnb);
-    b1.onclick = () => App.state.exp_index ? Task.start("export_tracknet", { index: App.state.exp_index }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/tracknet_dataset" }), "学習データを書き出し") : toast("一覧 CSV を選んでください", "bad");
-    b2.onclick = async () => { const s = await api.get("/api/state"); api.post("/api/open", { path: s.project_root + "/notebooks" }); };
+    b1.onclick = () => App.state.exp_index ? Task.start("export_tracknet", { index: App.state.exp_index }, (okk) => okk && openPath(App.state.out_root + "/tracknet_dataset"), "学習データを書き出し") : toast("一覧 CSV を選んでください", "bad");
+    b2.onclick = async () => { const s = await api.get("/api/state"); openPath(s.project_root + "/notebooks"); };
   },
 };
 
@@ -612,7 +612,7 @@ App.views.settings = {
       ? `ほかに、スマホなどから送った動画が <b>${r.n_uploads} 本・${size(r.uploads)}</b> あります。いらなくなったら、フォルダを開いて動画を消してください（解析した結果は残りますが、動画がないと場面は見られません）。<br>
         <span class="muted small">場所：${esc(r.uploads_dir)}</span> ${App.remote ? "" : `<button class="btn sm" id="st-open">フォルダを開く</button>`}`
       : "";
-    if ($("#st-open", card)) $("#st-open", card).onclick = () => api.post("/api/open", { path: r.uploads_dir });
+    if ($("#st-open", card)) $("#st-open", card).onclick = () => openPath(r.uploads_dir);
     if (!r.n_audio) return;
     const b = card.appendChild(h(`<button class="btn sm" style="margin-top:10px">音のファイルを消す（${size(r.audio)}）</button>`));
     b.onclick = async () => {

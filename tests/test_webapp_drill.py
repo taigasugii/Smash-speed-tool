@@ -64,6 +64,20 @@ def test_drill_before_analysis_lists_kinds(web):
     assert not client.post("/api/drill/kind", json={"kind": "drive"}).get_json()["ok"]
 
 
+def test_drill_offers_the_highlights_once_made(web):
+    """見どころの動画は、できていれば基礎打ちの画面からも開ける。記録だけ残って動画がなければ出さない（N31）。"""
+    client, dd = web
+    _fake_drill(dd)
+    assert client.get("/api/drill").get_json()["highlights"] is None
+    hd = dd / "highlights"
+    hd.mkdir()
+    (hd / "highlights.json").write_text(json.dumps({"joined": "highlights.mp4", "clips": [{}]}), encoding="utf-8")
+    assert client.get("/api/drill").get_json()["highlights"] is None
+    (hd / "highlights.mp4").write_bytes(b"x")
+    p = client.get("/api/drill").get_json()["highlights"]
+    assert p.endswith("highlights.mp4") and client.get("/file", query_string={"path": p}).status_code == 200
+
+
 def test_drill_opens_previous_analysis_and_changes_kind(web):
     client, dd = web
     _fake_drill(dd)

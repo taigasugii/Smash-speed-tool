@@ -50,7 +50,7 @@ App.views.shots = {
           を <input class="input" id="htop" type="number" min="0" max="20" value="5" style="width:60px"> 本</label>
         <label class="row small">長いラリーを <input class="input" id="hral" type="number" min="0" max="10" value="0" style="width:60px"> 本</label>
         <button class="btn" id="hgo">見どころの動画を作る</button>
-        ${files.highlights ? '<button class="btn sm" id="hopen">見どころを開く</button><button class="btn sm ghost" id="hdir">フォルダを開く</button>' : ""}
+        ${files.highlights ? '<button class="btn sm" id="hopen">見どころを開く</button><button class="btn sm ghost pc-only" id="hdir">フォルダを開く</button>' : ""}
       </div>
       <p class="muted small" style="margin-top:6px">見どころは、打つ 1 秒前から 2 秒後までを 1 本ずつ切り出し、つないだ 1 本（highlights.mp4）も作ります。</p></div>`);
     if (!nSmash) $("#htype", card).value = "all";
@@ -68,7 +68,7 @@ App.views.shots = {
     $("#x0", card).oninput = upd;
     $("#x1", card).oninput = upd;
     upd();
-    const open = (p) => api.post("/api/open", { path: p }).then((r) => r.ok || toast(r.error, "bad"));
+    const open = openPath;
     $("#xgo", card).onclick = () => {
       const data = { mode: "video" };
       if (part) { data.start = +$("#x0", card).value; data.end = +$("#x1", card).value; }

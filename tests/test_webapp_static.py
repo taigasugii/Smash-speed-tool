@@ -145,3 +145,9 @@ def test_drill_scene_moves_to_the_next_rally_in_table_order():
     js = _js("drill.js")
     assert 'const order = $$("tbody tr", card).map((tr) => +tr.dataset.i)' in js
     assert js.count('id="prevseg"') == js.count('id="nextseg"') == 1
+
+
+def test_files_are_opened_through_one_door():
+    """ファイル・フォルダを開く所は ``openPath`` だけ（スマホからはデスクトップのアプリで開けないため。N31）。"""
+    for f in STATIC.glob("*.js"):
+        assert f.read_text(encoding="utf-8").count("/api/open") == (1 if f.name == "core.js" else 0), f.name
