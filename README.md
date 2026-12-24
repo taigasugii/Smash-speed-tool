@@ -84,8 +84,6 @@
 > PowerShell で `Activate.ps1` が「スクリプトの実行が無効」と言われる場合も、GUI（.bat）はそのまま使える。
 > コマンドを使うときは `smash-speed` の代わりに `.\.venv\Scripts\smash-speed.exe` と書けば有効化は不要。
 
----
-
 ### 解析できる動画
 
 MP4・MOV・MKV・AVI・TS など、ffmpeg で読める動画。コマの間隔が変わる動画（可変 fps）・縦向きや回転つき・音なし・60〜240 fps・HEVC も、
