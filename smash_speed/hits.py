@@ -282,7 +282,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               rally_gap_s: float = 3.0, min_lag_pairs: int = 3, lag_tol_s: float = 0.03, weak_scale: float = 0.8,
               audio_before_start: bool = True,
               players: pd.DataFrame | None = None, max_reach: float = 0.8, reach_window_s: float = 0.1,
-              same_side_s: float = 0.6, same_reach_s: float = 0.3, rally_both_sides: bool = True, **break_kw) -> list[Hit]:
+              same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -312,6 +312,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         same_reach_s: 片方の側の選手だけが届く所に続けて出た 2 本の間がこれより短ければ、同じ打球として
             確かでない方を捨てる [s]（相手の打球なら、シャトルがネットを越えるのに最短でもこれくらいかかる。
             選手の近くの別の物の軌道で届く側を間違えることがあるので、``same_side_s`` より短くする）
+        unseen_score: 片方の側の選手しか枠がないとき（打つ所が画面の外・追跡の見落とし）は、打球音とそろった軌道の変化が
+            これ以上の打球を、``max_reach`` より離れていても残す（枠のない側の人が打ったかもしれない）
+        far_score: 両側の枠があっても、打球音とそろった軌道の変化がこれ以上の打球は残す（選手の追跡の方が別の人・別の場所を
+            指していることがある）
         rally_both_sides: 偽なら、軌道の変化のない打球音は、前後どちらかにシャトルが見えていれば打球にする
             （基礎打ちの、続いた打ち合いの最初と最後の打球は、片側にシャトルが見えない）
         **break_kw: ``track_breaks`` に渡す
@@ -399,9 +403,11 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     if (players is not None and det is not None and len(players)
             and {"t", "side", "x0", "y0", "x1", "y1"} <= set(players.columns)):
         # 打った時刻にシャトルがどちらの選手にも届かない所にあれば打球ではない（飛んでいる途中の向きの変化・
-        # 隣のコートのシャトルなど）。シャトルが見えていなければ決められないので残す
+        # 隣のコートのシャトルなど）。シャトルが見えていなければ決められないので残す。打球音とそろったはっきりした向きの変化は、
+        # 選手の枠の方が欠けている・違う人を追っていることがあるので残す
         reach = player_reach(hits, det, players, reach_window_s)
-        keep = [i for i, r in enumerate(reach) if not r or min(r.values()) <= max_reach]
+        keep = [i for i, (h, r) in enumerate(zip(hits, reach)) if not r or min(r.values()) <= max_reach
+                or (h.method == "audio+track" and h.score >= (unseen_score if len(r) < 2 else far_score))]
         hits, reach = [hits[i] for i in keep], [reach[i] for i in keep]
         if same_side_s > 0:
             # 同じ選手だけが届く所に続けて出た 2 本は同じ打球（交互の決まりで側を割り振る前に除く）
