@@ -112,21 +112,25 @@ class OverlayData:
         camera = None
         calib = self.info.get("calib")
         if calib and Path(calib).is_file():
-            camera = _camera_for_video(load_calibration(calib)[0], self.meta).scaled(self.size[0] / self.meta.width)
-        self.camera = camera
+            camera = _camera_for_video(load_calibration(calib)[0], self.meta)
+        self.camera = camera     # 元の動画の大きさのまま（投影した点を ``to_out`` で書き出す大きさに直す）
         self.shots = sorted(read_shots(d / SHOTS_FILE), key=lambda s: s.t_hit_s)
         self.rallies = read_rallies(d / RALLIES_FILE) if (d / RALLIES_FILE).exists() else []
         det = pd.read_csv(d / DETECTIONS_FILE) if (d / DETECTIONS_FILE).exists() else pd.DataFrame()
         if len(det):
-            det = det[det.visible > 0].sort_values("timestamp")
+            det = det[(det.visible > 0) & det.x_px.notna() & det.y_px.notna()].sort_values("timestamp")
             self.det_t = det.timestamp.to_numpy(float)
-            self.det_uv = det[["x_px", "y_px"]].to_numpy(float) * (self.size[0] / self.meta.width)
+            self.det_uv = self.to_out(det[["x_px", "y_px"]].to_numpy(float))
             self.det_frame = det.frame.to_numpy(int)
         else:
             self.det_t, self.det_uv, self.det_frame = np.zeros(0), np.zeros((0, 2)), np.zeros(0, int)
         phys = PhysicsParams.from_config(cfg) if cfg else PhysicsParams()
         self.draws = [self._shot_draw(i, phys) for i in range(len(self.shots))]
         self.dt = 1.0 / self.meta.capture_fps
+
+    def to_out(self, uv: np.ndarray) -> np.ndarray:
+        """元の動画の画像の座標を、書き出す大きさの座標にする（``_to_out``）。"""
+        return _to_out(uv, self.meta, self.size)
 
     def _shot_draw(self, i: int, phys: PhysicsParams) -> _ShotDraw:
         s = self.shots[i]
@@ -141,23 +145,37 @@ class OverlayData:
                 tr = None
             if tr is not None:
                 keep = tr["t"] <= t_end + 1e-9
-                t, uv = tr["t"][keep], self.camera.project(tr["pos"][keep])
+                t, uv = tr["t"][keep], self.to_out(self.camera.project(tr["pos"][keep]))
                 ok = np.isfinite(uv).all(axis=1)
                 t, uv = t[ok], uv[ok]
             p = s.hit_point
             if p is not None:
-                a = self.camera.project(p)[0]
+                a = self.to_out(self.camera.project(p))[0]
                 if np.isfinite(a).all():
-                    anchor = (int(a[0]), int(a[1]))
+                    anchor = _px(a)
         if anchor is None and len(self.det_t):
             k = int(np.argmin(np.abs(self.det_t - s.t_hit_s)))
             if abs(self.det_t[k] - s.t_hit_s) < 0.2:
-                anchor = (int(self.det_uv[k, 0]), int(self.det_uv[k, 1]))
+                anchor = _px(self.det_uv[k])
         return _ShotDraw(s, float(t_end), t, uv, anchor)
 
 
 def _even(x: float) -> int:
     return max(2, int(round(x / 2.0)) * 2)
+
+
+def _to_out(uv: np.ndarray, meta: VideoMeta, size: tuple[int, int]) -> np.ndarray:
+    """元の動画の画像の座標 (N, 2) を、``size`` に縮めた画像の座標にする。
+
+    縦と横は別の倍率（偶数に丸めた分だけ違う）で、画素の中心どうしを合わせる（OpenCV の縮小と同じ）。
+    """
+    k = np.array([size[0] / meta.width, size[1] / meta.height])
+    return (np.asarray(uv, float) + 0.5) * k - 0.5
+
+
+def _px(p: np.ndarray) -> tuple[int, int]:
+    """描く位置（いちばん近い画素。切り捨てると左上へ平均 0.5 px ずれる）。"""
+    return int(round(float(p[0]))), int(round(float(p[1])))
 
 
 # =============================================================================
@@ -250,7 +268,7 @@ class Painter:
         if o.trajectory:
             for sd in d.draws:
                 if sd.shot.t_hit_s - 1e-6 <= t <= sd.t_end + 0.3 and len(sd.uv) >= 2:
-                    pts = sd.uv.astype(np.int32)
+                    pts = np.round(sd.uv).astype(np.int32)
                     color = TYPE_COLORS.get(sd.shot.shot_type, TYPE_COLORS["unknown"])
                     cv2.polylines(frame, [pts], False, color, self.thick, cv2.LINE_AA)
                     # 打ってから今までの部分は太く
@@ -262,10 +280,10 @@ class Painter:
             i1 = int(np.searchsorted(d.det_t, t + 1e-6, side="right"))
             n = i1 - i0
             for k in range(i0, i1):
-                p = (int(d.det_uv[k, 0]), int(d.det_uv[k, 1]))
+                p = _px(d.det_uv[k])
                 age = (k - i0 + 1) / max(n, 1)          # 新しい点ほど大きく
                 if k > i0 and d.det_frame[k] - d.det_frame[k - 1] <= 3:
-                    q = (int(d.det_uv[k - 1, 0]), int(d.det_uv[k - 1, 1]))
+                    q = _px(d.det_uv[k - 1])
                     cv2.line(frame, q, p, TRAIL_COLOR, max(1, int(self.thick * (0.5 + age))), cv2.LINE_AA)
                 cv2.circle(frame, p, max(2, int(self.thick * (1 + 2 * age))), TRAIL_COLOR, -1, cv2.LINE_AA)
         if o.labels:
@@ -350,21 +368,68 @@ class FrameWriter:
         return self.out
 
 
+def output_rate(meta: VideoMeta) -> tuple[float, float]:
+    """書き出す動画の fps と、書き出す 1 コマの間（実時間 [s]）。
+
+    ふつうは元の動画の fps（``fps_meta``）。コマの抜けた動画は ``fps_meta``（平均）が本当の fps より小さくなる
+    （30 fps で 120 コマ中 3 コマ抜けると 29.3）ので、コマの間の中央値から本当の fps を使う。
+    """
+    step = 1.0 / meta.capture_fps
+    dts = np.diff(np.asarray(meta.timestamps, float))
+    dts = dts[dts > 0]
+    if len(dts) >= 2:
+        med = float(np.median(dts))
+        if abs(med - step) > 0.01 * step:
+            return float(meta.time_scale / med), med
+    return float(meta.fps_meta), step
+
+
+def frame_plan(meta: VideoMeta, start_s: float | None, end_s: float | None) -> np.ndarray:
+    """書き出す 1 コマずつに使う元のフレームの番号。
+
+    書き出す動画は一定の fps（``output_rate``）なので、コマが抜けた・間の揺れる動画（可変 fps）をそのまま並べると、
+    抜けた所から後ろが早く出て音とずれる（30 fps で 3 コマ抜けると 50〜70 ms）。書き出すコマ j の時刻
+    （区間の始め + j × コマの間）にいちばん近い元のフレームを使い、抜けた所は近いコマをくり返す。
+    一定の fps の動画では、元のフレームを 1 枚ずつそのまま並べるのと同じ。
+    """
+    ts = meta.timestamps
+    i0 = 0 if start_s is None else int(np.searchsorted(ts, start_s))
+    i1 = len(ts) - 1 if end_s is None else int(np.searchsorted(ts, end_s, side="right")) - 1
+    if i1 < i0:
+        return np.zeros(0, int)
+    seg = ts[i0:i1 + 1]
+    step = output_rate(meta)[1]
+    n = int(round((seg[-1] - seg[0]) / step)) + 1
+    want = seg[0] + np.arange(n) * step
+    k = np.clip(np.searchsorted(seg, want), 1, max(1, len(seg) - 1))
+    k = np.where(np.abs(seg[k - 1] - want) <= np.abs(seg[np.minimum(k, len(seg) - 1)] - want), k - 1, k)
+    return i0 + np.minimum(k, len(seg) - 1)
+
+
 def render_range(data: OverlayData, painter: Painter, writer: FrameWriter, start_s: float | None,
                  end_s: float | None, caption: str | None = None,
                  progress: Callable[[int, int], None] | None = None) -> int:
-    """区間 [start_s, end_s] のフレームを読み、描いて書く。書いたフレームの数を返す。"""
-    ts = data.meta.timestamps
-    i0 = 0 if start_s is None else int(np.searchsorted(ts, start_s))
-    i1 = len(ts) - 1 if end_s is None else int(np.searchsorted(ts, end_s, side="right")) - 1
-    total = max(0, i1 - i0 + 1)
+    """区間 [start_s, end_s] のフレームを読み、描いて書く（``frame_plan`` の順）。書いたフレームの数を返す。"""
+    plan = frame_plan(data.meta, start_s, end_s)
+    total = len(plan)
     n = 0
+    if not total:
+        return 0
+    want = iter(plan)
+    nxt = next(want)
     with VideoReader(data.meta, scale=data.scale) as rd:
-        for _, t, frame in rd.iter_range(start_s, end_s):
-            writer.write(painter.paint(frame, t, caption))
-            n += 1
-            if progress is not None and (n % 30 == 0 or n == total):
-                progress(n, total)
+        for i, t, frame in rd.iter_range(start_s, end_s):
+            painted = None
+            while nxt == i:      # 抜けた所の後ろでは同じコマを何回か書く
+                if painted is None:
+                    painted = painter.paint(frame, t, caption)
+                writer.write(painted)
+                n += 1
+                if progress is not None and (n % 30 == 0 or n == total):
+                    progress(n, total)
+                nxt = next(want, -1)
+            if nxt < 0:
+                break
     return n
 
 
@@ -374,11 +439,11 @@ def _audio_window(data: OverlayData, start_s: float | None, end_s: float | None,
     m = data.meta
     if not want or not m.has_audio or abs(m.time_scale - 1.0) > 0.01:
         return None
-    ts = m.timestamps
-    i0 = 0 if start_s is None else int(np.searchsorted(ts, start_s))
-    i1 = len(ts) - 1 if end_s is None else int(np.searchsorted(ts, end_s, side="right")) - 1
-    a0 = float(ts[i0]) / m.time_scale
-    return Path(m.path), a0, max(0.0, (i1 - i0 + 1) / m.fps_meta)
+    plan = frame_plan(m, start_s, end_s)
+    if not len(plan):
+        return None
+    a0 = float(m.timestamps[plan[0]]) / m.time_scale
+    return Path(m.path), a0, len(plan) / output_rate(m)[0]
 
 
 def _progress_printer(progress: Callable[[str], None], what: str) -> Callable[[int, int], None]:
@@ -397,7 +462,7 @@ def render_overlay(o: OverlayOptions, cfg: dict[str, Any] | None = None, progres
     """ショットの一覧の結果を重ねた動画を書き出し、そのパスを返す。"""
     data = data or OverlayData(o.shots_dir, o.video, o.height, cfg)
     out = Path(o.out) if o.out else Path(o.shots_dir) / OVERLAY_FILE
-    w = FrameWriter(out, data.size, data.meta.fps_meta, cfg, _audio_window(data, o.start_s, o.end_s, o.audio),
+    w = FrameWriter(out, data.size, output_rate(data.meta)[0], cfg, _audio_window(data, o.start_s, o.end_s, o.audio),
                     o.crf, use_ffmpeg)
     try:
         n = render_range(data, Painter(data, o.draw), w, o.start_s, o.end_s,
@@ -498,7 +563,7 @@ def write_highlights(o: HighlightOptions, cfg: dict[str, Any] | None = None, pro
     for k, h in enumerate(hl, 1):
         h.end_s = min(h.end_s, end)
         name = f"{k:02d}_{h.kind}_{h.rank}.mp4"
-        w = FrameWriter(out / name, data.size, data.meta.fps_meta, cfg,
+        w = FrameWriter(out / name, data.size, output_rate(data.meta)[0], cfg,
                         _audio_window(data, h.start_s, h.end_s, o.audio), o.crf, use_ffmpeg)
         try:
             render_range(data, painter, w, h.start_s, h.end_s, h.title,
@@ -564,12 +629,11 @@ class DrillOverlayData:
         h = int(height or min(DEFAULT_HEIGHT, self.meta.height))
         self.scale = min(1.0, h / self.meta.height)
         self.size = (_even(self.meta.width * self.scale), _even(self.meta.height * self.scale))
-        k = self.size[0] / self.meta.width
         det = pd.read_csv(d / DETECTIONS_FILE) if (d / DETECTIONS_FILE).exists() else pd.DataFrame()
         if len(det):
-            det = det[(det.visible > 0) & det.x_px.notna()].sort_values("timestamp")
+            det = det[(det.visible > 0) & det.x_px.notna() & det.y_px.notna()].sort_values("timestamp")
             self.det_t = det.timestamp.to_numpy(float)
-            self.det_uv = det[["x_px", "y_px"]].to_numpy(float) * k
+            self.det_uv = _to_out(det[["x_px", "y_px"]].to_numpy(float), self.meta, self.size)
             self.det_frame = det.frame.to_numpy(int)
         else:
             self.det_t, self.det_uv, self.det_frame = np.zeros(0), np.zeros((0, 2)), np.zeros(0, int)
@@ -579,7 +643,7 @@ class DrillOverlayData:
         for t in self.hit_t:
             j = int(np.argmin(np.abs(self.det_t - t))) if len(self.det_t) else -1
             ok = j >= 0 and abs(self.det_t[j] - t) < 0.2
-            self.hit_uv.append((int(self.det_uv[j, 0]), int(self.det_uv[j, 1])) if ok else None)
+            self.hit_uv.append(_px(self.det_uv[j]) if ok else None)
         self.streaks = self._segments(d, max_gap_s)
 
     def _segments(self, d: Path, max_gap_s: float) -> list[tuple[int, int]]:
@@ -624,10 +688,10 @@ class DrillPainter:
             i1 = int(np.searchsorted(d.det_t, t + 1e-6, side="right"))
             n = i1 - i0
             for k in range(i0, i1):
-                p = (int(d.det_uv[k, 0]), int(d.det_uv[k, 1]))
+                p = _px(d.det_uv[k])
                 age = (k - i0 + 1) / max(n, 1)
                 if k > i0 and d.det_frame[k] - d.det_frame[k - 1] <= 3:
-                    q = (int(d.det_uv[k - 1, 0]), int(d.det_uv[k - 1, 1]))
+                    q = _px(d.det_uv[k - 1])
                     cv2.line(frame, q, p, TRAIL_COLOR, max(1, int(self.thick * (0.5 + age))), cv2.LINE_AA)
                 cv2.circle(frame, p, max(2, int(self.thick * (1 + 2 * age))), TRAIL_COLOR, -1, cv2.LINE_AA)
         # 打球の印：打った所に広がる赤い輪
@@ -699,7 +763,7 @@ def write_drill_highlights(o: DrillHighlightOptions, cfg: dict[str, Any] | None 
     for k, h in enumerate(hl, 1):
         h.end_s = min(h.end_s, end)
         name = f"{k:02d}_{h.kind}_{h.rank}.mp4"
-        w = FrameWriter(out / name, data.size, data.meta.fps_meta, cfg,
+        w = FrameWriter(out / name, data.size, output_rate(data.meta)[0], cfg,
                         _audio_window(data, h.start_s, h.end_s, o.audio), o.crf, use_ffmpeg)  # type: ignore[arg-type]
         try:
             render_range(data, painter, w, h.start_s, h.end_s, h.title,  # type: ignore[arg-type]
