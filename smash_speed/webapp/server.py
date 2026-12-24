@@ -263,6 +263,9 @@ TASKS: dict[str, Task] = {}
 _START_LOCK = threading.Lock()
 
 
+ONE_SMASH_MAX_S = 20.0    # 「スマッシュ 1 本」の区間の上限 [s]。撮影 fps を入れていないスロー動画（8 倍に伸びる）でも 1 本は入る
+
+
 class TaskBusy(Exception):
     """ほかの処理が動いている（2 つの画面から同時に始めようとしたときなど）。"""
 
@@ -1290,6 +1293,11 @@ def run(kind: str):
         t = start_task("打球音を探す", [cli(*args)])
         t.video = st.get("video")
     elif kind == "analyze":
+        if st.get("start") is None or st.get("end") is None or not 0 < float(st["end"]) - float(st["start"]) <= ONE_SMASH_MAX_S:
+            return err(f"スマッシュ 1 本の区間（{ONE_SMASH_MAX_S:.0f} 秒まで）を、手順 1 で決めてください。"
+                       "動画全体を調べるときは「いちばん速いスマッシュ」か「ショットの一覧」を使ってください。")
+        if not st.get("video") or not st.get("calib"):
+            return err("動画を開き、手順 2 でコートを合わせてから解析してください。")
         out = _result_dir(root, _file_name(st.get("shot") or "") or f"{_name()}_{float(st['start']):.1f}s", st["video"],
                           float(st["start"]), float(st["end"]))
         name = out.name

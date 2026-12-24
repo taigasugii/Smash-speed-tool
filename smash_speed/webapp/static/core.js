@@ -125,10 +125,11 @@ const NAV = [
   { id: "agent", num: "🤖", label: "開発エージェント", sub: "自動で機能を増やす" },
 ];
 
+const ONE_SMASH_MAX_S = 20;      // 「スマッシュ 1 本」の区間の上限（server.py と同じ値）
 function stepDone(id) {
   const s = App.state;
   switch (id) {
-    case "clip": return s.start != null && s.end != null && +s.end > +s.start;
+    case "clip": return s.start != null && s.end != null && +s.end > +s.start && s.end - s.start <= ONE_SMASH_MAX_S;
     case "calib": return !!(App.calib && !App.calib.error);
     case "plane": return !!(s.hitter && s.landing);
     case "analyze": case "result": return !!s.last_result_ok;

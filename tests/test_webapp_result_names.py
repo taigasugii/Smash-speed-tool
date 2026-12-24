@@ -2,6 +2,7 @@
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -105,3 +106,17 @@ def test_hit_sounds_belong_to_their_own_video(client, tmp_path, monkeypatch):  #
     _open(client, tmp_path / "A.mp4")
     client.get(f"/api/onsets?task={tid}")
     assert server.S.state["onsets"] == {"video": server.S.meta.path, "rows": [[1.5, 30.0]]}
+
+
+@pytest.mark.parametrize("start, end", [(0.0, 1093.3), (0.0, 20.5), (5.0, 5.0), (6.0, 5.0), (None, 5.0), (1.0, None)])
+def test_one_smash_cannot_be_the_whole_video(client, tmp_path, monkeypatch, start, end):  # noqa: F811
+    """スマッシュ 1 本の解析は、動画全体のような長い区間・決めていない区間では始めない（N37。42 分かけて失敗した記録があった）。"""
+    _open(client, tmp_path / "A.mp4")
+    cal = tmp_path / "cal.json"
+    cal.write_text("{}", encoding="utf-8")
+    client.post("/api/state", json={"start": start, "end": end, "calib": str(cal)})
+    monkeypatch.setattr(server, "start_task", lambda *a, **k: pytest.fail("始めてはいけない"))
+    r = client.post("/api/run/analyze", json={}).get_json()
+    assert not r["ok"] and "いちばん速いスマッシュ" in r["error"]
+    core = (Path(server.__file__).parent / "static" / "core.js").read_text(encoding="utf-8")
+    assert f"const ONE_SMASH_MAX_S = {server.ONE_SMASH_MAX_S:.0f};" in core

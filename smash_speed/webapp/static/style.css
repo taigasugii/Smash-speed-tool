@@ -171,9 +171,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .rangebox { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .rangebox .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .onsets { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
-.onsets .o { display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--line); cursor: pointer; font-variant-numeric: tabular-nums; }
+.onsets .o { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); cursor: pointer; font-variant-numeric: tabular-nums; }
 .onsets .o:hover { background: #f6f8fb; }
-.onsets .bar { height: 6px; border-radius: 3px; background: #c7d7fe; margin-top: 8px; }
+.onsets .bar { height: 6px; border-radius: 3px; background: #c7d7fe; }
 
 /* ---------------- キャリブレーション ---------------- */
 .grid2.wide-left { grid-template-columns: 1.25fr 1fr; }

@@ -202,6 +202,8 @@ App.views.clip = {
         <div><div class="muted small">終了</div><div class="v" id="v1">—</div><button class="btn sm block" id="set1">今の位置を終了に</button></div>
       </div>
       <div class="row" style="margin-top:10px"><button class="btn sm" id="play">▶ この区間を再生</button><span class="muted small" id="len"></span></div>
+      <div class="callout warn hidden" id="long" style="margin-top:10px"><span id="longmsg"></span> 動画の中のスマッシュを全部調べるなら、次の画面で一度にできます。
+        <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn sm" onclick="go('fastest')">いちばん速いスマッシュ</button><button class="btn sm" onclick="go('shots')">ショットの一覧</button></div></div>
       <div class="field" style="margin-top:10px"><label>この解析の名前（結果のフォルダ名。空欄なら自動）</label><input class="input" id="shot" value="${esc(st.shot || "")}" placeholder="例 朝の練習_1"></div>
       <button class="btn primary block" id="next" style="margin-top:12px">次へ：コートを合わせる →</button></div>`);
     side.appendChild(range);
@@ -209,6 +211,10 @@ App.views.clip = {
       $("#v0", range).textContent = st.start != null ? `${(+st.start).toFixed(3)} s` : "—";
       $("#v1", range).textContent = st.end != null ? `${(+st.end).toFixed(3)} s` : "—";
       $("#len", range).textContent = st.start != null && st.end != null ? `長さ ${(st.end - st.start).toFixed(2)} 秒` : "";
+      const sec = st.start != null && st.end != null ? st.end - st.start : 0;
+      $("#long", range).classList.toggle("hidden", sec <= 5);
+      $("#longmsg", range).innerHTML = sec > ONE_SMASH_MAX_S ? `<b>スマッシュ 1 本には長すぎます</b>（${ONE_SMASH_MAX_S} 秒まで）。`
+        : "スマッシュ 1 本にしては長めです。ほかの球が入ると、うまく測れません。";
       tl.draw();
     };
     $("#set0", range).onclick = async () => { await App.save({ start: +tl.t.toFixed(4) }); upd(); };
@@ -217,12 +223,14 @@ App.views.clip = {
     $("#shot", range).onchange = (e) => App.save({ shot: e.target.value.trim() });
     $("#next", range).onclick = () => {
       if (!(st.start != null && st.end != null && +st.end > +st.start)) return toast("開始と終了を決めてください", "bad");
+      if (!stepDone("clip")) return toast(`スマッシュ 1 本には長すぎます（${ONE_SMASH_MAX_S} 秒まで）。打つ少し前から、落ちた少し後までにしてください`, "bad");
       go("calib");
     };
     upd();
 
     ons = h(`<div class="card"><h2>打球音から探す</h2>
-      <p class="desc">ラケットで打った音の候補を探し、上の時間軸にオレンジの線で表示します。クリックするとその少し前へ移動します。</p>
+      <p class="desc">ラケットで打った音の候補を探し、上の時間軸にオレンジの線で表示します。クリックするとその少し前へ移動します。
+        「区間にする」を押すと、その音の少し前から 2 秒を区間にします。</p>
       <div class="row"><button class="btn" id="find">打球音を探す</button>
       <label class="small muted">強さ <input class="input num" id="mins" value="20" style="width:64px;height:30px"> 以上</label></div>
       <div class="onsets" id="list" style="margin-top:10px"></div></div>`);
@@ -233,8 +241,14 @@ App.views.clip = {
       if (!rows.length) { list.innerHTML = `<div class="muted small" style="padding:10px">まだありません</div>`; return; }
       const mx = Math.max(...rows.map((r) => r[1]));
       for (const [t, s] of rows) {
-        const o = h(`<div class="o"><span>${t.toFixed(2)} s</span><span style="width:110px"><div class="bar" style="width:${(100 * s / mx).toFixed(0)}%"></div></span></div>`);
+        const o = h(`<div class="o"><span>${t.toFixed(2)} s</span><span style="width:110px"><div class="bar" style="width:${(100 * s / mx).toFixed(0)}%"></div></span><button class="btn sm">区間にする</button></div>`);
         o.onclick = () => tl.seek(t - 0.3);
+        $("button", o).onclick = async (e) => {
+          e.stopPropagation();
+          await App.save({ start: +Math.max(0, t - 0.3).toFixed(4), end: +Math.min(App.meta.duration, t + 1.7).toFixed(4) });
+          upd();
+          tl.seek(st.start);
+        };
         list.appendChild(o);
       }
       tl.draw();
