@@ -27,7 +27,8 @@ from smash_speed.side_clear import BALL_COLUMNS, BALL_FILE
 
 ANALYSIS_FILE = "analysis.csv"
 COLUMNS_FILE = "analysis_columns.csv"
-SCORE_COLUMNS = ["reference", "score_dtw", "score_cos", "cos_angle_deg", "dtw_deg", "lockstep_deg"]
+SCORE_COLUMNS = ["reference", "score_dtw", "score_cos", "cos_angle_deg", "dtw_deg", "lockstep_deg",
+                 "jitter_px", "missing", "noise_drop", "score_sd"]
 COLUMNS = BASE_COLUMNS + FEATURE_NAMES + SCORE_COLUMNS + [c for c in BALL_COLUMNS if c != "shot_id"]
 
 # 列の説明（単位）。特徴量は FEATURE_INFO に足りないものを補う
@@ -57,6 +58,10 @@ COLUMN_INFO: dict[str, str] = {
     "cos_angle_deg": "骨の向きのずれの目安 [deg]",
     "dtw_deg": "DTW で合わせた後の角度の差の平均 [deg]",
     "lockstep_deg": "時間をずらさずに比べた角度の差の平均 [deg]",
+    "jitter_px": "関節の位置の揺れの見積もり [px]（コマごとの 2 階差分から）",
+    "missing": "比べる区間の手足の関節の欠けの割合",
+    "noise_drop": "揺れ・欠けだけで下がる点の目安（同じ形でもこれだけ低く出る）",
+    "score_sd": "揺れ・欠けによる点のばらつき（標準偏差）の目安。2 本の点の差は form_score.compare で確かめる",
     "ball_speed_kmh": "シャトルの初速 [km/h]",
     "ball_elevation_deg": "打ち出し角 [deg]（上向きが正）",
     "ball_hit_height_m": "打点の高さ（シャトルの軌道から）[m]",
