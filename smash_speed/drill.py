@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -36,6 +37,7 @@ HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
 HITS_VERSION = 3     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+SEGMENTS_ONLY_SINCE = 2   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方だけが違う
 
 
 # =============================================================================
@@ -997,6 +999,12 @@ def segments_for_dir(out_dir: Path, o: SegmentOptions | None = None, progress: C
     size = info.get("frame_size") or _frame_size(info.get("video"))
     seg = split_streaks(hits, det, int(size[0]), int(size[1]), o)
     seg.to_csv(out / SEGMENTS_FILE, index=False)
+    if SEGMENTS_ONLY_SINCE <= int(info.get("hits_version") or 1) < HITS_VERSION:
+        # 区切りを今の決まりで作り直したので、今の版の出力と同じになった。解析した日時（ファイルの更新日時）は変えない
+        path = out / DETECT_INFO_FILE
+        st = path.stat()
+        path.write_text(json.dumps({**info, "hits_version": HITS_VERSION}, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
     if len(seg):
         progress(f"[進行] 続いた打ち合い {len(seg)} 回（本数の中央値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）")
     return seg
