@@ -77,6 +77,8 @@ App.views.drill = {
 
   // ---- まとめのカード（G5）
   renderSummary(el, r) {
+    const warn = warnBox((r.warnings || []).filter((w) => !(App.meta.warnings || []).includes(w)));
+    if (warn) el.appendChild(warn);
     const st = r.stats || {}, tp = st.tempo || {}, sh = st.streak_hits || {}, bs = st.tempo_by_side || {};
     const kindLabel = ((r.kinds || []).find((k) => k.id === st.kind) || {}).label || "決めていない";
     const sideName = this.sideNames(r);

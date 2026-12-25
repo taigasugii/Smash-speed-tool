@@ -195,6 +195,9 @@ App.views.shots = {
 
   // ---- 種類ごとの本数と速さ
   renderSummary(el, info, shots) {
+    // 動画を開いたときに出しているものは、くり返さない
+    const warn = warnBox([info.camera_moved && info.camera_moved.text, ...(info.video_warnings || []).filter((w) => !(App.meta.warnings || []).includes(w))]);
+    if (warn) el.appendChild(warn);
     const by = info.by_type || {};
     const n = shots.length;
     const nSpeed = shots.filter((s) => s.speed_kmh != null).length;

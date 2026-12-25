@@ -477,7 +477,7 @@ def meta_dict(m: VideoMeta) -> dict[str, Any]:
     return {"tag": _video_tag(m), "path": m.path, "name": Path(m.path).name, "width": m.width, "height": m.height,
             "fps": m.fps_meta, "capture_fps": m.capture_fps, "slow": m.time_scale != 1.0,
             "n_frames": m.n_frames, "duration": float(m.timestamps[-1]), "vfr": m.is_vfr,
-            "has_audio": m.has_audio, "timestamps": [round(float(t), 5) for t in m.timestamps]}
+            "has_audio": m.has_audio, "warnings": m.warnings, "timestamps": [round(float(t), 5) for t in m.timestamps]}
 
 
 def load_camera() -> dict[str, Any] | None:
@@ -2263,7 +2263,8 @@ def drill_result():
             sides = {}
     return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
-              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes, highlights=_drill_highlights(d))
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes,
+              warnings=info.get("video_warnings") or [], highlights=_drill_highlights(d))
 
 
 @app.get("/api/drill/previous")

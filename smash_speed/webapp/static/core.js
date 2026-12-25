@@ -162,6 +162,22 @@ function refreshNav() {
 // 前回の動画を開き直している間も使える画面
 const WITHOUT_VIDEO = ["queue", "list", "history", "agent", "settings"];
 
+const VIDEO_WARN_VIEWS = ["home", "clip", "drill", "shots", "fastest"];   // 動画そのものの注意を上に出す画面
+
+/**
+ * 解析が知らせる動画の注意（途中で切れている・スロー動画らしい・カメラが動いたなど）を、画面の上の方に出す帯。なければ null。
+ * 処理の途中の「[注意]」はログにしか出ないので、使う人に関わるものはここで見せる。
+ */
+function warnBox(list) {
+  const ws = [...new Set((list || []).filter(Boolean))].map((w) => w.replace("（コマンドでは --capture-fps）", "").replace("を指定しないと", "を入れないと"));
+  if (!ws.length) return null;
+  const fps = ws.some((w) => /撮影 fps|1 秒のコマ数/.test(w));
+  const box = h(`<div class="callout warn" style="margin-bottom:16px">${ws.map((w) => `<div><b>注意</b>：${esc(w)}</div>`).join("")}${
+    fps ? '<button class="btn sm" style="margin-top:8px">撮影 fps を入れる</button>' : ""}</div>`);
+  if (fps) $("button", box).onclick = async () => { await go("home"); const f = $("#cfps"); if (f) { f.scrollIntoView({ block: "center" }); f.focus(); } };
+  return box;
+}
+
 async function go(id, opts = {}) {
   const prev = App.views[App.current];
   if (prev && prev.leave) prev.leave();
@@ -191,6 +207,8 @@ async function go(id, opts = {}) {
       <p class="desc" style="margin:0">${esc(App.opening.split(/[\\/]/).pop())}　長い動画では 10 秒ほどかかります。開き終わると、この画面が出ます。</p></div>`));
     return;
   }
+  const vw = App.meta && VIDEO_WARN_VIEWS.includes(id) && warnBox(App.meta.warnings);
+  if (vw) content.appendChild(vw);
   // 中身が出るまで少しかかるときは、読み込んでいることを上に出す
   const slow = setTimeout(() => content.isConnected && $("#page-loading").classList.remove("hidden"), 400);
   try {
