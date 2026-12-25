@@ -415,22 +415,29 @@ def train(data_dir: Path, out_dir: Path, epochs: int = 20, batch: int = 2, lr: f
     return hist
 
 
-def _fill_heat(heat: np.ndarray, data: ClipData, batch: int, run: Callable[[np.ndarray], np.ndarray]) -> None:
+def _fill_heat(heat: np.ndarray, data: ClipData, batch: int, run: Callable[[np.ndarray], np.ndarray],
+               progress: Callable[[str], None] | None = None) -> None:
     """全部の区間の熱の地図を ``heat`` に入れる。入力の用意と書き込みは先に・後から進めて、GPU を待たせない（``run_ahead``）。
 
-    組の分け方と順番は変えないので、結果は 1 組ずつ進めたときと同じ。
+    組の分け方と順番は変えないので、結果は 1 組ずつ進めたときと同じ。``progress`` には 10% ごとに進み具合を渡す
+    （GPU のない PC では、ここが何十分も続くことがある）。
     """
     from smash_speed.run_ahead import run_ahead
+
+    done, step = 0, max(1, len(data) // 10)
 
     def store(idx: list[int], y: np.ndarray) -> None:
         heat[idx] = (y * 255).round().astype(np.uint8)
 
     for _ in run_ahead((list(range(b, min(b + batch, len(data)))) for b in range(0, len(data), batch)),
                        data.inputs, run, store):
-        pass
+        k, done = done // step, min(done + batch, len(data))
+        if progress is not None and done // step > k:
+            progress(f"シャトルを探しています {100 * done // len(data)}%")
 
 
-def predict(data_dir: Path, ckpt: Path, out: Path | None = None, batch: int = 2, prefer: str | None = None) -> Path:
+def predict(data_dir: Path, ckpt: Path, out: Path | None = None, batch: int = 2, prefer: str | None = None,
+            progress: Callable[[str], None] | None = None) -> Path:
     """書き出したデータのすべての区間の熱の地図（区間 × コマ × 288 × 512、0〜255 の uint8）を ``.npy`` に書く。"""
     import torch
 
@@ -445,7 +452,7 @@ def predict(data_dir: Path, ckpt: Path, out: Path | None = None, batch: int = 2,
     out = out or ckpt.with_name(ckpt.stem + "_pred.npy")
     heat = np.lib.format.open_memmap(out, mode="w+", dtype=np.uint8, shape=(len(data), data.seq_len, HEIGHT, WIDTH))
     with torch.no_grad():
-        _fill_heat(heat, data, batch, lambda x: model(torch.from_numpy(x).to(device)).cpu().numpy())
+        _fill_heat(heat, data, batch, lambda x: model(torch.from_numpy(x).to(device)).cpu().numpy(), progress)
     heat.flush()
     return out
 
@@ -681,8 +688,8 @@ def can_predict(ckpt: str | Path | None = None, backend: str | None = None) -> b
     return predict_backend(ckpt, backend) is not None
 
 
-def predict_onnx(data_dir: Path, onnx: Path, out: Path | None = None, batch: int = 2, prefer: str | None = None
-                 ) -> Path:
+def predict_onnx(data_dir: Path, onnx: Path, out: Path | None = None, batch: int = 2, prefer: str | None = None,
+                 progress: Callable[[str], None] | None = None) -> Path:
     """``predict`` と同じ熱の地図を、ONNX に書き出したモデル（``onnx_export``）と onnxruntime で作る（torch は要らない）。
 
     GPU（DirectML）があれば GPU、なければ CPU（``accel.make_session``）。入力の作り方・0〜255 への丸め方は ``predict`` と同じ。
@@ -694,13 +701,13 @@ def predict_onnx(data_dir: Path, onnx: Path, out: Path | None = None, batch: int
     name = sess.get_inputs()[0].name
     out = out or Path(onnx).with_name(Path(onnx).stem + "_pred.npy")
     heat = np.lib.format.open_memmap(out, mode="w+", dtype=np.uint8, shape=(len(data), data.seq_len, HEIGHT, WIDTH))
-    _fill_heat(heat, data, batch, lambda x: sess.run(None, {name: x})[0])
+    _fill_heat(heat, data, batch, lambda x: sess.run(None, {name: x})[0], progress)
     heat.flush()
     return out
 
 
 def predict_in_train_env(data_dir: Path, ckpt: Path, out: Path | None = None, prefer: str | None = None,
-                         backend: str | None = None) -> Path:
+                         backend: str | None = None, progress: Callable[[str], None] | None = None) -> Path:
     """``predict`` を、torch のある Python（この Python か ``.venv-train``）か、ONNX（``predict_onnx``）で動かす。
 
     どれを使うかは ``predict_backend``。
@@ -713,9 +720,9 @@ def predict_in_train_env(data_dir: Path, ckpt: Path, out: Path | None = None, pr
         raise FileNotFoundError("torch の入った Python（.venv-train）か、model.pt の隣の .onnx と onnxruntime が"
                                 "見つかりません（docs/gpu.md）")
     if how == "torch":
-        return predict(data_dir, ckpt, out, prefer=prefer)
+        return predict(data_dir, ckpt, out, prefer=prefer, progress=progress)
     if how == "onnx":
-        return predict_onnx(data_dir, onnx_for(ckpt), out, prefer=prefer)
+        return predict_onnx(data_dir, onnx_for(ckpt), out, prefer=prefer, progress=progress)
     root = Path(__file__).resolve().parents[2]
     py = train_python()
     out = out or Path(ckpt).with_name(Path(ckpt).stem + "_pred.npy")
@@ -741,7 +748,7 @@ def detect_video(video: Path, ckpt: Path, out_dir: Path, start_s: float | None =
     build_video(video, out_dir, start_s, end_s, progress=progress)
     t0 = time.time()
     how = predict_backend(ckpt, backend)
-    heat = predict_in_train_env(out_dir, Path(ckpt), out_dir / "heat.npy", prefer, backend)
+    heat = predict_in_train_env(out_dir, Path(ckpt), out_dir / "heat.npy", prefer, backend, progress)
     progress(f"熱の地図（{how}、{time.time() - t0:.0f} 秒）")
     det = detections_from_heat(out_dir, heat, threshold, out_dir / "detections.csv")
     det.attrs["backend"] = how

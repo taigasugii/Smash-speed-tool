@@ -178,10 +178,30 @@ def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:
     return [item_for(p, out_root) for p in sorted(vids, key=lambda p: (p.stat().st_mtime, p.name))]
 
 
-DRILL_FRAMES_PER_S = 30.0    # 基礎打ちの解析が 1 秒に進むコマ数の目安（今の検出。4K 30fps の IMG_5287 で 42）
-DRILL_MODEL_FRAMES_PER_S = 15.0    # 学習したモデルで探すとき（IMG_5287・5289 の 4K 30fps で 15〜19）
+# 基礎打ちの解析が 1 秒に進むコマ数の目安（人を探す時間も入れて、4K 30fps の IMG_5287 で、今の検出 24・学習したモデル 20）
+DRILL_FRAMES_PER_S = 24.0
+DRILL_MODEL_FRAMES_PER_S = 20.0
+DRILL_PEOPLE_FRAMES_PER_S = 56.0    # そのうち人を探す分（``drill_detect.json`` の時間には入っていない）
+# GPU のない PC（``SMASH_SPEED_DEVICE=cpu`` で測った。人 8〜10・モデル 6 コマ/秒）
+CPU_DRILL_FRAMES_PER_S = 8.0
+CPU_DRILL_MODEL_FRAMES_PER_S = 4.0
+CPU_DRILL_PEOPLE_FRAMES_PER_S = 10.0
+DRILL_SIDES = "drill_sides.json"    # 人を探した解析にある（``drill.SIDES_INFO_FILE``）
 SHOTS_FRAMES_PER_S = 12.0    # ショットの一覧（動画の長さの約 2.5 倍。docs/speed.md）
+CPU_SHOTS_MODEL_FRAMES_PER_S = 4.0    # GPU のない PC で、学習したモデルで探すとき
 MIN_FRAMES_TO_LEARN = 3000   # これより短い動画の速さは、準備の時間が混ざるので使わない
+
+
+def on_gpu() -> bool:
+    """人の検出・学習したモデルを GPU で動かせる PC か。"""
+    from smash_speed.accel import CPU_PROVIDER, choose_providers
+
+    return choose_providers()[0] != CPU_PROVIDER
+
+
+def shots_speed(model: bool = False) -> float:
+    """ショットの一覧が 1 秒に進むコマ数の目安。"""
+    return CPU_SHOTS_MODEL_FRAMES_PER_S if model and not on_gpu() else SHOTS_FRAMES_PER_S
 
 
 def drill_speed(out_root: Path, model: bool = False) -> float:
@@ -189,6 +209,8 @@ def drill_speed(out_root: Path, model: bool = False) -> float:
 
     ``model`` は学習したモデルでシャトルを探すとき（今の検出より時間がかかる）。
     """
+    first, first_model, people = ((DRILL_FRAMES_PER_S, DRILL_MODEL_FRAMES_PER_S, DRILL_PEOPLE_FRAMES_PER_S) if on_gpu() else
+                                  (CPU_DRILL_FRAMES_PER_S, CPU_DRILL_MODEL_FRAMES_PER_S, CPU_DRILL_PEOPLE_FRAMES_PER_S))
     v = []
     for p in (Path(out_root) / "drills").glob(f"*/{DRILL_DONE}"):
         try:
@@ -196,11 +218,13 @@ def drill_speed(out_root: Path, model: bool = False) -> float:
             n, s = float(j["n_frames"]), float(j["elapsed_s"])
             if (j.get("detector") == "tracknet") != model:
                 continue
+            if p.with_name(DRILL_SIDES).exists():
+                s += n / people
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if n >= MIN_FRAMES_TO_LEARN and s > 0:
             v.append(n / s)
-    return sorted(v)[len(v) // 2] if v else (DRILL_MODEL_FRAMES_PER_S if model else DRILL_FRAMES_PER_S)
+    return sorted(v)[len(v) // 2] if v else (first_model if model else first)
 
 
 def frame_count(video: Path) -> int | None:
@@ -215,13 +239,13 @@ def frame_count(video: Path) -> int | None:
     return n if n > 0 else None
 
 
-def minutes_for(item: QueueItem, n_frames: int, speed: float) -> float:
-    """動画 1 本のまだの解析にかかる分の目安。"""
+def minutes_for(item: QueueItem, n_frames: int, speed: float, shots: float = SHOTS_FRAMES_PER_S) -> float:
+    """動画 1 本のまだの解析にかかる分の目安（``speed``：``drill_speed``、``shots``：``shots_speed``）。"""
     m = 0.0
     if "drill" in item.todo:
         m += n_frames / speed / 60
     if "shots" in item.todo:
-        m += n_frames / SHOTS_FRAMES_PER_S / 60
+        m += n_frames / shots / 60
     return m
 
 

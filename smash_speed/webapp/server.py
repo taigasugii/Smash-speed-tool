@@ -1546,10 +1546,10 @@ def run(kind: str):
             for it in items:
                 if "drill" in it.todo:
                     vq.mark_started(root, output_name(it.path, root))
-        speed, counts = vq.drill_speed(root, _uses_model(b)), [_frame_count(it) for it in items]
+        speed, shots, counts = vq.drill_speed(root, _uses_model(b)), vq.shots_speed(_uses_model(b)), [_frame_count(it) for it in items]
         t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
         if all(counts):
-            t.est_s = [60 * vq.minutes_for(it, n, speed) for it, n in zip(items, counts)]
+            t.est_s = [60 * vq.minutes_for(it, n, speed, shots) for it, n in zip(items, counts)]
     elif kind == "propose_calib":
         if S.meta is None:
             return err("動画を開いてください")
@@ -1690,7 +1690,7 @@ def queue():
     items = vq.list_videos(Path(d), out_root())
     model = default_tracknet(S.cfg()) is not None
     return ok(videos_dir=d, items=[it.to_dict() for it in items], out_root=str(out_root()), model=model,
-              model_hint=None if model else tracknet_hint(S.cfg()))
+              model_hint=None if model else tracknet_hint(S.cfg()), gpu=vq.on_gpu())
 
 
 def _uses_model(b: dict[str, Any]) -> bool:
@@ -1720,13 +1720,14 @@ def queue_times():
     d = videos_dir()
     if not d or not Path(d).is_dir():
         return ok(minutes={})
-    speed, out = vq.drill_speed(out_root(), _uses_model({"model": request.args.get("model") == "1"})), {}
+    model = _uses_model({"model": request.args.get("model") == "1"})
+    speed, shots, out = vq.drill_speed(out_root(), model), vq.shots_speed(model), {}
     for it in vq.list_videos(Path(d), out_root()):
         if it.done:
             continue
         n = _frame_count(it)
         if n:
-            out[it.path] = round(vq.minutes_for(it, n, speed), 1)
+            out[it.path] = round(vq.minutes_for(it, n, speed, shots), 1)
     return ok(minutes=out)
 
 
@@ -2063,10 +2064,12 @@ def shots_get():
     d = _shots_dir()
     if d:
         _settled(d, SHOT_LIST_FILE)
+    from smash_speed.video_queue import on_gpu
+
     model = default_tracknet(S.cfg()) is not None
     hint = None if model else tracknet_hint(S.cfg())
     if not d or not (Path(d) / SHOT_LIST_FILE).exists() or not (Path(d) / SHOTS_FILE).exists():
-        return ok(shots=[], info={}, dir=d, labels=SHOT_TYPE_LABELS, model=model, model_hint=hint)
+        return ok(shots=[], info={}, dir=d, labels=SHOT_TYPE_LABELS, model=model, model_hint=hint, gpu=on_gpu())
     info = json.loads((Path(d) / SHOT_LIST_FILE).read_text(encoding="utf-8"))
     shots = read_shots(Path(d) / SHOTS_FILE)
     labels = read_labels(out_root() / LABELS_FILE)
@@ -2086,7 +2089,7 @@ def shots_get():
              if (Path(d) / f).exists()}
     # 正しい種類として選べるのは、labels の 8 種類（unknown のほか）と「打球ではない」（not_hit）
     return ok(shots=rows, info=info, dir=d, labels=SHOT_TYPE_LABELS, not_hit=NOT_A_HIT, not_hit_label=NOT_A_HIT_LABEL,
-              files=files, model=model, model_hint=hint, movement=_movement(Path(d)), camera_center=_center(info.get("calib")),
+              files=files, model=model, model_hint=hint, gpu=on_gpu(), movement=_movement(Path(d)), camera_center=_center(info.get("calib")),
               label_stats=_label_stats(labels, info.get("video", "")))
 
 
@@ -2265,7 +2268,8 @@ def drill_result():
     minutes, minutes_model = [round(len(S.meta.timestamps) / vq.drill_speed(out_root(), m) / 60, 1) if S.meta is not None else None
                               for m in (False, True)]
     model = default_tracknet(S.cfg()) is not None
-    start = dict(kinds=kinds, minutes=minutes, minutes_model=minutes_model, model=model, model_hint=None if model else tracknet_hint(S.cfg()))
+    start = dict(kinds=kinds, minutes=minutes, minutes_model=minutes_model, model=model, model_hint=None if model else tracknet_hint(S.cfg()),
+                 gpu=vq.on_gpu())
     d = _drill_out()
     v = S.state.get("video")
     default_kind = drill.load_drill_kind(Path(v).stem) if v else None

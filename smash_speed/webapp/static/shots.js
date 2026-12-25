@@ -24,7 +24,7 @@ App.views.shots = {
     this.center = r.camera_center || null;
     // コート合わせは解析を始めるときだけ要る。「まとめて解析」が仮の合わせで作った一覧は、合わせる前でも見られるようにする
     const calibrated = App.calib && !App.calib.error;
-    if (calibrated) this.renderStart(el, info, shots.length > 0, !!r.model, r.model_hint);
+    if (calibrated) this.renderStart(el, info, shots.length > 0, !!r.model, r.model_hint, r.gpu !== false);
     else if (!mine) { requireCalib(el); return; }
     if (!mine) return;
     if (info.calib_provisional || !calibrated) {
@@ -103,7 +103,7 @@ App.views.shots = {
   },
 
   // ---- 解析を始める
-  renderStart(el, info, has, model, hint) {
+  renderStart(el, info, has, model, hint, gpu = true) {
     const dur = App.meta.duration;
     // 選手なしで動画の長さの 1.4〜2.2 倍、練習の動画（打球が多くラリーが少ない）は約 3 倍（docs/speed.md、F3d）
     const minutes = (s) => Math.max(1, Math.round(s * 2.5 / 60));
@@ -121,9 +121,9 @@ App.views.shots = {
           <select class="input" id="doubles" style="height:30px;font-size:13px">
             <option value="auto">自動（ふつうは 1 対 1）</option><option value="off">1 対 1</option><option value="on">ダブルス・2 対 1（2 人いる側は 2 人とも追う）</option></select></label>
         <label class="row small" title="相手が打つ時の小さなジャンプ（構え）、動き出しまでの時間、打った後に戻るまでの時間などを、ショットごとに出します。選手の立ち位置も記録します"><input type="checkbox" id="footwork" ${info.footwork ? "checked" : ""}> 選手の動き（構え・動き出し・戻り）と、ショットの出来の目安も出す</label>
-        ${model ? `<label class="row small" title="この動画のようなバドミントンの動画で練習させたシャトルの見つけ方です。打った瞬間の見落としと、ほかの物をシャトルと間違えることが減ります"><input type="checkbox" id="model" ${info.detector === "baseline" ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ）</label>` : ""}
+        ${model ? `<label class="row small" title="この動画のようなバドミントンの動画で練習させたシャトルの見つけ方です。打った瞬間の見落としと、ほかの物をシャトルと間違えることが減ります"><input type="checkbox" id="model" ${info.detector === "baseline" ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ${gpu ? "" : "。この PC では GPU を使えないので、時間が何倍も長くかかります"}）</label>` : ""}
       </div>
-      ${!model && hint ? `<p class="muted small" id="modelhint" style="margin-top:6px">${esc(hint)}</p>` : ""}
+      ${model ? "" : modelHint(hint)}
       <div class="row" style="margin-top:12px"><button class="btn ${has ? "" : "primary"}" id="go">${has ? "解析し直す" : "解析を始める"}</button>
         <span class="muted small" id="eta"></span></div></div>`);
     let part = info.start_s != null || info.end_s != null;
@@ -137,7 +137,8 @@ App.views.shots = {
       const len = part ? Math.max(0, +$("#s1", card).value - +$("#s0", card).value) : dur;
       // 選手の検出は 4K 30fps で動画の長さの約 0.4 倍（GPU。F3d）
       if ($("#footwork", card).checked) $("#players", card).checked = true;   // 動きを出すには立ち位置が要る
-      const extra = $("#players", card).checked ? len * 0.5 : 0;
+      const extra = ($("#players", card).checked ? len * (gpu ? 0.5 : 3) : 0)
+        + (!gpu && $("#model", card) && $("#model", card).checked ? len * 5 : 0);
       $("#dblrow", card).classList.toggle("hidden", !$("#players", card).checked);
       guess = minutes(len + extra / 2.5);
       $("#eta", card).textContent = `目安 約 ${guess} 分（動画 ${fmt(len, 0)} 秒）。解析中もほかの画面は使えます。`;
@@ -147,6 +148,7 @@ App.views.shots = {
     $("#s1", card).oninput = upd;
     $("#players", card).onchange = () => { if (!$("#players", card).checked) $("#footwork", card).checked = false; upd(); };
     $("#footwork", card).onchange = upd;
+    if ($("#model", card)) $("#model", card).onchange = upd;
     upd();
     $("#go", card).onclick = () => {
       if (has && !confirm("解析し直すと、前回の一覧は置き換わります。よろしいですか？")) return;

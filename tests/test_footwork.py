@@ -1,6 +1,7 @@
 """ショットごとのフットワークと出来の目安（smash_speed.footwork）のテスト。"""
 
 import json
+import pytest
 
 import numpy as np
 import pandas as pd
@@ -275,6 +276,53 @@ def _lunge(a, b, t0, dur):
     k = np.clip((T - t0) / dur, 0, 1)
     s = (10 * k ** 3 - 15 * k ** 4 + 6 * k ** 5)[:, None]
     return np.asarray(a, float) + (np.asarray(b, float) - np.asarray(a, float)) * s
+
+
+def test_move_distance_brings_back_the_shaved_window_ends():
+    """S5：ならしで窓の両端（踏み込んで打つ所・戻って構えた所）が内側へ寄った分の道のりを戻す。"""
+    off = FootworkOptions(dist_end_k=0.0)
+    # 相手が 1.0 秒に打ち、構えた所から横へ 2.5 m 踏み込んで 2.6 秒に打ち、すぐ戻る（合成ラリーと同じく、着くのが打つ時刻）
+    out = _lunge([2.5, -1.0], [2.5, 1.5], 1.8, 0.8)
+    back = _lunge([0.0, 0.0], [0.0, -1.5], 2.6, 0.8)
+    xy = np.where((T >= 2.6)[:, None], out + back, out)
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": xy}
+    true = shot_footwork(truth_track(T, xy), 2.6, 1.0, None, None)["move_distance_m"]
+    # 横のカメラは、奥行きの向きに走ると浮いた高さが 0.3 m ほど出て「跳んだ」になるので、角のカメラで見る
+    cam = corner_rally_camera()
+    lt = player_tracks(_quiet(feet, camera=cam), cam)[("o", 0)]
+    before = shot_footwork(lt, 2.6, 1.0, None, None, off)["move_distance_m"]
+    after = shot_footwork(lt, 2.6, 1.0, None, None)["move_distance_m"]
+    assert before < true - 0.15, (before, true)            # ならすと短く出る
+    assert abs(after - true) < 0.5 * abs(before - true), (before, after, true)
+    assert after <= true + 0.1
+    # 止まっている選手・まっすぐ一定の速さの選手には足さない（加速度がない）
+    still = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": np.tile([3.0, 0.5], (len(T), 1))}
+    tr = player_tracks(_quiet(still), rally_camera(CFG))[("o", 0)]
+    assert shot_footwork(tr, 3.0, 2.0, None, None)["move_distance_m"] == shot_footwork(tr, 3.0, 2.0, None, None, off)[
+        "move_distance_m"]
+    walk = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": _walk([2.0, -2.0], [2.0, 2.0], 0.0, 6.0)}
+    tr = player_tracks(_quiet(walk), rally_camera(CFG))[("o", 0)]
+    a = shot_footwork(tr, 4.0, 2.0, None, None)["move_distance_m"]
+    assert a == pytest.approx(shot_footwork(tr, 4.0, 2.0, None, None, off)["move_distance_m"], abs=0.01)
+    # 打つ所で高く跳んだ本は、終わりの端を戻さない（跳んだ所で足元が飛ぶ）
+    from smash_speed.footwork import _end_gain
+    assert _end_gain(lt, lt[(lt["t"] >= 1.0) & (lt["t"] <= 2.6)], 2.6, FootworkOptions()) > 0.1
+    jt = player_tracks(_quiet(feet, {"o": _bump(2.6, 0.4, 0.5)}, cam), cam)[("o", 0)]
+    assert jt["jump_lift"].max() > 0.3
+    assert _end_gain(jt, jt[(jt["t"] >= 1.0) & (jt["t"] <= 2.6)], 2.6, FootworkOptions()) < 0.02
+    # 正解の足元（ならしていない）には足さない
+    assert _end_gain(truth_track(T, xy), truth_track(T, xy).iloc[30:79], 2.6, FootworkOptions()) == 0.0
+
+
+def test_move_distance_bias_halved_on_synthetic_rallies():
+    """S5：合成ラリーの 1 本ごとの移動距離の短めが、揺れなしで半分以下になる。"""
+    off = FootworkOptions(dist_end_k=0.0)
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        a = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=0.0)["move_distance_m"]
+        b = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=0.0, o=off)["move_distance_m"]
+        assert b["bias"] < -0.1
+        assert abs(a["bias"]) <= 0.5 * abs(b["bias"]), (a, b)
+        assert a["p90_abs"] <= b["p90_abs"]
 
 
 def test_peak_restore_brings_back_the_smoothed_peak():

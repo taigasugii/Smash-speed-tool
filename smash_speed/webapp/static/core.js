@@ -309,8 +309,13 @@ function requireVideo(container) {
 /** 練習させたモデルでシャトルを探すかを選ぶ所。動かせる PC だけに出し、動かせるようにできるときは、その手順を出す。 */
 function modelChoice(r) {
   return r.model ? `<label class="row small" style="gap:6px;margin-top:6px" title="バドミントンの動画で練習させたシャトルの見つけ方です。打った瞬間の見落としと、ほかの物をシャトルと間違えることが減ります">
-      <input type="checkbox" id="model" ${App.state.use_model === false ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ。時間は長くかかります）</label>`
-    : r.model_hint ? `<p class="muted small" id="modelhint" style="margin-top:6px">${esc(r.model_hint)}</p>` : "";
+      <input type="checkbox" id="model" ${App.state.use_model === false ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ。${r.gpu ? "時間は少し長くかかります" : "この PC では GPU を使えないので、時間が何倍も長くかかります"}）</label>`
+    : modelHint(r.model_hint);
+}
+/** 練習させた見つけ方を、まだ動かせない PC で出す文。手順は設定をする人向けなので、開いたときだけ見せる。 */
+function modelHint(hint) {
+  return hint ? `<div class="muted small" id="modelhint" style="margin-top:6px">この PC では、ふつうの見つけ方でシャトルを探します。
+      <details style="display:inline-block"><summary>練習させた見つけ方も使えるようにするには</summary>${esc(hint)}</details></div>` : "";
 }
 /** modelChoice の印が変わるたび（と最初に）show(選んでいるか) を呼ぶ。選んだものは、次に開いたときも同じにする。 */
 function bindModelChoice(card, show) {
@@ -347,7 +352,13 @@ const SHOWS_RESULTS = ["home", "drill", "shots", "queue", "list", "fastest", "re
 const Task = {
   id: null, n: 0, video: null, timer: null, onDone: null, running: false, polling: false, stopping: false,
   async start(kind, data = {}, onDone = null, title = "") {
-    const r = await api.post(`/api/run/${kind}`, data);
+    if (this.starting) return false;                  // 始まるまでの間に、もう一度押された
+    this.starting = true;
+    // PC がこんでいると、始まるまで数十秒かかることがある。押せていないように見えないようにする
+    const note = h('<div class="toast">始めています。このままお待ちください…</div>');
+    const slow = setTimeout(() => document.body.appendChild(note), 1000);
+    let r;
+    try { r = await api.post(`/api/run/${kind}`, data); } finally { clearTimeout(slow); note.remove(); this.starting = false; }
     if (!r.ok) { toast(r.error, "bad"); return false; }
     this.watch(r.task, title, onDone);
     return true;

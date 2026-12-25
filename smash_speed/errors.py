@@ -20,6 +20,22 @@ class AnalysisError(RuntimeError):
         return [f"[エラー] {self.message}"] + [f"[対処] {h}" for h in self.hints]
 
 
+def download(url: str, path: str | os.PathLike[str], what: str) -> None:
+    """最初に使うときだけ取り込むファイル（``what``）を ``path`` に落とす。落とせなければ、することが分かる ``AnalysisError``。"""
+    import http.client
+    import urllib.request
+
+    try:
+        urllib.request.urlretrieve(url, path)
+    except (OSError, http.client.HTTPException) as e:      # つながらない・途中で切れた（どれもインターネット側の失敗）
+        if os.path.exists(path):
+            os.remove(path)
+        if isinstance(e, PermissionError) or getattr(e, "errno", None) == 28:      # 書けない・空きがない（つながりのせいではない）
+            raise
+        raise AnalysisError(f"{what}を取り込めませんでした（最初の 1 回だけ、インターネットから取り込みます）。",
+                            ["インターネットにつながっているか確かめて、もう一度始めてください。一度取り込めば、次からはつながなくても使えます。"]) from e
+
+
 def plain_error(e: BaseException, argv: list[str] | None = None) -> AnalysisError | None:
     """利用者の入力が原因の失敗なら、原因と対処の分かる例外にする。プログラムの不具合かもしれないものは None。
 

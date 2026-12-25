@@ -125,7 +125,7 @@ def _speed(t: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 def smooth_track(track: pd.DataFrame, o: MovementOptions | None = None) -> pd.DataFrame:
     """1 人の位置（``t, x, y``）をならす。``segment, x, y``（ならした位置）、``speed``（その速さ [m/s]）、
-    ``peak_speed``（弱くならした位置の速さ）、``peak_sigma_s``（そのならしの幅 [s]）、``dt``（そのコマが代表する時間 [s]）、``outlier``（外れとして
+    ``peak_speed``（弱くならした位置の速さ）、``peak_sigma_s``（そのならしの幅 [s]）、``dist_sigma_s``（位置のならしの幅 [s]）、``dt``（そのコマが代表する時間 [s]）、``outlier``（外れとして
     補ったコマ）を付けて返す。"""
     o = o or MovementOptions()
     g = track.dropna(subset=["x", "y"]).sort_values("t").reset_index(drop=True)
@@ -133,7 +133,7 @@ def smooth_track(track: pd.DataFrame, o: MovementOptions | None = None) -> pd.Da
     out = g[[c for c in ("frame", "t", "side", "player") if c in g]].copy()
     out["raw_x"], out["raw_y"] = g["x"].to_numpy(float), g["y"].to_numpy(float)
     out["segment"] = _segments(t, o.max_gap_s)
-    for c in ("x", "y", "speed", "peak_speed", "peak_sigma_s", "dt"):
+    for c in ("x", "y", "speed", "peak_speed", "peak_sigma_s", "dist_sigma_s", "dt"):
         out[c] = np.nan
     out["outlier"] = False
     if g.empty:
@@ -150,8 +150,8 @@ def smooth_track(track: pd.DataFrame, o: MovementOptions | None = None) -> pd.Da
             out.loc[k, "outlier"] = bad
         # 位置の揺れが大きい区間は、移動距離・最高の速さのならしを強くする（S2）
         jit = position_jitter(xs, ys, fps)
-        sx, sy = (_smooth(v, fps, o.median_s, o.smooth_s * _jitter_factor(jit, o.dist_jitter_ref_m, o))
-                  for v in (xs, ys))
+        dist_s = o.smooth_s * _jitter_factor(jit, o.dist_jitter_ref_m, o)
+        sx, sy = (_smooth(v, fps, o.median_s, dist_s) for v in (xs, ys))
         factor = _jitter_factor(jit, o.jitter_ref_m, o)
         if "foot_noise_m" in g:
             noise = float(np.nanmedian(g.loc[k, "foot_noise_m"].to_numpy(float)))
@@ -161,7 +161,7 @@ def smooth_track(track: pd.DataFrame, o: MovementOptions | None = None) -> pd.Da
         px, py = _smooth(xs, fps, o.median_s, peak_s), _smooth(ys, fps, o.median_s, peak_s)
         out.loc[k, "x"], out.loc[k, "y"] = sx, sy
         out.loc[k, "speed"], out.loc[k, "peak_speed"] = _speed(ts, sx, sy), _speed(ts, px, py)
-        out.loc[k, "peak_sigma_s"] = peak_s
+        out.loc[k, "peak_sigma_s"], out.loc[k, "dist_sigma_s"] = peak_s, dist_s
         # いた時間：前後のコマとの間隔の半分ずつ（区間の端は 1 コマ分）
         d = np.diff(ts)
         out.loc[k, "dt"] = (np.r_[frame_dt, d] + np.r_[d, frame_dt]) / 2 if len(ts) > 1 else frame_dt
