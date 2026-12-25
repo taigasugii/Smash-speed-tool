@@ -3,7 +3,7 @@
 続いた打ち合いごとの値（平均の打つ間隔・本数）を 2 回の練習の間で比べ、打ち合いごとの揺れと、撮り方の違いから出るずれの
 どちらより大きい差だけを「変わった」と言う。そうでなければ、どれだけの差なら見分けられたかを書く。
 
-比べるのは、出力の場所が同じで、練習の種類・シャトルの探し方が同じ、撮った時刻が動画に書かれているものだけ。
+比べるのは、出力の場所が同じで、練習の種類・シャトルの探し方・打球の数え方の版が同じ、撮った時刻が動画に書かれているものだけ。
 言えるのは「この 2 回の差」で、その日の調子や相手による差も入っている。上達かどうかは、何回分かの推移（``history``）で見る。
 """
 
@@ -91,7 +91,7 @@ def _load(d: Path) -> dict[str, Any] | None:
     if not stats.get("kind") or not info.get("video"):
         return None
     return {"path": d, "at": at, "kind": stats["kind"], "video": Path(info["video"]).name,
-            "detector": info.get("detector"), "streaks": stats.get("streaks")}
+            "detector": info.get("detector"), "hits_version": info.get("hits_version", 1), "streaks": stats.get("streaks")}
 
 
 def _streaks(s: dict[str, Any]) -> list[dict[str, Any]]:
@@ -120,7 +120,7 @@ def compare_with_previous(out_dir: str | Path) -> dict[str, Any] | None:
         return None
     found = [s for p in d.parent.glob(f"*/{STATS_FILE}") if p.parent != d and (s := _load(p.parent)) is not None]
     found = [s for s in found if s["at"] < now["at"] and s["video"] != now["video"]
-             and (s["kind"], s["detector"]) == (now["kind"], now["detector"])]
+             and all(s[k] == now[k] for k in ("kind", "detector", "hits_version"))]
     for s in sorted(found, key=lambda s: s["at"], reverse=True):
         c = compare_streaks(_streaks(s), _streaks(now))
         words = compare_words(c)

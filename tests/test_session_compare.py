@@ -81,8 +81,12 @@ def test_previous_session_is_the_latest_earlier_one_of_the_same_kind(tmp_path):
     p = compare_with_previous(now)
     assert p["video"] == "prev.mov" and p["tempo"]["changed"] and p["tempo"]["ratio"] < 1
     assert compare_with_previous(tmp_path / "old") is None
+    f = tmp_path / "now" / "drill_detect.json"
+    info = json.loads(f.read_text(encoding="utf-8"))
     page = summary_for([now])
     assert "前回の同じ練習（2026-02-01）とくらべて" in page and "テンポが速くなった" in page
+    f.write_text(json.dumps({**info, "hits_version": 2}), encoding="utf-8")          # 打球の数え方が違う版どうしは比べない
+    assert compare_with_previous(now) is None
 
 
 def test_no_section_without_a_previous_session(tmp_path):

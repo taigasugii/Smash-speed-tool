@@ -35,6 +35,7 @@ from smash_speed.video_io import check_video, probe
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
+HITS_VERSION = 2     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
 
 
 # =============================================================================
@@ -381,7 +382,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     minutes = max((float(det.timestamp.max()) - t_lo) / 60.0, 1e-9)
     info = {"video": str(o.video), "video_warnings": meta.warnings, "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
             "n_visible": n_vis, "n_tracks": int(tab.selected.sum()), "n_onsets": None if onsets is None else len(onsets),
-            "n_hits": len(hits), "hits_per_min": round(len(hits) / minutes, 2),
+            "n_hits": len(hits), "hits_version": HITS_VERSION, "hits_per_min": round(len(hits) / minutes, 2),
             "detector": "tracknet" if tracknet is not None else ("detections" if det_path is not None else "baseline"),
             "detector_note": note, "detector_hint": hint, "timings_s": timings, "elapsed_s": round(time.time() - t0, 2)}
     (out / DETECT_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
