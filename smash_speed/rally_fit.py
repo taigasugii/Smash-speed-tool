@@ -512,7 +512,7 @@ def joint_fit(fits: list[Any], det: pd.DataFrame, camera: Camera, phys: PhysicsP
         if sf.n_obs < o.min_obs:
             continue
         if sf.t_cut is not None:
-            out.cut.append(("shot", i, "ネットに当たった"))   # 次の打点まで飛んでいない
+            out.cut.append(("shot", i, "次の打球より前に終わった"))   # 次の打点まで飛んでいない
             continue
         if not base[i].fit.rms_px <= min(max_rms_px, o.max_shot_rms_frac * camera.width):
             out.cut.append(("shot", i, f"ずれ {base[i].fit.rms_px:.0f} px"))
