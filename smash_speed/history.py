@@ -510,8 +510,11 @@ def speed_chart(rows: list[dict[str, Any]], width: int = 820, height: int = 280)
                    f'<circle class="pt p2" cx="{X(i):.1f}" cy="{Y(r[f"{SPEED_TYPE}_mean_kmh"]):.1f}" r="4"/></g>')
     # 線の名前は右の端に直接書く（凡例もある）
     i, r = pts[-1]
-    out.append(f'<text class="lab" x="{X(i) + 8:.1f}" y="{Y(r[f"{SPEED_TYPE}_max_kmh"]) + 4:.1f}">最高</text>'
-               f'<text class="lab" x="{X(i) + 8:.1f}" y="{Y(r[f"{SPEED_TYPE}_mean_kmh"]) + 4:.1f}">平均</text>')
+    y1, y2 = Y(r[f"{SPEED_TYPE}_max_kmh"]) + 4, Y(r[f"{SPEED_TYPE}_mean_kmh"]) + 4
+    if y2 - y1 < 14:          # 最高と平均が近い日（1 本だけの日など）は、重ならないように上下に離す
+        y1, y2 = (y1 + y2) / 2 - 7, (y1 + y2) / 2 + 7
+    out.append(f'<text class="lab" x="{X(i) + 8:.1f}" y="{y1:.1f}">最高</text>'
+               f'<text class="lab" x="{X(i) + 8:.1f}" y="{y2:.1f}">平均</text>')
     out.append("</svg>")
     return "".join(out)
 
