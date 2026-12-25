@@ -325,6 +325,7 @@ def summary_for(dirs: list[Path], court: dict[str, Any] | None = None) -> str:
     from smash_speed.errors import AnalysisError
     from smash_speed.movement import load_movement
     from smash_speed.rally_report import SHOT_LIST_FILE
+    from smash_speed.side_names import rename
 
     kw: dict[str, Any] = {}
     videos = set()
@@ -349,7 +350,7 @@ def summary_for(dirs: list[Path], court: dict[str, Any] | None = None) -> str:
     name = next(iter(videos), "練習")
     if kw.get("info") is not None:
         kw["info"] = {**kw["info"], "drill_kind": load_drill_kind(Path(name).stem)}
-    return build_summary(name, court=court, **kw)
+    return rename(build_summary(name, court=court, **kw), (kw.get("info") or {}).get("calib"))
 
 
 def write_summary(out_dir: str | Path, court: dict[str, Any] | None = None, drill: bool = False) -> Path:

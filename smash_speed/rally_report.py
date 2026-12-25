@@ -37,7 +37,7 @@ from smash_speed.rally_stats import END_REASON_LABELS, MAX_RUN_MPS, landing_svg,
 from smash_speed.session_change import consistency_section
 from smash_speed.shot_patterns import patterns_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
-from smash_speed.speed_range import range_text, reliable
+from smash_speed.speed_range import range_text, reliable, unsure_mark
 
 REPORT_FILE = "report.html"
 SHOT_LIST_FILE = "shot_list.json"   # shot_list.SHOT_LIST_FILE と同じ（読み込みの循環を避けて、ここにも書く）
@@ -247,7 +247,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     rs, sec = st["rally_shots"], st["rally_seconds"]
     tiles = [("ラリー", f"{st['n_rallies']}", f"最長 {_f(rs['max'])} 本" if rs["n"] else ""),
              ("ショット", f"{st['n_shots']}", f"初速が出たもの {st['n_shots_with_speed']} 本"),
-             ("いちばん速い初速", f"{_f(fastest.speed_kmh if fastest else None)} km/h",
+             ("いちばん速い初速", f"{_f(fastest.speed_kmh if fastest else None)} km/h{unsure_mark(fastest) if fastest else ''}",
               f"{SHOT_TYPE_LABELS[fastest.shot_type]}・{fastest.t_hit_s:.1f} 秒{range_text(fastest)}" if fastest else ""),
              ("ラリーの平均", f"{_f(rs['mean'], '{:.1f}')} 本", f"{_f(sec['mean'], '{:.1f}')} 秒" if sec["n"] else "")]
     tiles_html = "".join(f'<div class="tile"><div class="k">{escape(k)}</div><div class="v">{escape(v)}</div>'
@@ -284,7 +284,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
 
     land = "".join(f"<div>{landing_svg(shots, court, columns=1, types=[k])}</div>" for k in landing_types(shots))
     top10 = sorted(reliable(shots), key=lambda s: -s.speed_kmh)[:10]
-    top_rows = [[f"{s.t_hit_s:.2f}", SHOT_TYPE_LABELS[s.shot_type], _f(s.speed_kmh),
+    top_rows = [[f"{s.t_hit_s:.2f}", SHOT_TYPE_LABELS[s.shot_type], _f(s.speed_kmh) + unsure_mark(s),
                  f"{s.rally_id or '—'}・{s.index_in_rally or '—'}", SIDE_NAMES.get(s.side, s.side)] for s in top10]
     rally_rows = [[str(r.rally_id), f"{r.t_start_s:.1f}", str(r.n_shots),
                    _f(None if r.t_end_s is None else r.t_end_s - r.t_start_s, "{:.1f}"),
@@ -496,10 +496,11 @@ def write_report(out_dir: str | Path, court: dict[str, Any] | None = None, shots
     doubles = load_doubles(out_dir) if (info.get("players") or {}).get("doubles") else None
     html = build_report(shots, rallies, info, court, movement=movement, movement_svg=svg, doubles=doubles)
     from smash_speed.practice_summary import write_summary
+    from smash_speed.side_names import rename
 
     if (out_dir / SHOTS_FILE).exists():
         html = _with_summary_link(html, write_summary(out_dir, court))
-    path.write_text(html, encoding="utf-8")
+    path.write_text(rename(html, info.get("calib")), encoding="utf-8")
     return path
 
 

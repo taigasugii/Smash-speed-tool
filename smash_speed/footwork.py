@@ -13,6 +13,8 @@
   ``react_hold_s`` 続けて動き出すまで [s]。打つ所へ向かう向き（速度と打つ所への向きのなす角の cos が
   ``toward_cos`` 以上）だけを数える。負なら相手が打つ前に動き出した（読んでいた）。相手が打つ ``react_lead_s`` 前から
   もう打つ所へ向かって動いていたら、前の動きの続きなので空欄（練習の続けて打つ球に多い）。
+  位置の揺れが大きい選手（奥の選手・低いカメラ）は、揺れに合わせた高い速さ（2 倍まで）で動き出しを確かめてから、
+  ``react_mps`` を上回り続けていた始めまで戻って時刻にする（``react_factor``。S3）。
 - **移動**：相手が打ってから自分が打つまでの移動距離と最高の速さ（``movement`` と同じならし方。足元の揺れが床の上で
   大きい奥の選手（``players.foot_noise_m``）ほど最高の速さを強くならす。K3）。ならしで削れた山の分は
   ``peak_restore`` で戻す（S1）。
@@ -49,7 +51,7 @@ import pandas as pd
 from scipy.ndimage import gaussian_filter1d, median_filter
 
 from smash_speed.camera import Camera
-from smash_speed.movement import MovementOptions, _smooth, smooth_track
+from smash_speed.movement import MovementOptions, _smooth, position_jitter, smooth_track
 from smash_speed.shots import Shot
 
 FOOTWORK_CSV = "footwork.csv"
@@ -97,6 +99,12 @@ class FootworkOptions:
     restore_slack: float = 1.2       # 位置の差から出る上限（最小躍度なら 1.875 × 差 ÷ 長さ）の余裕の倍率
     restore_edge_s: float = 0.1      # 山が窓の端からこれ以内なら戻さない（山の形が窓で切れている）[s]
     restore_jump_m: float = 0.3      # 打つ前後（``jump_window_s``）にこれより高く浮いた本は戻さない（跳んだ所の足元の飛び）[m]
+    # 動き出しの確かめ（S3）：位置の揺れ（``movement.position_jitter``）が ``react_jitter_ref_m`` より大きい選手は、
+    # 速さ ``react_mps`` × 揺れ / react_jitter_ref_m（``react_max_factor`` 倍まで）を続けて超えた所を
+    # 動き出しと確かめ、時刻はそこから ``react_mps`` を上回り続けていた始めまで戻す。0 で使わない。
+    # 合成の揺れ 2〜3 倍（0.05〜0.14 m）で、揺れの速さの山を動き出しとして 0.1〜0.15 秒早く出していた
+    react_jitter_ref_m: float = 0.04
+    react_max_factor: float = 2.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -211,6 +219,11 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             px[k] = _smooth(fixed["x"].to_numpy(float)[k], fps, mo2.median_s, mo2.peak_smooth_s)
             py[k] = _smooth(fixed["y"].to_numpy(float)[k], fps, mo2.median_s, mo2.peak_smooth_s)
         tr["vx"], tr["vy"] = _velocity(tr.assign(x=px, y=py))
+        # 区間ごとの位置の揺れ（動き出しの確かめに使う。S3）
+        tr["jitter_m"] = np.nan
+        for _, idx in tr.groupby("segment").groups.items():
+            k = np.asarray(idx)
+            tr.loc[k, "jitter_m"] = position_jitter(fixed["x"].to_numpy(float)[k], fixed["y"].to_numpy(float)[k], fps)
         tr["airborne"] = g["airborne"].astype(bool).to_numpy() if "airborne" in g else False
         tr["interpolated"] = g["interpolated"].astype(bool).to_numpy() if "interpolated" in g else False
         tr["foot_uncertain"] = (g["foot_uncertain"].astype(bool).to_numpy()
@@ -364,14 +377,30 @@ def reaction_time(tr: pd.DataFrame, t_prev: float, t_hit: float, target: np.ndar
     sp = np.hypot(*v.T)
     with np.errstate(invalid="ignore", divide="ignore"):
         cos = (v * d).sum(axis=1) / (sp * dist)
-    ok = (sp >= o.react_mps) & (np.nan_to_num(cos) >= o.toward_cos) & (dist > o.arrive_m)
+    toward = (np.nan_to_num(cos) >= o.toward_cos) & (dist > o.arrive_m)
+    ok = (sp >= o.react_mps) & toward
+    # 揺れの大きい選手は、高い速さで動き出しを確かめる（揺れの速さの山を動き出しと取り違えない。S3）
+    sure = (sp >= o.react_mps * react_factor(w, o)) & toward
     n = max(1, int(round(o.react_hold_s * tr.attrs.get("fps", 30.0))))
     t = w["t"].to_numpy(float)
-    for k in np.flatnonzero(ok):
-        if ok[k:k + n].all() and k + n <= len(ok):
+    for k in np.flatnonzero(sure):
+        if sure[k:k + n].all() and k + n <= len(sure):
+            # 時刻は、そこから ``react_mps`` を上回り続けていた始めまで戻す
+            while k > 0 and ok[k - 1]:
+                k -= 1
             # 探す範囲の始め（相手が打つ ``react_lead_s`` 前）から動いていたら、前の動きの続きで、動き出しは分からない
             return None if k == 0 else float(t[k] - t_prev)
     return None
+
+
+def react_factor(w: pd.DataFrame, o: FootworkOptions) -> float:
+    """動き出しを確かめる速さの倍率（1〜``react_max_factor``。S3）。揺れ（``jitter_m``）の中央値から。"""
+    if o.react_jitter_ref_m <= 0 or "jitter_m" not in w or w.empty:
+        return 1.0
+    jit = float(np.nanmedian(w["jitter_m"].to_numpy(float))) if np.isfinite(w["jitter_m"]).any() else float("nan")
+    if not np.isfinite(jit) or jit <= o.react_jitter_ref_m:
+        return 1.0
+    return min(o.react_max_factor, jit / o.react_jitter_ref_m)
 
 
 def shot_footwork(tr: pd.DataFrame, t_hit: float, t_prev: float | None, t_next: float | None,

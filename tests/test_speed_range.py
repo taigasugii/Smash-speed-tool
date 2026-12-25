@@ -224,3 +224,35 @@ def test_more_frames_do_not_shrink_the_free_sigma_forever():
         speed_range.FREE_MAX_FPS = old
     assert sigma(30) == no_cap[30] and sigma(60) == no_cap[60]
     assert sigma(240) > 1.2 * no_cap[240]
+
+
+def test_type_summary_counts_reliable_speeds():
+    """確かな初速が 1 本もない種類が、画面で分かるように本数を付ける。"""
+    from smash_speed.shot_list import summarize
+    from smash_speed.shots import Shot
+
+    shots = [Shot(t_hit_s=float(i), side="h", shot_type=t, speed_kmh=v, confidence=c)
+             for i, (t, v, c) in enumerate((("net", 488.0, 0.1), ("smash", 300.0, 0.6), ("smash", 471.0, 0.05), ("lob", None, None)))]
+    r = summarize(shots)
+    assert (r["net"]["n_reliable"], r["net"]["max_kmh"]) == (0, 488.0)
+    assert (r["smash"]["n_reliable"], r["smash"]["max_kmh"]) == (1, 300.0)
+    assert (r["lob"]["n_reliable"], r["lob"]["max_kmh"]) == (0, None)
+
+
+def test_only_unsure_speeds_are_marked_or_left_out():
+    """確かさの低い初速しかないとき、レポートには「？」を付け、日ごとの記録の平均・最高には入れない。"""
+    from smash_speed.history import Session, day_row
+    from smash_speed.overlay import pick_fastest
+    from smash_speed.rally_report import build_report
+    from smash_speed.shots import Shot
+
+    low = [Shot(t_hit_s=float(i), side="h", shot_type="smash", speed_kmh=200.0 + 20 * i, confidence=0.1) for i in range(8)]
+    good = Shot(t_hit_s=9.0, side="h", shot_type="smash", speed_kmh=250.0, confidence=0.6)
+    row = {}
+    for name, shots in (("low", low), ("good", [*low, good])):
+        row[name] = day_row("2026-12-01", [Session(path=None, date="2026-12-01", date_source="", video="a", shots=shots, rallies=[])])
+    assert row["low"]["smash_n"] == 8 and row["low"]["smash_max_kmh"] is None and row["low"]["max_kmh"] is None
+    assert row["good"]["smash_mean_kmh"] == row["good"]["smash_max_kmh"] == row["good"]["max_kmh"] == 250
+    tile = '<div class="v">{} km/h{}</div>'
+    assert tile.format(340, "？") in build_report(low, []) and tile.format(250, "") in build_report([*low, good], [])
+    assert pick_fastest(low)[0].title.endswith("km/h？") and pick_fastest([good])[0].title.endswith("km/h")

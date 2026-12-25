@@ -38,12 +38,56 @@ def test_synthetic_footwork_distance_and_peak_speed():
 
 
 def test_box_noise_inflates_distance_and_peak_speed():
-    """M4：揺れなしでは少し短く・遅く、3 倍の揺れでは長く・速く出る（docs/footwork.md の表）。"""
+    """M4：揺れなしでは少し短く・遅く、3 倍の揺れでは長く・速く出る（docs/footwork.md の表）。
+    S2：揺れの見積もりでならしを強くすると、3 倍の揺れでも出すぎが小さくなり、揺れなしは変わらない。"""
+    from smash_speed.movement import MovementOptions
+
+    before = MovementOptions(jitter_ref_m=0, dist_jitter_ref_m=0)
     calm = synthetic_benchmark(n_seeds=1, fps=FPS, noise_scale=0.0)
+    calm_before = synthetic_benchmark(n_seeds=1, fps=FPS, noise_scale=0.0, o=before)
+    rough_before = synthetic_benchmark(n_seeds=1, fps=FPS, noise_scale=3.0, o=before)
     rough = synthetic_benchmark(n_seeds=1, fps=FPS, noise_scale=3.0)
+    assert calm == calm_before
     for side in ("h", "o"):
         assert -0.1 < calm[f"{side}_distance"]["bias"] < 0 and -0.15 < calm[f"{side}_max_speed"]["bias"] < 0, calm
-        assert rough[f"{side}_distance"]["bias"] > 0.05 and rough[f"{side}_max_speed"]["bias"] > 0.05, rough
+        assert rough_before[f"{side}_distance"]["bias"] > 0.1 and rough_before[f"{side}_max_speed"]["bias"] > 0.1
+        # 前は最大 64%・30%、後は 19%・12%（手前・奥）
+        assert rough[f"{side}_max_speed"]["max_abs"] < 0.25, rough
+        assert rough[f"{side}_max_speed"]["max_abs"] < rough_before[f"{side}_max_speed"]["max_abs"]
+        assert abs(rough[f"{side}_distance"]["bias"]) < rough_before[f"{side}_distance"]["bias"] - 0.05, rough
+
+
+def test_position_jitter_reads_the_frame_to_frame_noise():
+    """S2：2 階差分から見積もる揺れは、足したコマごとの揺れに近く、なめらかな動きには引っぱられない。"""
+    from smash_speed.movement import position_jitter
+
+    rng = np.random.default_rng(5)
+    t = np.arange(0, 10, 1 / FPS)
+    xy = np.column_stack([2.0 * np.sin(1.5 * t), 1.5 * np.cos(0.8 * t)])   # 最大 3 m/s ほどで動き続ける
+    assert position_jitter(xy[:, 0], xy[:, 1], FPS) < 0.005
+    for sigma in (0.03, 0.1, 0.2):
+        noisy = xy + rng.normal(0, sigma, xy.shape)
+        est = position_jitter(noisy[:, 0], noisy[:, 1], FPS)
+        assert abs(est / (sigma * np.sqrt(2)) - 1) < 0.15, (sigma, est)
+    assert np.isnan(position_jitter(xy[:20, 0], xy[:20, 1], FPS))   # 1 秒より短い区間は見積もらない
+
+
+def test_jittery_track_is_smoothed_more_but_calm_track_is_not():
+    """S2：揺れの小さい選手は前と同じ、大きい選手は移動距離・最高の速さのならしが強くなる。"""
+    from smash_speed.movement import MovementOptions, smooth_track
+
+    off = MovementOptions(jitter_ref_m=0, dist_jitter_ref_m=0)
+    rng = np.random.default_rng(1)
+    t = np.arange(0, 8, 1 / FPS)
+    x = np.clip((t - 3) / 0.8, 0, 1) * 3.0
+    calm = pd.DataFrame({"t": t, "x": x + rng.normal(0, 0.03, len(t)), "y": rng.normal(0, 0.03, len(t)),
+                         "side": "h", "player": 0})
+    pd.testing.assert_frame_equal(smooth_track(calm), smooth_track(calm, off))
+    rough = calm.assign(x=x + rng.normal(0, 0.25, len(t)), y=rng.normal(0, 0.25, len(t)))
+    a, b = smooth_track(rough, off), smooth_track(rough)
+    assert b["peak_sigma_s"].iloc[0] > a["peak_sigma_s"].iloc[0]
+    assert b["peak_speed"].max() < a["peak_speed"].max()
+    assert path_length(b[["x", "y"]].to_numpy()) < path_length(a[["x", "y"]].to_numpy())
 
 
 def test_smoothing_removes_jitter_that_inflates_the_raw_path():

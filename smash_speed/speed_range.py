@@ -191,6 +191,11 @@ def reliable(shots: list) -> list:
     return [s for s in shots if is_reliable(s)] or [s for s in shots if s.speed_kmh is not None and math.isfinite(s.speed_kmh)]
 
 
+def unsure_mark(shot) -> str:
+    """確かさの低い初速（ほかに確かなものがなくて出したもの）に付ける印。"""
+    return "" if is_reliable(shot) else "？"
+
+
 def range_text(shot) -> str:
     """1 本だけの初速に添える文：「・95% で 268〜519」。範囲がなければ空。"""
     lo, hi = shot.speed_ci_low_kmh, shot.speed_ci_high_kmh

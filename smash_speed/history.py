@@ -34,7 +34,7 @@ from typing import Any
 import numpy as np
 
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
-from smash_speed.speed_range import reliable
+from smash_speed.speed_range import is_reliable
 
 HISTORY_CSV = "history.csv"
 HISTORY_HTML = "history.html"
@@ -211,8 +211,8 @@ def day_row(date: str, sessions: list[Session]) -> dict[str, Any]:
     rallies = [r for x in sessions for r in x.rallies]
     # 速さが空・NaN（手で直した一覧など）のショットは速さの数字に入れない
     smash = [s for s in shots if s.shot_type == SPEED_TYPE and _num(s.speed_kmh) is not None]
-    sp = [s.speed_kmh for s in reliable(smash)]        # 平均・最高に、確かさの低い初速は入れない
-    with_speed = reliable([s for s in shots if _num(s.speed_kmh) is not None])
+    sp = [s.speed_kmh for s in smash if is_reliable(s)]        # 平均・最高に、確かさの低い初速は入れない（それしかない日は空）
+    with_speed = [s for s in shots if _num(s.speed_kmh) is not None and is_reliable(s)]
     fastest = max(with_speed, key=lambda s: s.speed_kmh, default=None)
     known = [s for s in shots if s.shot_type != "unknown"]
     row: dict[str, Any] = {
@@ -269,6 +269,7 @@ class DrillSession:
     video_key: str = ""
     span: tuple[float, float] = (0.0, float("inf"))
     analyzed: float = 0.0
+    hits_version: int = 1                # 打球の見つけ方の版（``drill.HITS_VERSION``。書いていない前の出力は 1）
 
 
 def _read_json(path: Path) -> Any:
@@ -311,7 +312,8 @@ def find_drill_sessions(root: str | Path, skipped: list[Skipped] | None = None) 
         info = {"video": stats.get("video"), **(info if isinstance(info, dict) else {})}
         date, src = _date_of(info, stats_path)
         out.append(DrillSession(d, date, src, Path(_video_of(info) or d.name).name, str(stats.get("kind") or ""), stats,
-                                _video_key(info, d), analyzed=stats_path.stat().st_mtime))
+                                _video_key(info, d), analyzed=stats_path.stat().st_mtime,
+                                hits_version=int(_num(info.get("hits_version")) or 1)))
     # 練習の解析は最後に drill_stats.json を書くので、検出の記録だけがあるのは途中で止まった解析
     for info_path in sorted(root.rglob(DRILL_INFO_FILE)):
         if not (info_path.parent / DRILL_STATS_FILE).exists():
@@ -349,7 +351,7 @@ def drill_row(s: DrillSession, basis: str | None = None) -> dict[str, Any]:
             "tempo_median_s": _num(tp.get("median_s")), "tempo_mean_s": _num(tp.get("mean_s")),
             "tempo_cv": _num(tp.get("cv")), "streak_median": _num(sh.get("median")),
             "streak_max": None if streak_max is None else int(streak_max),
-            "share_10_plus": _num(sh.get("share_10_plus"))}
+            "share_10_plus": _num(sh.get("share_10_plus")), "hits_version": s.hits_version}
 
 
 def kind_tempo_basis(sessions: list[DrillSession]) -> dict[str, str]:
@@ -597,7 +599,8 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
              '<p class="note">（ ）は同じ練習の種類の前の月（練習のあった月）との差。テンポは打つ間隔で、短いほど速い'
              '（練習の種類ごとに中央値か平均のどちらかにそろえる。下の推移を見る）。'
              '続いた本数は打ち合い 1 回の本数の中央値、ばらつきは打つ間隔の変動係数（小さいほどそろっている）。'
-             'テンポ・続いた本数・ばらつきは練習ごとの値の平均。時間は動画の長さ、打ち合いは打ち合っていた時間。</p></section>']
+             'テンポ・続いた本数・ばらつきは練習ごとの値の平均。時間は動画の長さ、打ち合いは打ち合っていた時間。'
+             f'{_version_note(drows)}</p></section>']
     for k in sorted({r["kind"] for r in drows}, key=lambda k: (k == "", k)):
         rows = [r for r in drows if r["kind"] == k]
         charts = []
@@ -610,7 +613,7 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
         last = rows[-1]
         note = (f'{len(rows)} 回の練習（{rows[0]["date"]}〜{last["date"]}）。いちばん新しい練習：'
                 f'テンポ {_f(last["tempo_s"], "{:.2f}")} 秒・続いた本数 {_f(last["streak_median"], "{:.1f}")} 本・'
-                f'ばらつき {_f(last["tempo_cv"], "{:.2f}")}。{_tempo_basis_note(rows)}')
+                f'ばらつき {_f(last["tempo_cv"], "{:.2f}")}。{_tempo_basis_note(rows)}{_version_note(rows)}')
         parts.append(f'<section><h2>基礎打ちの推移：{escape(_kind_label(k))}</h2><p class="note">{note}</p>'
                      f'{"".join(charts) or "<p class=note>練習が 2 回になると推移の図が出ます。</p>"}</section>')
     return "".join(parts)
@@ -625,6 +628,13 @@ def _tempo_basis_note(rows: list[dict[str, Any]]) -> str:
         text += (f'{len(other)} 回はその回のレポートでは{"中央値" if mean else "平均"}を出しているので、'
                  'レポートのテンポと少し違います。')
     return text
+
+
+def _version_note(rows: list[dict[str, Any]]) -> str:
+    """打球の数え方が違う版の結果が混ざっているときの注意。"""
+    old = sum(r.get("hits_version", 1) < max(x.get("hits_version", 1) for x in rows) for r in rows)
+    return (f"{old} 回は、打球の数え方を直す前に解析したものです。本数やテンポは、そのままでは比べられません"
+            "（解析し直すとそろいます）。") if old else ""
 
 
 def _f(v: Any, fmt: str = "{:.0f}") -> str:

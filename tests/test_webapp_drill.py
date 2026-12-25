@@ -1,6 +1,7 @@
 """GUI の「基礎打ちの解析」（/api/drill・/api/drill/kind・/api/drill_scene・/report/drill。ROADMAP v2 の G6）のテスト。"""
 
 import json
+import re
 import sys
 import time
 
@@ -8,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from smash_speed.camera import look_at
 from smash_speed import drill
 from smash_speed import video_queue as vq
 from smash_speed.shot_list import DETECTIONS_FILE
@@ -261,6 +263,26 @@ def test_hit_found_only_by_sound_can_be_confirmed(web):
     assert pd.read_csv(dd / drill.HITS_FILE).method.tolist()[-1] == "audio"
 
 
+def test_sound_only_hit_keeps_its_side_after_swap_and_new_analysis(web):
+    """打ち合いの頭の、音だけの球を確かめてから打った人を入れかえる。解析し直しても、その球も入れかえたまま。"""
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    first = float(t[0]) - 0.6
+    h = pd.read_csv(dd / drill.HITS_FILE).assign(method="track")
+    h = pd.concat([pd.DataFrame({"t": [first], "side": ["o"], "method": ["audio"]}), h], ignore_index=True)
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    assert client.get("/api/drill").get_json()["ok"]
+    assert _edit(client, first, True)["ok"]
+    assert client.post("/api/drill/swap_sides", json={"i": 0}).get_json()["ok"]
+    fixed = _sides(dd)
+    assert fixed[0] == "h"
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    drill.segments_for_dir(dd, progress=lambda m: None)
+    assert drill_user.apply(dd) and _sides(dd) == fixed
+
+
 def test_all_hits_can_be_removed(web):
     client, dd = web
     t = _fake_drill(dd)
@@ -332,10 +354,22 @@ def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_pa
     assert (a["kind"], a["n"], a["longest"], a["label"], a["video_exists"], a["report"]) == ("drill", 14, 8, "スマッシュ", False, True)
     assert (b["kind"], b["n"], b["n_rallies"], b["fastest"], b["video_exists"], b["report"]) == ("shots", 5, 2, 201.5, True, False)
     assert c["name"] == "broken" and not c["video_exists"]
-    assert client.get("/report/saved", query_string={"dir": a["dir"]}).status_code == 200
+    r = client.get("/report/saved", query_string={"dir": a["dir"]})
+    assert r.status_code == 200
+    # 練習まとめへのリンクは、開いている動画ではなく、この結果のものへ行く
+    link = re.search(r'href="([^"]*drill_summary\.html)"', r.get_data(as_text=True))[1].replace("&amp;", "&")
+    page = client.get(link)
+    assert page.status_code == 200 and "synthetic" in page.get_data(as_text=True)
+    assert client.get("/report/saved", query_string={"dir": a["dir"], "file": "drill_stats.json"}).status_code == 404
     (tmp_path / REPORT_FILE).write_text("x", encoding="utf-8")
     for d in (b["dir"], str(tmp_path), a["dir"] + "/../../..", ""):
         assert client.get("/report/saved", query_string={"dir": d}).status_code == 404
+    # 前の版が書いたレポートの「h の側」も、開くときにカメラから見た言葉に直す
+    cam = look_at((-12.0, 0.5, 3.0), (0.0, 0.0, 1.0), 1000.0, 1280, 720)
+    (shots / "c.json").write_text(json.dumps({"camera": cam.to_dict()}), encoding="utf-8")
+    (shots / vq.SHOTS_DONE).write_text(json.dumps({"calib": str(shots / "c.json")}), encoding="utf-8")
+    (shots / REPORT_FILE).write_text("<p>h の側</p>", encoding="utf-8")
+    assert "手前の側" in client.get("/report/saved", query_string={"dir": str(shots)}).get_data(as_text=True)
 
 
 def test_compares_with_the_previous_practice_of_the_same_kind(web):
@@ -359,5 +393,8 @@ def test_compares_with_the_previous_practice_of_the_same_kind(web):
     r = client.get("/api/drill/previous").get_json()
     assert r["previous"]["video"] == "last.mp4" and r["previous"]["tempo_s"] == 0.60 and r["n_before"] == 2
     assert r["now"]["tempo_s"] == 0.50 and r["now"]["streak_max"] == 30
+    f = dd / drill.DETECT_INFO_FILE
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "hits_version": drill.HITS_VERSION}), encoding="utf-8")
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # 前の回は、数え方の違う前の版で解析した
     put(dd, "2026-11-20", "", 0.50, 30)
     assert client.get("/api/drill/previous").get_json()["previous"] is None           # 種類を決めていない

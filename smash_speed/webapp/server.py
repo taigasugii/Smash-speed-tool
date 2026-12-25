@@ -26,18 +26,18 @@ import webbrowser
 import zipfile
 import zlib
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import cv2
 import numpy as np
 import pandas as pd
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, jsonify, make_response, request, send_file, send_from_directory
 
 from smash_speed.calibration import calibrate, landmark_table, load_calibration, save_calibration
-from smash_speed.calibration.io import (accept_provisional, agent_calibration_path, calib_hints, human_calibration_path)
+from smash_speed.calibration.io import (accept_provisional, agent_calibration_path, calib_hints, frame_time_for, human_calibration_path)
 from smash_speed.calibration.solve import net_top_curve
 from smash_speed.camera import Camera
 from smash_speed.config import PROJECT_ROOT, load_config
@@ -142,6 +142,9 @@ class Task:
                 else:
                     keep.restore(self.keep)
                     self.lines.append("解析し直す前の結果に戻しました。")
+        except PermissionError:          # 表を Excel などで開いたまま。写しは残るので、次に結果を見るときに戻す
+            self.lines.append("ほかのアプリで開いているファイルがあり、前の結果をまだ戻せていません。閉じてから、結果の画面を開き直してください。")
+            status = "failed" if status == "done" else status
         except (OSError, zipfile.BadZipFile) as e:
             self.lines.append(f"前の結果の写しを扱えませんでした: {e}")
             status = "failed" if status == "done" else status
@@ -474,7 +477,7 @@ def meta_dict(m: VideoMeta) -> dict[str, Any]:
     return {"tag": _video_tag(m), "path": m.path, "name": Path(m.path).name, "width": m.width, "height": m.height,
             "fps": m.fps_meta, "capture_fps": m.capture_fps, "slow": m.time_scale != 1.0,
             "n_frames": m.n_frames, "duration": float(m.timestamps[-1]), "vfr": m.is_vfr,
-            "has_audio": m.has_audio, "timestamps": [round(float(t), 5) for t in m.timestamps]}
+            "has_audio": m.has_audio, "warnings": m.warnings, "timestamps": [round(float(t), 5) for t in m.timestamps]}
 
 
 def load_camera() -> dict[str, Any] | None:
@@ -763,6 +766,8 @@ def _probe_cached(path: str, fps: float | None) -> VideoMeta:
     c = d / f"probe_{key}.json"
     try:
         v = json.loads(c.read_text(encoding="utf-8"))
+        if {x.name for x in fields(VideoMeta)} - v.keys():
+            raise ValueError("前の版が残した情報で、足りない項目がある")     # 既定の値で補うと、違うコマが出ることがある
         return VideoMeta(**{**v, "path": str(f), "timestamps": np.array(v["timestamps"], dtype=float)})
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -1178,7 +1183,8 @@ def calib_save():
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     fields = {"net_band": {"image_px": hints["net_band"].tolist(), "error_px": [float(e) for e in res.net_band_px]}} \
         if "net_band" in hints and res.net_band_px is not None else None
-    save_calibration(res, path, video=S.meta.path, frame_time_s=b.get("time"), extra={"view": b.get("view")}, fields=fields)
+    save_calibration(res, path, video=S.meta.path, frame_time_s=b.get("time"), extra={"view": b.get("view")}, fields=fields,
+                     time_scale=S.meta.time_scale)
     S.state.update(calib=path, calib_video=S.meta.path, draft_points={}, draft_auto={}, draft_hints=None)
     S.save()
     return ok(calib=load_camera(), path=path)
@@ -1215,7 +1221,7 @@ def calib_provisional():
         "points": {n: [round(float(v) * k, 1) for v in q["image_px"]] for n, q in pts.items()},
         "errors": {n: q.get("error_px") for n, q in pts.items()}, "n_points": len(pts), "rmse_px": data.get("rmse_px"),
         "hints": calib_hints(data, k), "overlay": project_court(cam2, S.cfg()),
-        "camera_center": cam2.center.round(2).tolist(), "time": data.get("frame_time_s"), "note": data.get("note"),
+        "camera_center": cam2.center.round(2).tolist(), "time": frame_time_for(data, S.meta), "note": data.get("note"),
         "human_exists": human_calibration_path(out_root(), _name()).exists()})
 
 
@@ -1892,12 +1898,31 @@ def sessions():
 @app.get("/report/saved")
 def report_saved():
     """前に解析した結果のレポート（``dir`` は ``/api/sessions`` の ``dir``。動画を開いていなくても見られる）。"""
-    from smash_speed.rally_report import REPORT_FILE
+    from smash_speed.practice_summary import DRILL_SUMMARY_FILE, SUMMARY_FILE
+    from smash_speed.rally_report import REPORT_FILE, SHOT_LIST_FILE
+    from smash_speed.side_names import rename
 
-    p = _under_out_root(Path(request.args.get("dir") or "") / REPORT_FILE)
+    name = request.args.get("file") or REPORT_FILE
+    if name not in (REPORT_FILE, SUMMARY_FILE, DRILL_SUMMARY_FILE):
+        abort(404)
+    d = request.args.get("dir") or ""
+    p = _under_out_root(Path(d) / name)
     if p is None:
         abort(404)
-    return _page(p)
+    if name != REPORT_FILE:
+        return _page(p)
+    # 練習まとめへのリンクは、今開いている動画のものではなく、このレポートと同じフォルダのものにする
+    html = p.read_text(encoding="utf-8")
+    for f in (SUMMARY_FILE, DRILL_SUMMARY_FILE):
+        html = html.replace(f'href="{f}"', f'href="/report/saved?dir={quote(d)}&amp;file={f}"')
+    # 前の版が書いたレポートには「h の側」と残っている
+    try:
+        html = rename(html, json.loads((p.parent / SHOT_LIST_FILE).read_text(encoding="utf-8")).get("calib"))
+    except (OSError, ValueError, AttributeError):
+        pass
+    resp = make_response(html)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.get("/api/result")
@@ -2244,7 +2269,8 @@ def drill_result():
             sides = {}
     return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
-              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes, highlights=_drill_highlights(d))
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes,
+              warnings=info.get("video_warnings") or [], highlights=_drill_highlights(d))
 
 
 @app.get("/api/drill/previous")
@@ -2252,6 +2278,7 @@ def drill_previous():
     """開いている動画の基礎打ちの数字と、同じ種類の前の練習（撮った日がいちばん近い前の回）の数字。なければ ``previous`` は None。
 
     数え方は「日ごとの記録」と同じ（``history``）：テンポの代表値を同じ種類の中でそろえ、同じ動画の古い解析は数えない。
+    打球の数え方の版が違う回は、数え方の違いが練習の違いに見えるので、相手にしない。
     """
     from smash_speed.history import drill_history_rows, find_drill_sessions
 
@@ -2263,7 +2290,7 @@ def drill_previous():
     if at is None or not sessions[at].kind:                 # 種類を決めていない練習どうしは、比べても意味がない
         return ok(previous=None)
     rows = drill_history_rows(sessions)
-    before = [r for r in rows[:at] if r["kind"] == rows[at]["kind"]]
+    before = [r for r in rows[:at] if (r["kind"], r["hits_version"]) == (rows[at]["kind"], rows[at]["hits_version"])]
     return ok(previous=before[-1] if before else None, now=rows[at], n_before=len(before))
 
 

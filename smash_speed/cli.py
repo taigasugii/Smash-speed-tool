@@ -52,7 +52,7 @@ def cmd_calibrate(a: argparse.Namespace, cfg: dict) -> int:
         if res is None:
             print("中止しました")
             return 1
-    save_calibration(res, a.out, video=str(a.video), frame_time_s=a.time)
+    save_calibration(res, a.out, video=str(a.video), frame_time_s=a.time, time_scale=meta.time_scale)
     print(f"保存しました: {a.out}  RMSE {res.rmse_px:.2f} px  f = {res.camera.f:.0f} px  "
           f"カメラ位置 {res.camera.center.round(2)} m")
     for n, e in zip(res.names, res.errors_px):

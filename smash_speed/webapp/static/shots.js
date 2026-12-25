@@ -1,6 +1,8 @@
 // ショットの一覧（動画 1 本のすべてのショットを、種類・初速つきで並べる。ROADMAP B5b）
 "use strict";
 
+const LOW_CONF = 0.25;  // 確かさがこれより低い初速は、平均・最高に入れない（speed_range.MIN_CONFIDENCE と同じ）
+
 App.views.shots = {
   title: "ショットの一覧",
   crumb: () => App.meta ? App.meta.name : "",
@@ -193,14 +195,21 @@ App.views.shots = {
 
   // ---- 種類ごとの本数と速さ
   renderSummary(el, info, shots) {
+    // 動画を開いたときに出しているものは、くり返さない
+    const warn = warnBox([info.camera_moved && info.camera_moved.text, ...(info.video_warnings || []).filter((w) => !(App.meta.warnings || []).includes(w))]);
+    if (warn) el.appendChild(warn);
     const by = info.by_type || {};
     const n = shots.length;
     const nSpeed = shots.filter((s) => s.speed_kmh != null).length;
     const range = info.start_s != null ? `${fmt(info.start_s, 1)}〜${fmt(info.end_s, 1)} 秒` : "動画全体";
+    const unsure = (v) => v.max_kmh != null && v.n_reliable === 0;
+    // 前の版の結果には n_reliable がない（前の決め方の数字なので、何も書かない）
+    const note = !Object.values(by).some((v) => v.n_reliable != null) ? ""
+      : `平均と最高は、確かな初速だけで出します${Object.values(by).some(unsure) ? "（「？」の付いた種類は、確かでない初速しかありません）" : ""}。`;
     const card = h(`<div class="card"><h2>種類ごとの本数と速さ</h2>
       <p class="desc">${range}：ショット ${n} 本（ラリー ${info.n_rallies ?? "—"} 本）、そのうち初速が出たもの ${nSpeed} 本。
         ${info.used_audio ? "打った音も使いました。" : "音がないため、シャトルの動きだけで打った瞬間を見つけました。"}
-        ${this.playersText(info.players)}カードを押すと、その種類だけを下の表に出します。</p>
+        ${this.playersText(info.players)}${note}カードを押すと、その種類だけを下の表に出します。</p>
       <div class="row" id="tiles" style="flex-wrap:wrap;gap:10px"></div>
       <div class="callout" style="margin-top:12px">種類は、初速・打ち出しの角度・打った高さ・落ちた所から<b>決まりに沿って</b>分けています。
         実際の試合の動画ではまだ確かめきれていないので、<b>目安</b>として見てください。</div>
@@ -214,7 +223,7 @@ App.views.shots = {
     for (const [k, v] of Object.entries(by)) {
       const t = h(`<button class="card" style="padding:10px 14px;min-width:130px;text-align:left;cursor:pointer;margin:0;${this.filter === k ? "outline:2px solid var(--primary)" : ""}">
         <div class="muted small">${esc(v.label)}</div><div style="font-size:22px;font-weight:800">${v.n} <span style="font-size:13px">本</span></div>
-        <div class="small">${v.max_kmh != null ? `平均 ${fmt(v.mean_kmh, 0)} / 最高 <b>${fmt(v.max_kmh, 0)}</b> km/h` : '<span class="muted">初速なし</span>'}</div></button>`);
+        <div class="small">${v.max_kmh != null ? `平均 ${fmt(v.mean_kmh, 0)} / 最高 <b>${fmt(v.max_kmh, 0)}</b> km/h${unsure(v) ? "？" : ""}` : '<span class="muted">初速なし</span>'}</div></button>`);
       t.onclick = () => { this.filter = this.filter === k ? "all" : k; go("shots"); };
       tiles.appendChild(t);
     }
@@ -251,7 +260,8 @@ App.views.shots = {
     for (const s of shown) {
       const ci = s.speed_ci_low_kmh != null && s.speed_ci_high_kmh != null ? `${fmt(s.speed_ci_low_kmh, 0)}–${fmt(s.speed_ci_high_kmh, 0)}` : "—";
       const c = s.speed_kmh == null ? null : s.confidence;  // 初速が出なかったショットの確かさは出さない
-      const conf = c == null ? '<span class="badge">—</span>' : c >= 0.7 ? '<span class="badge ok">高い</span>' : c >= 0.4 ? '<span class="badge warn">ふつう</span>' : '<span class="badge bad">低い</span>';
+      const conf = c == null ? '<span class="badge">—</span>' : c >= 0.7 ? '<span class="badge ok">高い</span>' : c >= 0.4 ? '<span class="badge warn">ふつう</span>' 
+        : c >= LOW_CONF ? '<span class="badge warn">やや低い</span>' : '<span class="badge bad" title="平均と最高には入れていません">低い</span>';
       const rally = s.rally_id != null ? `${s.rally_id}${s.index_in_rally != null ? `<span class="muted small">（${s.index_in_rally} 本目）</span>` : ""}` : "—";
       const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td class="not-sm">${rally}</td><td class="not-sm">${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
         <td>${s.shot_type === "unknown" ? `<span class="muted">${esc(s.label)}</span>` : `<span class="badge info">${esc(s.label)}</span>`}</td>

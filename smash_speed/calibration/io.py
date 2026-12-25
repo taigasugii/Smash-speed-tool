@@ -22,10 +22,11 @@ class CalibrationFileError(AnalysisError, ValueError):
 
 def save_calibration(result: CalibrationResult, path: str | Path, video: str | None = None,
                      frame_time_s: float | None = None, extra: dict[str, Any] | None = None,
-                     fields: dict[str, Any] | None = None) -> None:
+                     fields: dict[str, Any] | None = None, time_scale: float = 1.0) -> None:
     """推定結果を JSON に保存する。カメラを固定した撮影なら次の動画でも再利用できる。
 
     ``fields`` は、いちばん外側に足す項目（点のほかに使った手がかりなど。``calib_hints`` が読む）。
+    ``frame_time_s`` は合わせたコマの時刻、``time_scale`` はそのときの ``VideoMeta.time_scale``（``frame_time_for`` が読む）。
     """
     data = {
         "camera": result.camera.to_dict(),
@@ -41,10 +42,23 @@ def save_calibration(result: CalibrationResult, path: str | Path, video: str | N
         "warnings": result.warnings,
         "video": video,
         "frame_time_s": frame_time_s,
+        "time_scale": time_scale,
         "meta": run_metadata(extra),
         **(fields or {}),
     }
     write_text(path, json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def frame_time_for(data: dict[str, Any], meta: Any) -> float | None:
+    """合わせたコマの時刻を、今の動画の時刻で返す。分からなければ None。
+
+    スロー動画の撮影 fps を、合わせた後で入れる（直す）と、同じコマの時刻が変わる。前の版の合わせには、そのときの倍率が
+    書かれていないので、スロー動画では使わない。
+    """
+    t, scale = data.get("frame_time_s"), data.get("time_scale")
+    if t is None or (scale is None and meta.time_scale != 1.0):
+        return None
+    return float(t) if scale is None else float(t) * meta.time_scale / float(scale)
 
 
 # モデル（エージェント）が作った「仮の合わせ」。人の合わせ（``<保存先>/<動画>_calibration.json``）がないときだけ使う

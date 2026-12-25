@@ -105,6 +105,8 @@ def _apply_hits(out: Path, user: dict[str, Any]) -> bool:
         k = _nearest(hits, float(a["t"]))
         if k is not None and _only_sound(hits, k):
             hits.loc[k, "method"], changed = MANUAL, True
+            if a.get("side"):       # 確かめた後に、打った人を入れかえていることがある
+                hits.loc[k, "side"] = a["side"]
         elif k is None:
             hits, changed = _insert(hits, _manual_row(float(a["t"]), a.get("side") or "")), True
     if changed:
