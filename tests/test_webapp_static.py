@@ -118,6 +118,18 @@ def test_impossible_speed_limit_is_the_same_everywhere():
     assert _js("views.js").count("resultDoubt(R)") == 2
 
 
+def test_analysis_warnings_reach_the_screens():
+    """処理の途中の「[注意]」はログにしか出ないので、保存された注意（途中で切れた動画・スロー動画・カメラが動いた）を画面に出す。"""
+    from smash_speed.slow_motion import slow_motion_warning
+
+    core = _js("core.js")
+    assert "warnBox(App.meta.warnings)" in core and "video_warnings" in _js("shots.js") and "camera_moved" in _js("shots.js")
+    assert "warnBox((r.warnings" in _js("drill.js")
+    # 画面では、コマンドの書き方を消す（元の文が変わったら、ここで気づく）
+    src = Path(slow_motion_warning.__code__.co_filename).read_text(encoding="utf-8")
+    assert "（コマンドでは --capture-fps）" in src and "（コマンドでは --capture-fps）" in core and "1 秒のコマ数" in src
+
+
 def test_low_confidence_mark_matches_what_is_left_out_of_the_average():
     """一覧の「低い」は、平均・最高に入れない初速と同じ境目（ずれると、「低い」スマッシュが印なしで最高になる）。"""
     from smash_speed.speed_range import MIN_CONFIDENCE
