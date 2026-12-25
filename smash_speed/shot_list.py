@@ -73,6 +73,8 @@ from smash_speed.video_io import VideoMeta, check_video, extract_audio, load_wav
 
 SHOT_LIST_FILE = "shot_list.json"
 DETECTIONS_FILE = "detections.csv"
+# 学習したモデルで探して、シャトルがほとんど見つからなかったときに、すること（今の検出なら見つかることがある）
+TRY_BASELINE_HINT = "「練習させた見つけ方でシャトルを探す」の印を外して、もう一度解析してください（見つかることがあります）。"
 TRACKNET_DIR = "tracknet"         # 学習したモデルの検出の作業場所（``<出力先>/tracknet/detections.csv``）
 TRACKNET_THRESHOLD = 0.25         # 学習したモデルの熱の地図の閾値（F1b：打球の見つけ方で 0.25 が良い）
 BATCH_RALLIES = 8                 # 当てはめをまとめて解くとき（``fit_backend="batch"``）に、1 つのプロセスで同時に進めるラリーの数
@@ -793,7 +795,8 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     n_vis = int(det.visible.sum())
     if n_vis < 5:
         raise AnalysisError("シャトルがほとんど見つかりませんでした。",
-                            ["コートとシャトルが写っている動画か、検出する範囲が正しいかを確かめてください。"])
+                            ["コートとシャトルが写っている動画か、検出する範囲が正しいかを確かめてください。"]
+                            + ([TRY_BASELINE_HINT] if tracknet is not None else []))
     progress(f"[進行] シャトルが見えたコマ {n_vis} / {len(det)}")
     lap("shuttle_tracks")
 
