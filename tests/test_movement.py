@@ -37,6 +37,15 @@ def test_synthetic_footwork_distance_and_peak_speed():
         assert res[f"{side}_max_speed"]["max_abs"] < 0.2, res
 
 
+def test_box_noise_inflates_distance_and_peak_speed():
+    """M4：揺れなしでは少し短く・遅く、3 倍の揺れでは長く・速く出る（docs/footwork.md の表）。"""
+    calm = synthetic_benchmark(n_seeds=1, fps=FPS, noise_scale=0.0)
+    rough = synthetic_benchmark(n_seeds=1, fps=FPS, noise_scale=3.0)
+    for side in ("h", "o"):
+        assert -0.1 < calm[f"{side}_distance"]["bias"] < 0 and -0.15 < calm[f"{side}_max_speed"]["bias"] < 0, calm
+        assert rough[f"{side}_distance"]["bias"] > 0.05 and rough[f"{side}_max_speed"]["bias"] > 0.05, rough
+
+
 def test_smoothing_removes_jitter_that_inflates_the_raw_path():
     rng = np.random.default_rng(3)
     t, feet = footwork_path(15.0, FPS, "o", rng)
