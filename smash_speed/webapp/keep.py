@@ -45,6 +45,9 @@ def drop(d: str | Path) -> None:
 def restore(d: str | Path) -> None:
     """前の結果に戻す（ファイルの日時も戻すので、記録の推移の新しい・古いも変わらない）。"""
     d = Path(d)
+    # ほかのアプリがファイルを開いていて途中で止まることがある。写しを最新にしておくと、次の settle が
+    # 「解析は終わっていた」と取り違えて写しを消さず、もう一度戻す
+    os.utime(d / BEFORE_FILE)
     with zipfile.ZipFile(d / BEFORE_FILE) as z:
         try:
             times = json.loads(z.comment.decode("utf-8"))

@@ -260,6 +260,26 @@ def test_hit_found_only_by_sound_can_be_confirmed(web):
     assert pd.read_csv(dd / drill.HITS_FILE).method.tolist()[-1] == "audio"
 
 
+def test_sound_only_hit_keeps_its_side_after_swap_and_new_analysis(web):
+    """打ち合いの頭の、音だけの球を確かめてから打った人を入れかえる。解析し直しても、その球も入れかえたまま。"""
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    first = float(t[0]) - 0.6
+    h = pd.read_csv(dd / drill.HITS_FILE).assign(method="track")
+    h = pd.concat([pd.DataFrame({"t": [first], "side": ["o"], "method": ["audio"]}), h], ignore_index=True)
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    assert client.get("/api/drill").get_json()["ok"]
+    assert _edit(client, first, True)["ok"]
+    assert client.post("/api/drill/swap_sides", json={"i": 0}).get_json()["ok"]
+    fixed = _sides(dd)
+    assert fixed[0] == "h"
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    drill.segments_for_dir(dd, progress=lambda m: None)
+    assert drill_user.apply(dd) and _sides(dd) == fixed
+
+
 def test_all_hits_can_be_removed(web):
     client, dd = web
     t = _fake_drill(dd)
