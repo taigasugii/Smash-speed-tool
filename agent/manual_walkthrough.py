@@ -470,7 +470,7 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         time.sleep(4.0)
         w.step("記録の推移", w.wait("App.current === 'history'", 10))
         w.shot("history")
-        c.js(f"openVideo({json.dumps(video)}, null).then(r => !!r)")     # コート合わせの済んだ動画で写す（まだだと案内だけになる）
+        c.js(f"openVideo({json.dumps(str(rally / 'rally.mp4'))}, null).then(r => !!r)")     # コート合わせの済んだ動画で写す（まだだと案内だけになる）
         for lab in MENU:
             w.menu(lab)
             time.sleep(1.0)
