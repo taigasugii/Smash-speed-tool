@@ -28,7 +28,7 @@ App.views.fastest = {
         <div class="s"><span class="n">③</span><b>詳しく解析して並べる</b><span class="muted small">確認した値で解析し、速い順に並べます（1 本 5〜30 秒）</span></div>
       </div>
       <div class="callout" style="margin-top:12px">手順 2 の<b>コートの合わせ込みをそのまま使います</b>。動画の途中でカメラを動かしていないことが前提です。
-        ①のだいたいの初速は、打つ人と着地点を推定して出しているため <b>±30% ほどずれる</b>ことがあります（速そうな 8 個を最初から選んでおきます）。順位は ③ の結果で決めてください。</div>
+        ①のだいたいの初速は、打つ人と着地点を推定して出しているため <b>±30% ほどずれる</b>ことがあります（速そうな 8 個と、だいたいの推定では速さが決まらないものを、最初から選んでおきます）。順位は ③ の結果で決めてください。</div>
       <div class="row" style="margin-top:12px"><button class="btn ${cands.length ? "" : "primary"}" id="find">${cands.length ? "候補を探し直す" : "① 候補を探す"}</button>
         ${App.state.roi ? `<label class="row small"><input type="checkbox" id="useroi" ${r.info && r.info.roi ? "checked" : ""}> 手順 3 の「検出する範囲」の中だけで探す（選手の動きと間違えやすい動画で）</label>` : ""}
         <label class="row small"><input type="checkbox" id="players" ${r.info && r.info.players && !r.info.players.error ? "checked" : ""}> 打つ人の足元を、選手の立ち位置から入れる（時間が延びます）</label>
@@ -99,7 +99,7 @@ App.views.fastest = {
   // ---- ①の候補の一覧と ②
   renderList(el) {
     const all = this.cands.slice().sort((a, b) => (b.rough_kmh ?? -1) - (a.rough_kmh ?? -1));
-    const shown = all.filter((c) => this.filter === "all" ? true : this.filter === "ok" ? c.status === "ok" : c.status === "ok" && c.smash_like);
+    const shown = all.filter((c) => this.filter === "all" ? true : this.filter === "ok" ? c.status === "ok" : c.status === "ok" && (c.smash_like || c.too_fast || c.selected));
     const card = h(`<div class="card"><div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
         <h2 style="margin:0;flex:1">① 見つかった候補（だいたいの初速が速い順）</h2>
         <div class="seg" id="flt"><button data-v="smash">スマッシュらしいもの</button><button data-v="ok">軌道が見つかったもの</button><button data-v="all">すべての打球音</button></div></div>
@@ -121,15 +121,15 @@ App.views.fastest = {
     if (!shown.length) tb.appendChild(h(`<tr><td colspan="6" class="muted">この絞り込みでは候補がありません。上の切り替えで「軌道が見つかったもの」を選んでください。</td></tr>`));
     for (const c of shown) {
       const st = c.status !== "ok" ? `<span class="badge">${esc(c.note || "シャトルが見つからない")}</span>`
-        : [c.confirmed ? '<span class="badge ok">確認済み</span>' : "", c.doubtful ? `<span class="badge bad" title="${esc(c.note)}">推定が怪しい</span>` : "",
-          c.smash_like ? '<span class="badge info">スマッシュらしい</span>' : '<span class="badge">スマッシュ以外かも</span>',
+        : [c.confirmed ? '<span class="badge ok">確認済み</span>' : "", c.too_fast ? '<span class="badge warn">速さは詳しく解析して確かめる</span>' : c.doubtful ? `<span class="badge bad" title="${esc(c.note)}">推定が怪しい</span>` : "",
+          c.too_fast ? "" : c.smash_like ? '<span class="badge info">スマッシュらしい</span>' : '<span class="badge">スマッシュ以外かも</span>',
           !c.confirmed && c.hitter_source === "players" ? '<span class="badge" title="打った時の選手の立ち位置を、打つ人の足元に入れました">足元は選手の位置から</span>' : "",
           c.stale ? '<span class="badge warn">直した後の解析がまだ</span>'
             : c.result && c.result.kmh != null ? `<span class="badge ok">解析済み ${fmt(c.result.kmh, 0)} km/h</span>` : "",
           c.doubtful ? `<div class="muted small">${esc(c.note)}</div>` : ""].join(" ");
       const tr = h(`<tr><td><input type="checkbox" ${c.selected ? "checked" : ""} ${c.status === "ok" ? "" : "disabled"}></td>
         <td>${c.thumb_path ? `<img src="${fileUrl(c.thumb_path)}" style="width:160px;border-radius:6px;display:block">` : ""}</td>
-        <td>${fmt(c.t_onset, 2)} s</td><td class="r"><b>${c.rough_kmh != null ? fmt(c.rough_kmh, 0) : "—"}</b></td><td>${st}</td>
+        <td>${fmt(c.t_onset, 2)} s</td><td class="r"><b>${c.too_fast ? "？" : c.rough_kmh != null ? fmt(c.rough_kmh, 0) : "—"}</b></td><td>${st}</td>
         <td>${c.status === "ok" ? `<button class="btn sm ${this.editing === c.id ? "primary" : ""}">確認する</button>` : ""}</td></tr>`);
       $("input", tr).onchange = async (e) => { await api.post("/api/batch/update", { id: c.id, selected: e.target.checked }); c.selected = e.target.checked; count(); };
       const btn = $("button", tr);

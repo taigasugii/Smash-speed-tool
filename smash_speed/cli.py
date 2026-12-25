@@ -236,6 +236,9 @@ def cmd_find_smashes(a: argparse.Namespace, cfg: dict) -> int:
     print("速い順（だいたいの初速。打つ人・着地点を確認すると変わります）")
     for c in ok[:15]:
         print(f"  #{c.id:2d}  {c.t_onset:7.2f} s  {c.rough_kmh:6.0f} km/h  {'スマッシュらしい' if c.smash_like else ''}")
+    fast = [f"#{c.id}（{c.t_onset:.2f} s）" for c in cands if c.too_fast and c.selected]
+    if fast:
+        print(f"だいたいの推定では速すぎて順番が付かないので、詳しく解析して確かめるもの：{'、'.join(fast)}")
     print(f"出力: {a.out}")
     return 0
 

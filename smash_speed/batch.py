@@ -57,6 +57,7 @@ class Candidate:
     status: str = "pending"           # ok | no_track | off_court | fit_failed
     smash_like: bool = False          # 下向きで速い（スマッシュらしい）
     doubtful: bool = False            # 推定が怪しい（ありえない速さ・ずれが大きいなど）
+    too_fast: bool = False            # 怪しいのは速すぎることだけ（本当に速いスマッシュのことがある）
     note: str = ""
     n_frames: int = 0
     t_impact: float | None = None
@@ -285,6 +286,24 @@ def _approx_positions(p0: np.ndarray, v0: np.ndarray, tau: np.ndarray, k: float,
 MAX_PLAUSIBLE_KMH = 450.0  # これより速い推定は失敗とみなす（男子の公式最速が約 565 km/h。一般でも上級者・軽量の攻撃型ラケットなら 400 km/h 前後まで出うる）
 
 
+# だいたいの初速がありえない速さになった球のうち、詳しく解析してみる条件。本当に速いスマッシュほど、最初の数コマが
+# ラケットと重なったり流れて写ったりして、だいたいの推定では探す範囲の上の端（612 km/h）に張り付くことがある
+TOO_FAST_MIN_FRAMES = 6    # 4〜5 コマしかない軌道は、詳しく解析しても速さが決まらない
+MAX_BLIND_S = 3.5 / 30     # 打ってから最初に写るまでがこれより長いと怪しいとみなす（30 fps で 3.5 コマ。fps の高い動画でも同じ時間）
+MAX_TOO_FAST = 4           # 上位 n_select 個に足す数の上限（1 個に数十秒かかる）
+
+
+def select_candidates(cands: list[Candidate], n_select: int) -> list[Candidate]:
+    """最初から詳しく解析する候補に印を付ける：スマッシュらしいものを速い順に ``n_select`` 個と、だいたいの推定では速すぎて
+    順番が付かないもの（``too_fast``。画像上のずれが小さい順に ``MAX_TOO_FAST`` 個まで）。スマッシュらしいものを速い順に返す。"""
+    ok = [c for c in cands if c.status == "ok"]
+    ranked = sorted([c for c in ok if c.smash_like], key=lambda c: -(c.rough_kmh or 0))
+    unsure = sorted([c for c in ok if c.too_fast], key=lambda c: c.rough_rms_px or 0)
+    for c in ranked[:n_select] + (unsure[:MAX_TOO_FAST] if n_select > 0 else []):
+        c.selected = True
+    return ranked
+
+
 def _back_extrapolate(t: np.ndarray, uv: np.ndarray, t_ref: float) -> tuple[np.ndarray, float]:
     """画像上の軌道を時刻 t_ref まで戻す。戻すコマ数も返す。
 
@@ -419,15 +438,17 @@ def _rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camer
                 "note": f"シャトルの軌道ではなさそうです（{kmh:.0f} km/h になってしまう）"}
     gap = (float(t[0]) - t_impact) / dt  # 打ってから最初に写るまでのコマ数
     doubt = []
-    if kmh > MAX_PLAUSIBLE_KMH:
-        doubt.append(f"{kmh:.0f} km/h はありえない速さです（推定の失敗）")
+    fast = kmh > MAX_PLAUSIBLE_KMH
+    if fast:
+        doubt.append(f"だいたいの推定では {kmh:.0f} km/h になり、速さが決まりません")
     if f.rms_px > 10.0:
         doubt.append(f"画像上のずれが大きい（{f.rms_px:.0f} px）")
-    if gap > 3.5:
+    if gap > 3.5 and float(t[0]) - t_impact > MAX_BLIND_S:
         doubt.append(f"打ってから {gap:.0f} コマ後まで写っていません")
     return {"status": "ok", "t_impact": t_impact, "rough_kmh": float(kmh), "rough_rms_px": float(f.rms_px),
             "n_frames": int(len(t)), "doubtful": bool(doubt), "note": "。".join(doubt),
             "smash_like": bool(f.v0[2] < 0 and kmh >= 120.0 and not doubt),
+            "too_fast": bool(fast and len(doubt) == 1 and f.v0[2] < 0 and len(t) >= TOO_FAST_MIN_FRAMES),
             "hitter": {"x": round(float(hit[0]), 3), "y": round(float(hit[1]), 3)},
             "landing": {"x": round(float(land[0]), 3), "y": round(float(land[1]), 3)}}
 
@@ -574,10 +595,7 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
     if o.players:
         info["players"] = players_step(replace(o, out_dir=new), cfg, meta, camera, cands, progress=progress)
 
-    # 速い順に上位 n_select 個（スマッシュらしいもの）を最初から選んでおく
-    ranked = sorted([c for c in cands if c.status == "ok" and c.smash_like], key=lambda c: -(c.rough_kmh or 0))
-    for c in ranked[:o.n_select]:
-        c.selected = True
+    ranked = select_candidates(cands, o.n_select)
     for rel in written:
         if (new / rel).exists():
             os.replace(new / rel, out / rel)

@@ -5,8 +5,9 @@ import json
 import numpy as np
 import pytest
 
-from smash_speed.batch import (BatchOptions, _back_extrapolate, analyze_selected, find_candidates, load_candidates,
-                               save_candidates, strong_onsets)
+from smash_speed import batch
+from smash_speed.batch import (BatchOptions, Candidate, _back_extrapolate, analyze_selected, find_candidates,
+                               load_candidates, save_candidates, select_candidates, strong_onsets)
 from smash_speed.config import load_config
 from smash_speed.shots import read_shots, side_of
 from smash_speed.validate import make_synthetic_session
@@ -29,6 +30,39 @@ def test_back_extrapolate_decelerating_track():
     assert n == pytest.approx(2.0)
     # 最初の点の 1 コマ前の移動は 60 / 0.6 = 100、その前は 100 / 0.6
     assert u0[0] == pytest.approx(x[0] - 100 - 100 / 0.6, abs=1e-6)
+
+
+def test_a_shot_too_fast_to_rank_is_analyzed_too():
+    """だいたいの推定が速すぎただけの球は、本当に速いことがあるので、上位の数とは別に選ぶ。"""
+    def c(i, kmh, **k):
+        return Candidate(i, float(i), 1.0, 0.0, 1.0, **{"status": "ok", "rough_kmh": kmh, "rough_rms_px": 1.0 + i, **k})
+    cands = [c(i, 200.0 + i, smash_like=True) for i in range(10)]
+    cands += [c(i, 612.0, doubtful=True, too_fast=True) for i in range(10, 16)]
+    cands += [c(20, 612.0, doubtful=True), c(21, 90.0), c(22, 612.0, too_fast=True, status="fit_failed")]
+    ranked = select_candidates(cands, 8)
+    assert [x.id for x in ranked] == list(range(9, -1, -1))
+    fast = list(range(10, 10 + batch.MAX_TOO_FAST))                       # ずれの小さい順に、上限まで
+    assert [x.id for x in cands if x.selected] == list(range(2, 10)) + fast
+    for x in cands:
+        x.selected = False
+    select_candidates(cands, 0)
+    assert not any(x.selected for x in cands)
+
+
+@pytest.mark.parametrize("fps, late, blind", [(240, 0.05, False), (30, 0.05, False), (30, 0.2, True)])
+def test_blind_time_after_the_hit_does_not_depend_on_fps(fps, late, blind):
+    """打ってから写るまでの長さは時間で見る（240 fps の 12 コマは 0.05 秒で、怪しくない）。"""
+    from smash_speed.camera import look_at
+    from smash_speed.physics import PhysicsParams, simulate_until_ground
+
+    cfg = load_config()
+    cam = look_at(np.array([-10.0, -4.0, 3.0]), np.array([0.0, 0.0, 1.0]), 1500.0, 1920, 1080)
+    tr = simulate_until_ground(np.array([-4.0, 0.0, 2.5]), np.array([60.0, 0.0, -8.0]), 0.0, PhysicsParams.from_config(cfg), n_dense=2000)
+    t = np.arange(late, 0.4, 1 / fps)
+    uv = cam.project(np.column_stack([np.interp(t, tr["t"], tr["pos"][:, k]) for k in range(3)]))
+    r = batch.rough_estimate(t, uv, 0.02, cam, cfg)
+    assert r["status"] == "ok" and ("写っていません" in r["note"]) == blind
+    assert not (r["too_fast"] and r["smash_like"])
 
 
 @pytest.fixture(scope="module")
