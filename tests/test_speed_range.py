@@ -168,3 +168,16 @@ def test_fits_without_a_range_and_shots_after_the_net():
     fits[1].obs = None                              # 誤差を見積もれないときも、確かさは空にしない
     assert shot_ranges(fits, phys)[1] == (None, None, 0.0)
     assert not is_reliable(shot_fit.shot_fits_to_shots(fits, phys)[1])
+
+
+def test_type_summary_counts_reliable_speeds():
+    """確かな初速が 1 本もない種類が、画面で分かるように本数を付ける。"""
+    from smash_speed.shot_list import summarize
+    from smash_speed.shots import Shot
+
+    shots = [Shot(t_hit_s=float(i), side="h", shot_type=t, speed_kmh=v, confidence=c)
+             for i, (t, v, c) in enumerate((("net", 488.0, 0.1), ("smash", 300.0, 0.6), ("smash", 471.0, 0.05), ("lob", None, None)))]
+    r = summarize(shots)
+    assert (r["net"]["n_reliable"], r["net"]["max_kmh"]) == (0, 488.0)
+    assert (r["smash"]["n_reliable"], r["smash"]["max_kmh"]) == (1, 300.0)
+    assert (r["lob"]["n_reliable"], r["lob"]["max_kmh"]) == (0, None)
