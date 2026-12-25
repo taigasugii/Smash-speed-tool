@@ -1,6 +1,7 @@
 """GUI の「基礎打ちの解析」（/api/drill・/api/drill/kind・/api/drill_scene・/report/drill。ROADMAP v2 の G6）のテスト。"""
 
 import json
+import re
 import sys
 import time
 
@@ -352,7 +353,13 @@ def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_pa
     assert (a["kind"], a["n"], a["longest"], a["label"], a["video_exists"], a["report"]) == ("drill", 14, 8, "スマッシュ", False, True)
     assert (b["kind"], b["n"], b["n_rallies"], b["fastest"], b["video_exists"], b["report"]) == ("shots", 5, 2, 201.5, True, False)
     assert c["name"] == "broken" and not c["video_exists"]
-    assert client.get("/report/saved", query_string={"dir": a["dir"]}).status_code == 200
+    r = client.get("/report/saved", query_string={"dir": a["dir"]})
+    assert r.status_code == 200
+    # 練習まとめへのリンクは、開いている動画ではなく、この結果のものへ行く
+    link = re.search(r'href="([^"]*drill_summary\.html)"', r.get_data(as_text=True))[1].replace("&amp;", "&")
+    page = client.get(link)
+    assert page.status_code == 200 and "synthetic" in page.get_data(as_text=True)
+    assert client.get("/report/saved", query_string={"dir": a["dir"], "file": "drill_stats.json"}).status_code == 404
     (tmp_path / REPORT_FILE).write_text("x", encoding="utf-8")
     for d in (b["dir"], str(tmp_path), a["dir"] + "/../../..", ""):
         assert client.get("/report/saved", query_string={"dir": d}).status_code == 404

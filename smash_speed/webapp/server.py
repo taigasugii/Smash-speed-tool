@@ -29,12 +29,12 @@ from collections import OrderedDict
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import cv2
 import numpy as np
 import pandas as pd
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, jsonify, make_response, request, send_file, send_from_directory
 
 from smash_speed.calibration import calibrate, landmark_table, load_calibration, save_calibration
 from smash_speed.calibration.io import (accept_provisional, agent_calibration_path, calib_hints, human_calibration_path)
@@ -1897,12 +1897,25 @@ def sessions():
 @app.get("/report/saved")
 def report_saved():
     """前に解析した結果のレポート（``dir`` は ``/api/sessions`` の ``dir``。動画を開いていなくても見られる）。"""
+    from smash_speed.practice_summary import DRILL_SUMMARY_FILE, SUMMARY_FILE
     from smash_speed.rally_report import REPORT_FILE
 
-    p = _under_out_root(Path(request.args.get("dir") or "") / REPORT_FILE)
+    name = request.args.get("file") or REPORT_FILE
+    if name not in (REPORT_FILE, SUMMARY_FILE, DRILL_SUMMARY_FILE):
+        abort(404)
+    d = request.args.get("dir") or ""
+    p = _under_out_root(Path(d) / name)
     if p is None:
         abort(404)
-    return _page(p)
+    if name != REPORT_FILE:
+        return _page(p)
+    # 練習まとめへのリンクは、今開いている動画のものではなく、このレポートと同じフォルダのものにする
+    html = p.read_text(encoding="utf-8")
+    for f in (SUMMARY_FILE, DRILL_SUMMARY_FILE):
+        html = html.replace(f'href="{f}"', f'href="/report/saved?dir={quote(d)}&amp;file={f}"')
+    resp = make_response(html)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.get("/api/result")

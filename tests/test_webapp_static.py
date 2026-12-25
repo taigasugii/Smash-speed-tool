@@ -118,6 +118,13 @@ def test_impossible_speed_limit_is_the_same_everywhere():
     assert _js("views.js").count("resultDoubt(R)") == 2
 
 
+def test_low_confidence_mark_matches_what_is_left_out_of_the_average():
+    """一覧の「低い」は、平均・最高に入れない初速と同じ境目（ずれると、「低い」スマッシュが印なしで最高になる）。"""
+    from smash_speed.speed_range import MIN_CONFIDENCE
+
+    assert float(re.search(r"const LOW_CONF = ([\d.]+);", _js("shots.js"))[1]) == MIN_CONFIDENCE
+
+
 def test_wide_mark_uses_the_narrow_range_when_there_is_one():
     """「幅が広い」は、足す前の範囲（same_*）があればそちらで決める。なければ今までどおり、出している範囲で決める。"""
     core = _js("core.js")
