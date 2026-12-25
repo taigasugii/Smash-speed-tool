@@ -347,7 +347,13 @@ const SHOWS_RESULTS = ["home", "drill", "shots", "queue", "list", "fastest", "re
 const Task = {
   id: null, n: 0, video: null, timer: null, onDone: null, running: false, polling: false, stopping: false,
   async start(kind, data = {}, onDone = null, title = "") {
-    const r = await api.post(`/api/run/${kind}`, data);
+    if (this.starting) return false;                  // 始まるまでの間に、もう一度押された
+    this.starting = true;
+    // PC がこんでいると、始まるまで数十秒かかることがある。押せていないように見えないようにする
+    const note = h('<div class="toast">始めています。このままお待ちください…</div>');
+    const slow = setTimeout(() => document.body.appendChild(note), 1000);
+    let r;
+    try { r = await api.post(`/api/run/${kind}`, data); } finally { clearTimeout(slow); note.remove(); this.starting = false; }
     if (!r.ok) { toast(r.error, "bad"); return false; }
     this.watch(r.task, title, onDone);
     return true;

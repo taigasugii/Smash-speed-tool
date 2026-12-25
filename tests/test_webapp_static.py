@@ -102,6 +102,13 @@ def test_same_page_again_keeps_the_place():
     assert "id === App.current ? boxes.map((b) => b.scrollTop)" in js
 
 
+def test_starting_twice_sends_one_request():
+    """始まるまで時間がかかっても、もう一度押した分は送らない。失敗しても、次は押せる。"""
+    s = _js("core.js").split("async start(kind", 1)[1].split("this.watch(", 1)[0]
+    assert s.index("if (this.starting) return false") < s.index("api.post(") < s.index("finally") < s.rindex("this.starting = false")
+    assert "始めています" in s
+
+
 def test_a_finished_task_does_not_take_over_another_screen():
     """終わったときに画面を移すのは ``Task.finished`` だけ（始めた画面を見ていなければ、移らずにボタンを出す）（N24）。"""
     for name in ("drill.js", "fastest.js", "form.js", "queue.js", "shots.js"):
