@@ -30,6 +30,19 @@ App.views.form = {
   key: (s) => s ? `${s.dir}|${s.id}` : "",
   find(k) { return this.shots.find((s) => this.key(s) === k) || null; },
 
+  /** 2 本の「お手本との近さ」の差を、関節の見つけ方の揺れより大きいかどうかと一緒に言う（揺れの内の差を、うまくなったと読まないように） */
+  scoreNote(A, B, c) {
+    let t = "お手本が違うので、2 本の点は比べられません。";
+    if (c) {
+      const d = `${+fmt(c.diff, 0) > 0 ? "+" : ""}${fmt(c.diff, 0).replace(/^-0$/, "0")} 点`;
+      t = c.changed ? `B − A は <b>${d}</b>。B の方がお手本に${c.diff > 0 ? "近い" : "遠い"}といえます。`
+        : `B − A は ${d}。この 2 本では ${fmt(c.margin, 0)} 点くらいまでの差は、関節の見つけ方の揺れでも出るので、<b>変わったとはいえません</b>。`;
+    }
+    const low = [["A", A], ["B", B]].filter(([, s]) => s.score_low_by >= 3).map(([n]) => n);
+    return `<h3>お手本との近さ</h3><p class="small" style="margin:0">A ${fmt(A.score, 0)} 点、B ${fmt(B.score, 0)} 点。${t}${
+      low.length ? ` ${low.join("・")} は関節の位置がはっきりしなかったので、点が低めに出ています。` : ""}</p>`;
+  },
+
   /** 開いている動画の前の解析で、候補のうち何本を出せたか（1 本も出せなかったときに、何も起きなかったように見えないように） */
   lastNote() {
     const l = this.last;
@@ -127,7 +140,9 @@ App.views.form = {
     const A = this.find(this.a), B = this.find(this.b);
     if (!A) return;
     const get = (s) => s ? api.get(`/api/form/pose?dir=${encodeURIComponent(s.dir)}&id=${encodeURIComponent(s.id)}`) : null;
-    const [pa, pb] = await Promise.all([get(A), get(B)]);
+    const q = (s) => encodeURIComponent(s);
+    const [pa, pb, cmp] = await Promise.all([get(A), get(B), B && A.score != null && B.score != null
+      ? api.get(`/api/form/compare?dir_a=${q(A.dir)}&a=${q(A.id)}&dir_b=${q(B.dir)}&b=${q(B.id)}`) : null]);
     if (!pa || !pa.ok) return box.appendChild(h(`<div class="card"><p class="desc">${esc(pa ? pa.error : "姿勢を読めません")}</p></div>`));
     this.pa = pa; this.pb = pb && pb.ok ? pb : null;
     const label = (s, c, n) => s ? `<b style="color:${c}">${n}</b> ${esc(s.date)} ${esc(s.video)} ${fmt(s.t, 2)} s` : "";
@@ -141,6 +156,7 @@ App.views.form = {
         <button class="btn sm" id="play">▶ 動かす</button>
         <input type="range" id="tt" min="-1" max="0.5" step="0.005" style="flex:1;min-width:160px">
         <span class="small" id="tlabel" style="min-width:110px"></span></div>
+      ${cmp && cmp.ok ? this.scoreNote(A, B, cmp.score) : ""}
       <h3>時間の変化</h3>
       <div class="seg" id="ser">${Object.entries(FORM_SERIES).map(([k, v]) => `<button data-v="${k}">${v}</button>`).join("")}</div>
       <canvas id="chart" style="width:100%;max-width:720px;height:200px;display:block;margin-top:8px"></canvas>

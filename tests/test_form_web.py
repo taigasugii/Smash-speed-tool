@@ -59,6 +59,21 @@ def test_form_says_how_many_swings_were_kept(client, tmp_path):
     form_table_main([str(out)])          # 0 本でも、続けて動かす表の作り直しで止まらない
 
 
+def test_score_difference_within_the_jitter_is_not_a_change(client):
+    """2 本の点の差は、揺れより大きいときだけ「変わった」とする。お手本が違う・点がないときは比べない（N46）。"""
+    from smash_speed.webapp.form_api import compare_scores
+
+    def shot(i, score, ref="お手本"):
+        return {"dir": "d", "id": i, "score": score, "reference": ref, "score_low_by": 2.0, "score_sd": 1.0, "fps": 60.0}
+    shots = [shot("a", 70.0), shot("b", 72.0), shot("c", 90.0), shot("d", 90.0, "別のお手本"), shot("e", None)]
+    r = compare_scores(shots, ("d", "a"), ("d", "b"))
+    assert not r["changed"] and r["diff"] == pytest.approx(2.0) and r["margin"] > 2.0
+    assert compare_scores(shots, ("d", "a"), ("d", "c"))["verdict"] == "上がった"
+    assert all(compare_scores(shots, ("d", "a"), ("d", x)) is None for x in ("d", "e", "ない"))
+    r = client.get("/api/form/compare", query_string={"dir_a": "x", "a": "a", "dir_b": "x", "b": "b"}).get_json()
+    assert r["ok"] and r["score"] is None
+
+
 def test_form_run_needs_a_video(client):
     r = client.post("/api/run/form", json={})
     assert r.status_code == 400 and "動画" in r.get_json()["error"]
