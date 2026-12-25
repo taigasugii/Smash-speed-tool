@@ -47,6 +47,7 @@ import pandas as pd
 from smash_speed import events
 from smash_speed.calibration.io import load_calibration, provisional_fields
 from smash_speed.camera import Camera
+from smash_speed.camera_shift import check_camera
 from smash_speed.detection.baseline import BaselineParams, detect_frames
 from smash_speed.errors import AnalysisError
 from smash_speed.doubles import assign_doubles, doubles_brief, pair_sides, prefit_feet, write_doubles
@@ -778,11 +779,15 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     rallies = split_rallies(shots, det, RallyOptions(max_gap_s=o.rally_gap_s), cfg.get("court"))
     write_shots(out / SHOTS_FILE, shots)
     write_rallies(out / RALLIES_FILE, rallies)
+    moved = check_camera(meta, o.calib, o.start_s, o.end_s)
+    if moved is not None:
+        progress(f"[注意] {moved['text']}")
+    lap("camera")
 
     info = {
         "video": str(Path(o.video).resolve()), "calib": str(Path(o.calib).resolve()), **provisional_fields(o.calib),
         "capture_fps": o.capture_fps, "fps": meta.capture_fps, "width": meta.width, "height": meta.height,
-        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "recorded_at": recorded_at(meta),
+        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "recorded_at": recorded_at(meta), "camera_moved": moved,
         "audio": str(Path(o.audio).resolve()) if o.audio else None,
         "detector": "tracknet" if tracknet is not None else ("file" if o.detections is not None else "baseline"),
         "detections": str(Path(det_path).resolve()) if det_path is not None else None,

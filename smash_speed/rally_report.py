@@ -276,7 +276,8 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     parts = [
         f'<header><p class="meta">ショットの統計</p><h1>{escape(name)}</h1>'
         f'<p class="meta">{escape("・".join(meta))}</p></header>',
-        f'<div class="tiles">{tiles_html}</div>',
+        (f'<p class="note"><b>注意</b>：{escape(info["camera_moved"]["text"])}</p>' if info.get("camera_moved") else "")
+        + f'<div class="tiles">{tiles_html}</div>',
         '<section><h2>ショットの種類の割合</h2>' + (share_bars or '<p class="note">種類の分かったショットがありません。</p>')
         + (f'<p class="note">種類が分からないショット {unknown} 本は割合に入れていません。</p>' if unknown else "")
         + '<p class="note">種類は軌道から決まりで決めた目安です（手で直した正解との比べはまだ）。</p></section>',
