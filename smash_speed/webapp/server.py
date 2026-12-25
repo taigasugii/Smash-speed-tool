@@ -1252,7 +1252,7 @@ def calib_reusable():
         return err("動画を開いてください")
     paths = _other_calibrations()
     img = _calib_image(body()) if paths else None
-    got = find_reusable(img, paths) if img is not None else None
+    got = find_reusable(img, paths, Path(S.meta.path).parent) if img is not None else None
     if got:
         got["name"] = Path(got["video"]).name if got.get("video") else Path(got["path"]).name
     return ok(found=got, tried=len(paths))
