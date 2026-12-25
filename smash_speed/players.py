@@ -25,7 +25,6 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
@@ -36,6 +35,7 @@ import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
 from smash_speed.camera import Camera
+from smash_speed.errors import download
 from smash_speed.geometry import floor_point
 from smash_speed.run_ahead import run_ahead
 
@@ -122,7 +122,7 @@ def ensure_model(name: str = DEFAULT_MODEL, models_dir: str | Path | None = None
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
     progress(f"[準備] 人の検出のモデル（{name}）を取得中")
-    urllib.request.urlretrieve(_YOLOX_URL.format(name=name), tmp)
+    download(_YOLOX_URL.format(name=name), tmp, "人を探すためのデータ")
     digest = _sha256(tmp)
     if digest != MODELS[name]:
         tmp.unlink(missing_ok=True)

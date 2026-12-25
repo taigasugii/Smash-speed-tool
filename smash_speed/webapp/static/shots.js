@@ -123,7 +123,7 @@ App.views.shots = {
         <label class="row small" title="相手が打つ時の小さなジャンプ（構え）、動き出しまでの時間、打った後に戻るまでの時間などを、ショットごとに出します。選手の立ち位置も記録します"><input type="checkbox" id="footwork" ${info.footwork ? "checked" : ""}> 選手の動き（構え・動き出し・戻り）と、ショットの出来の目安も出す</label>
         ${model ? `<label class="row small" title="この動画のようなバドミントンの動画で練習させたシャトルの見つけ方です。打った瞬間の見落としと、ほかの物をシャトルと間違えることが減ります"><input type="checkbox" id="model" ${info.detector === "baseline" ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ${gpu ? "" : "。この PC では GPU を使えないので、時間が何倍も長くかかります"}）</label>` : ""}
       </div>
-      ${!model && hint ? `<p class="muted small" id="modelhint" style="margin-top:6px">${esc(hint)}</p>` : ""}
+      ${model ? "" : modelHint(hint)}
       <div class="row" style="margin-top:12px"><button class="btn ${has ? "" : "primary"}" id="go">${has ? "解析し直す" : "解析を始める"}</button>
         <span class="muted small" id="eta"></span></div></div>`);
     let part = info.start_s != null || info.end_s != null;
