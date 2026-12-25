@@ -273,3 +273,28 @@ def test_players_keep_a_clear_hit_when_the_hitter_is_not_tracked(cam):
         # 前の決まり（必ず枠に届くこと）では、h 側の打球がなくなる
         old = find_hits(det, fps, onsets, camera=cam, players=p, unseen_score=np.inf, far_score=np.inf)
         assert match_hits(old, true_t, true_side)["tp"] < match_hits(got, true_t, true_side)["tp"]
+
+
+def test_closed_form_fit_matches_polyfit():
+    # ``_fit``・``_vel_sigma`` は閉じた式で解く。汎用の最小二乗（np.polyfit）と同じ答えになる
+    from smash_speed.hits import _fit, _pos, _vel, _vel_sigma
+
+    rng = np.random.default_rng(0)
+    for n in (2, 3, 4, 5, 12, 30):
+        for _ in range(20):
+            t = 400.0 + np.cumsum(rng.uniform(0.004, 0.06, n))
+            uv = rng.uniform(0, 3840, (n, 2))
+            t_ref, dt = t[0] + rng.uniform(-0.05, 0.3), 0.02
+            deg = 2 if n >= 4 else 1
+            want = np.array([np.polyfit(t - t_ref, uv[:, j], deg) for j in range(2)])
+            c = _fit(t, uv, t_ref)
+            assert np.allclose(c, want, rtol=1e-6, atol=1e-4)
+            assert np.allclose(_pos(c, t - t_ref), np.stack([np.polyval(w, t - t_ref) for w in want], axis=-1), atol=1e-4)
+            assert np.allclose(_vel(c, dt), [np.polyval(np.polyder(w), dt) for w in want], rtol=1e-6, atol=1e-4)
+            a = np.vander(t - t_ref, deg + 1, increasing=True)
+            assert _vel_sigma(t, t_ref, 2.0) == pytest.approx(2.0 * np.sqrt(np.linalg.inv(a.T @ a)[1, 1]), rel=1e-6)
+    # 時刻が 2 通りしかなく 2 次式が 1 つに決まらないときは、今までの解き方（いちばん小さい係数）と同じ
+    t2, uv2 = np.array([0.0, 0.0, 0.03, 0.03, 0.03]), rng.uniform(0, 100, (5, 2))
+    with pytest.warns(np.exceptions.RankWarning):
+        c = _fit(t2, uv2, 0.0)
+        assert np.allclose(c, [np.polyfit(t2, uv2[:, j], 2) for j in range(2)])

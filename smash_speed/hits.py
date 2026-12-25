@@ -108,23 +108,66 @@ def _split_tracklets(t: np.ndarray, max_gap_s: float) -> list[np.ndarray]:
 
 def _fit(t: np.ndarray, uv: np.ndarray, t_ref: float) -> np.ndarray:
     """``t - t_ref`` の多項式（4 点以上で 2 次、それより少なければ 1 次）の係数 (2, deg+1)。"""
-    deg = 2 if len(t) >= 4 else 1
-    return np.array([np.polyfit(t - t_ref, uv[:, j], deg) for j in range(2)])
+    n = len(t)
+    deg = 2 if n >= 4 else 1
+    b = _time_basis(t, t_ref)
+    if b is None:   # 同じ時刻の点が多く、式が 1 つに決まらない
+        return np.array([np.polyfit(t - t_ref, uv[:, j], deg) for j in range(2)])
+    m, s, s11, beta, gamma, p2, s22 = b
+    c0, c1 = uv.sum(axis=0) / n, s @ uv / s11
+    if deg == 1:
+        return np.stack([c1, c0 - c1 * m], axis=1)
+    c2 = p2 @ uv / s22
+    # c0 + c1·s + c2·(s² - beta·s - gamma)、s = x - m を、x のべきに直す
+    d1 = c1 - c2 * beta
+    return np.stack([c2, d1 - 2.0 * c2 * m, c0 - c2 * gamma - d1 * m + c2 * m * m], axis=1)
+
+
+def _time_basis(t: np.ndarray, t_ref: float) -> tuple | None:
+    """``_fit`` の直交する多項式：1、``s``、``p2 = s² - beta·s - gamma``（``s = t - t_ref - m``、``m`` は平均）と、それぞれの 2 乗和。
+
+    点は 3〜30 個ほどで何万回も呼ばれるので、汎用の最小二乗（``np.polyfit``）の代わりに使う（答えは丸めの誤差の範囲で同じ）。
+    4 点より少なければ 1 次までで、``p2`` は None。式が 1 つに決まらなければ None。
+    """
+    n = len(t)
+    x = t - t_ref
+    m = float(x.sum()) / n
+    s = x - m
+    ss = s * s
+    s11 = float(ss.sum())
+    if not s11 > 1e-12:
+        return None
+    if n < 4:
+        return m, s, s11, 0.0, 0.0, None, 0.0
+    beta, gamma = float(ss @ s) / s11, s11 / n
+    p2 = ss - beta * s - gamma
+    s22 = float(p2 @ p2)
+    if not s22 > 1e-10 * s11 * s11:
+        return None
+    return m, s, s11, beta, gamma, p2, s22
 
 
 def _pos(c: np.ndarray, dt: float | np.ndarray) -> np.ndarray:
-    return np.stack([np.polyval(cj, dt) for cj in c], axis=-1)
+    dt = np.asarray(dt, float)[..., None]
+    y = c[:, 0]
+    for j in range(1, c.shape[1]):
+        y = y * dt + c[:, j]
+    return y
 
 
 def _vel(c: np.ndarray, dt: float) -> np.ndarray:
-    return np.array([np.polyval(np.polyder(cj), dt) for cj in c])
+    return c[:, 0].copy() if c.shape[1] == 2 else 2.0 * c[:, 0] * dt + c[:, 1]
 
 
 def _vel_sigma(t: np.ndarray, t_eval: float, noise_px: float) -> float:
     """``_fit`` で求めた速度の、``t_eval`` での標準偏差 [px/s]（位置の誤差 ``noise_px`` の白色雑音として）。"""
+    b = _time_basis(t, t_eval)
+    if b is not None:
+        m, _, s11, beta, _, p2, s22 = b
+        var = 1.0 / s11 + (0.0 if p2 is None else (2.0 * m + beta) ** 2 / s22)   # 時刻 t_eval（s = -m）での p2 の傾きは -(2m + beta)
+        return float(noise_px * np.sqrt(var))
     deg = 2 if len(t) >= 4 else 1
-    s = t - t_eval
-    A = np.vander(s, deg + 1, increasing=True)
+    A = np.vander(t - t_eval, deg + 1, increasing=True)
     cov = np.linalg.pinv(A.T @ A)
     return float(noise_px * np.sqrt(max(cov[1, 1], 0.0)))
 
