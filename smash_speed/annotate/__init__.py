@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from smash_speed.repro import run_metadata
+from smash_speed.safe_file import write_text
 from smash_speed.ui import KEY_ESC, KEY_LEFT, KEY_RIGHT, ImageView
 from smash_speed.video_io import VideoMeta
 
@@ -163,7 +164,7 @@ def save_labels(state: AnnotationState, out_dir: Path, video_name: str, meta: Vi
     """``labels.csv``・TrackNetV3 形式の CSV・メタデータを保存する。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     df = state.to_frame()
-    df.to_csv(out_dir / "labels.csv", index=False)
+    write_text(out_dir / "labels.csv", df.to_csv(index=False))
     tn = pd.DataFrame({"Frame": df.frame - df.frame.iloc[0],
                        "Visibility": (df.visible == 1).astype(int),
                        "X": np.where(df.visible == 1, df.x_px, 0.0).round(1),

@@ -19,6 +19,7 @@ from smash_speed.form import FEATURES_FILE, FORM_DIR, INFO_FILE, read_rows
 from smash_speed.pose import KEYPOINTS, SKELETON
 from smash_speed.pose_features import FEATURE_INFO, angle_deg, body_height, turn_angles
 from smash_speed.pose_prep import NormalizedPose
+from smash_speed.video_queue import output_name
 
 # 一覧に出す特徴量（多すぎると表が読めないので、主なものだけ）
 LIST_FEATURES = ("wrist_height_ratio", "elbow_angle_deg", "shoulder_angle_deg", "wrist_speed_max",
@@ -133,7 +134,7 @@ def install(app: Flask, out_root: Callable[[], Path], state: Callable[[], dict[s
         if not st.get("video"):
             return jsonify(ok=False, error="先に「ホーム」で動画を選んでください。"), 400
         b = request.get_json(silent=True) or {}
-        out = out_root() / f"{Path(st['video']).stem}_form"
+        out = out_root() / f"{output_name(st['video'], out_root())}_form"
         cmd = [python_exe(), "-m", "smash_speed.form", st["video"], "--out", str(out),
                "--model", b.get("model") or "rtmpose", "--distance", str(float(b.get("distance") or 7.0))]
         if b.get("left_handed"):

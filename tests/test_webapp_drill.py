@@ -64,6 +64,20 @@ def test_drill_before_analysis_lists_kinds(web):
     assert not client.post("/api/drill/kind", json={"kind": "drive"}).get_json()["ok"]
 
 
+def test_drill_offers_the_highlights_once_made(web):
+    """見どころの動画は、できていれば基礎打ちの画面からも開ける。記録だけ残って動画がなければ出さない（N31）。"""
+    client, dd = web
+    _fake_drill(dd)
+    assert client.get("/api/drill").get_json()["highlights"] is None
+    hd = dd / "highlights"
+    hd.mkdir()
+    (hd / "highlights.json").write_text(json.dumps({"joined": "highlights.mp4", "clips": [{}]}), encoding="utf-8")
+    assert client.get("/api/drill").get_json()["highlights"] is None
+    (hd / "highlights.mp4").write_bytes(b"x")
+    p = client.get("/api/drill").get_json()["highlights"]
+    assert p.endswith("highlights.mp4") and client.get("/file", query_string={"path": p}).status_code == 200
+
+
 def test_drill_opens_previous_analysis_and_changes_kind(web):
     client, dd = web
     _fake_drill(dd)
@@ -99,7 +113,7 @@ def test_drill_scene_returns_frames_and_hits(web):
 def test_run_drill_passes_kind_and_people(web, monkeypatch, tmp_path):
     client, dd = web
     seen = tmp_path / "argv.json"
-    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None: [[
+    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None, people=False: [[
         sys.executable, "-c", f"import json, sys; open({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))"]])
     tid = client.post("/api/run/drill", json={"kind": "smash", "people": True}).get_json()["task"]
     t0 = time.time()
@@ -114,3 +128,235 @@ def test_run_drill_passes_kind_and_people(web, monkeypatch, tmp_path):
         time.sleep(0.2)
     argv = json.loads(seen.read_text())
     assert "--people" not in argv and "--kind" not in argv
+
+
+def _sides(dd):
+    return "".join(pd.read_csv(dd / drill.HITS_FILE).side)
+
+
+def test_swap_sides_whole_video_and_one_streak(web):
+    """「入れかえる」は、打球・表・まとめの側を入れかえ、もう一度押すと元に戻る。練習の種類は変えない。"""
+    client, dd = web
+    _fake_drill(dd)
+    client.get("/api/drill")
+    client.post("/api/drill/kind", json={"kind": "smash"})
+    auto = _sides(dd)
+    tempo = client.get("/api/drill").get_json()["stats"]["tempo_by_side"]
+    assert client.post("/api/drill/swap_sides", json={}).get_json()["swap_all"]
+    r = client.get("/api/drill").get_json()
+    assert _sides(dd) == auto.translate(str.maketrans("ho", "oh"))
+    assert r["sides"]["swap_all"] and r["kind"] == "smash" and r["stats"]["n_streaks"] == 2
+    assert r["stats"]["tempo_by_side"]["h"] == tempo["o"] and r["stats"]["tempo_by_side"]["o"] == tempo["h"]
+    # 2 回目の打ち合い（9〜14 本目）だけ
+    assert client.post("/api/drill/swap_sides", json={"i": 1}).get_json()["ok"]
+    assert _sides(dd) == auto[:8].translate(str.maketrans("ho", "oh")) + auto[8:]
+    v = client.get("/api/drill_scene?i=1").get_json()
+    assert "".join(x[1] for x in v["hits"]) == auto[8:]
+    # もう一度押すと元に戻る
+    client.post("/api/drill/swap_sides", json={"i": 1})
+    client.post("/api/drill/swap_sides", json={})
+    assert _sides(dd) == auto and not client.get("/api/drill").get_json()["sides"]["swap_all"]
+    assert not client.post("/api/drill/swap_sides", json={"i": 99}).get_json()["ok"]
+
+
+def test_swap_sides_survives_new_analysis(web):
+    """解析し直して（側がプログラムの決めた値に戻って）も、直したとおりになる。もう正しければ、逆にしない。"""
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    auto = _sides(dd)
+    client.post("/api/drill/swap_sides", json={})
+    client.post("/api/drill/swap_sides", json={"i": 1})
+    fixed = _sides(dd)
+
+    def rerun(sides, dt=0.0):
+        pd.DataFrame({"t": t + dt, "side": list(sides)}).to_csv(dd / drill.HITS_FILE, index=False)
+        drill.segments_for_dir(dd, progress=lambda m: None)
+        return drill_user.apply(dd)
+
+    assert rerun(auto, dt=0.05) and _sides(dd) == fixed
+    seg = pd.read_csv(dd / drill.SEGMENTS_FILE)
+    assert seg.n_h.sum() == fixed.count("h")
+    # 2 回目の打ち合いを、プログラムが前と逆に決めた：正しい側に合わせる
+    flip = str.maketrans("ho", "oh")
+    assert rerun(auto[:8] + auto[8:].translate(flip)) and _sides(dd) == fixed
+
+
+def test_swap_sides_needs_sides(web):
+    client, dd = web
+    t = _fake_drill(dd)
+    pd.DataFrame({"t": t, "side": [None] * len(t)}).to_csv(dd / drill.HITS_FILE, index=False)
+    client.get("/api/drill")
+    r = client.post("/api/drill/swap_sides", json={}).get_json()
+    assert not r["ok"] and "どちらが打ったか" in r["error"]
+
+
+def _edit(client, t, hit):
+    return client.post("/api/drill/edit_hit", json={"t": t, "hit": hit}).get_json()
+
+
+def test_missed_and_extra_hits_can_be_fixed_and_undone(web):
+    """見落とした球を足す・打っていない球を消すと、区切りもまとめも直る。逆にもう一度で元に戻る（N14）。"""
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    client.post("/api/drill/kind", json={"kind": "smash"})
+    before = pd.read_csv(dd / drill.HITS_FILE)
+
+    r = _edit(client, float(t[-1]) + 0.6, True)                     # 2 回目の打ち合いの最後の 1 本を数え忘れていた
+    assert r["ok"] and r["i"] == 1
+    v = client.get("/api/drill").get_json()
+    assert [s["n_hits"] for s in v["segments"]] == [8, 7] and v["stats"]["n_hits"] == 15 and v["kind"] == "smash"
+    assert _sides(dd) == "ho" * 7 + "h"                             # 打った人は、前の球の逆の人
+    assert "もう数えて" in _edit(client, float(t[-1]) + 0.6, True)["error"]
+    assert _edit(client, float(t[-1]) + 0.55, False)["ok"]           # 取り消す（近いコマでもよい）
+
+    assert _edit(client, float(t[0]), False)["ok"]                  # 最初の 1 本は打っていなかった
+    v = client.get("/api/drill").get_json()
+    assert [s["n_hits"] for s in v["segments"]] == [7, 6] and v["segments"][0]["t_start"] == pytest.approx(t[1], abs=1e-3)
+    assert "ありません" in _edit(client, float(t[0]), False)["error"]
+    assert _edit(client, float(t[0]), True)["ok"]
+    after = pd.read_csv(dd / drill.HITS_FILE)
+    pd.testing.assert_frame_equal(after[before.columns], before, check_dtype=False)
+    assert not client.post("/api/drill/edit_hit", json={"hit": True}).get_json()["ok"]
+
+
+def test_fixed_hits_survive_new_analysis_and_side_swap(web):
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    _edit(client, float(t[0]), False)
+    _edit(client, float(t[-1]) + 0.6, True)
+    client.post("/api/drill/swap_sides", json={})
+    client.post("/api/drill/swap_sides", json={"i": 1})
+    want = pd.read_csv(dd / drill.HITS_FILE)[["t", "side"]]
+    _fake_drill(dd)                                                 # 解析し直して、プログラムの決めた打球に戻った
+    drill.segments_for_dir(dd, progress=lambda m: None)
+    assert drill_user.apply(dd)
+    pd.testing.assert_frame_equal(pd.read_csv(dd / drill.HITS_FILE)[["t", "side"]], want)
+    assert pd.read_csv(dd / drill.SEGMENTS_FILE).n_hits.tolist() == [7, 7]
+
+
+def test_hit_found_only_by_sound_can_be_confirmed(web):
+    """打ち合いの端の、音だけで見つけた球（シャトルが動いて写っていない）は本数に入らない。人が確かめれば入る。"""
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    late = float(t[-1]) + 1.5
+    h = pd.read_csv(dd / drill.HITS_FILE).assign(method="track")
+    h = pd.concat([h, pd.DataFrame({"t": [late], "side": ["h"], "method": ["audio"]})], ignore_index=True)
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    n = lambda: [s["n_hits"] for s in client.get("/api/drill").get_json()["segments"]]     # noqa: E731
+    assert n() == [8, 6]
+    assert _edit(client, late, True)["ok"] and n() == [8, 7]
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    assert drill_user.apply(dd) and n() == [8, 7]
+    assert _edit(client, late, False)["ok"] and n() == [8, 6]
+    assert pd.read_csv(dd / drill.HITS_FILE).method.tolist()[-1] == "audio"
+
+
+def test_all_hits_can_be_removed(web):
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    for x in t:
+        r = _edit(client, float(x), False)
+        assert r["ok"]
+    assert r["i"] is None and client.get("/api/drill").get_json()["segments"] == []
+    assert _edit(client, float(t[0]), True)["i"] == 0
+
+
+def test_scene_shows_a_little_before_and_after(web):
+    """端の見落としに気付けるように前後も見せるが、となりの打ち合いには入らない。"""
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    ts = [f[1] for f in client.get("/api/drill_scene?i=0").get_json()["frames"]]
+    assert ts[-1] == pytest.approx(t[7] + 2.0, abs=0.05) and ts[-1] < t[8]
+
+
+def test_sides_can_be_added_later_without_finding_the_shuttle_again(web, monkeypatch):
+    """打った側だけを後から決める（シャトルの検出はしない）。まだ解析していなければ断る（N15）。"""
+    from smash_speed.webapp import server
+
+    client, dd = web
+    started = []
+    monkeypatch.setattr(server, "start_task", lambda title, cmds, **kw: started.append((cmds, kw)) or server.Task(title, []))
+    assert not client.post("/api/run/drill", json={"sides_only": True}).get_json()["ok"] and not started
+    _fake_drill(dd)
+    assert client.post("/api/run/drill", json={"sides_only": True, "kind": "smash"}).get_json()["ok"]
+    (cmd,), kw = started[0]
+    assert "--sides-only" in cmd and "--people" not in cmd and cmd[cmd.index("--kind") + 1] == "smash"
+    assert kw["keep"] == dd                      # 途中で止めたら前の結果に戻る
+
+
+def test_queue_can_split_sides(web, monkeypatch):
+    from smash_speed.webapp import server
+
+    client, dd = web
+    started = []
+    monkeypatch.setattr(server, "start_task", lambda title, cmds, **kw: started.append(cmds) or server.Task(title, []))
+    path = server.S.meta.path
+    for kw, want in (({}, True), ({"people": False}, False)):
+        assert client.post("/api/run/queue", json={"paths": [path], **kw}).get_json()["ok"]
+        assert ("--people" in next(c for c in started[-1] if "smash_speed.drill" in c)) == want
+
+
+def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_path):
+    """動画ごとの解析が新しい順に並ぶ。動画がなくなっていても、レポートは開ける。保存先の外は開かない（N16）。"""
+    import os
+
+    from smash_speed.rally_report import REPORT_FILE
+
+    client, dd = web
+    assert client.get("/api/sessions").get_json()["rows"] == []
+    _fake_drill(dd)
+    client.get("/api/drill")
+    client.post("/api/drill/kind", json={"kind": "smash"})
+    shots = dd.parents[1] / "IMG_9_shots"
+    shots.mkdir()
+    (shots / vq.SHOTS_DONE).write_text(json.dumps({"video": str(tmp_path / "web" / "synthetic.mp4"), "n_hits": 5, "n_rallies": 2,
+                                                   "by_type": {"smash": {"max_kmh": 201.5}, "drop": {"max_kmh": None}}}), encoding="utf-8")
+    os.utime(shots / vq.SHOTS_DONE, (1, 1))
+    broken = dd.parent / "broken"
+    broken.mkdir()
+    (broken / vq.DRILL_DONE).write_text("{", encoding="utf-8")
+    os.utime(broken / vq.DRILL_DONE, (0, 0))
+    a, b, c = client.get("/api/sessions").get_json()["rows"]
+    assert (a["kind"], a["n"], a["longest"], a["label"], a["video_exists"], a["report"]) == ("drill", 14, 8, "スマッシュ", False, True)
+    assert (b["kind"], b["n"], b["n_rallies"], b["fastest"], b["video_exists"], b["report"]) == ("shots", 5, 2, 201.5, True, False)
+    assert c["name"] == "broken" and not c["video_exists"]
+    assert client.get("/report/saved", query_string={"dir": a["dir"]}).status_code == 200
+    (tmp_path / REPORT_FILE).write_text("x", encoding="utf-8")
+    for d in (b["dir"], str(tmp_path), a["dir"] + "/../../..", ""):
+        assert client.get("/report/saved", query_string={"dir": d}).status_code == 404
+
+
+def test_compares_with_the_previous_practice_of_the_same_kind(web):
+    """基礎打ちの結果に、同じ種類の前の練習（撮った日がいちばん近い前の回）の数字を並べる（N44）。"""
+    client, dd = web
+
+    def put(d, date, kind, tempo, longest):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / drill.DETECT_INFO_FILE).write_text(json.dumps({"video": f"{d.name}.mp4", "recorded_at": f"{date}T10:00:00"}), encoding="utf-8")
+        (d / drill.STATS_FILE).write_text(json.dumps({"kind": kind, "n_hits": 100, "duration_s": 60.0, "tempo": {"median_s": tempo},
+                                                      "streak_hits": {"median": 5, "max": longest}}), encoding="utf-8")
+
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # まだ解析していない
+    put(dd, "2026-11-20", "drive", 0.50, 30)
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # 前の練習がない
+    root = dd.parent
+    put(root / "old", "2026-10-01", "drive", 0.70, 10)
+    put(root / "last", "2026-11-10", "drive", 0.60, 20)
+    put(root / "other", "2026-11-15", "smash", 0.90, 3)                               # 種類が違う
+    put(root / "later", "2026-11-25", "drive", 0.40, 50)                              # 後の練習
+    r = client.get("/api/drill/previous").get_json()
+    assert r["previous"]["video"] == "last.mp4" and r["previous"]["tempo_s"] == 0.60 and r["n_before"] == 2
+    assert r["now"]["tempo_s"] == 0.50 and r["now"]["streak_max"] == 30
+    put(dd, "2026-11-20", "", 0.50, 30)
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # 種類を決めていない

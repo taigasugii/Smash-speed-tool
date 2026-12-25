@@ -57,11 +57,11 @@ def client(tmp_path, monkeypatch):
     return server.app.test_client()
 
 
-def _fake_commands(item, out_root, cli, model=False, python=None):
+def _fake_commands(item, out_root, cli, model=False, python=None, people=False):
     """本当の解析の代わりに、少し待ってから終わりのファイルを書くコマンド。"""
     d = vq.drill_dir(out_root, Path(item.path).stem)
     code = (f"import time, pathlib; time.sleep(1.5); p = pathlib.Path({str(d)!r}); p.mkdir(parents=True, exist_ok=True); "
-            f"(p / {vq.DRILL_DONE!r}).write_text('{{}}'); print('done', {item.name!r})")
+            f"(p / {vq.DRILL_STATS!r}).write_text('{{}}'); (p / {vq.DRILL_DONE!r}).write_text('{{}}'); print('done', {item.name!r})")
     return [[sys.executable, "-c", code]]
 
 
@@ -107,7 +107,7 @@ def test_queue_runs_in_order_stops_and_resumes(client, tmp_path, monkeypatch):
 
 def test_queue_keeps_going_after_a_failure(client, tmp_path, monkeypatch):
     """1 本がうまくいかなくても、次の動画へ進む（最後は「失敗」として知らせる）。"""
-    def cmds(item, out_root, cli, model=False, python=None):
+    def cmds(item, out_root, cli, model=False, python=None, people=False):
         if item.name == "drill_0.mp4":
             return [[sys.executable, "-c", "import sys; sys.exit(3)"]]
         return _fake_commands(item, out_root, cli)
@@ -152,8 +152,8 @@ def test_home_status_follows_the_first_run_order(tmp_path, monkeypatch):
     r = client.get("/api/home").get_json()
     assert r["video"] == "synthetic.mp4" and not r["calibrated"] and r["next"] == "calib" and not r["drill"]["done"]
     # 基礎打ちの解析は、コート合わせの前にできる（本当の解析の代わりに、終わりのファイルを書くコマンド）
-    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None: [[sys.executable, "-c",
-        f"import json, pathlib; p = pathlib.Path({str(vq.drill_dir(root, 'synthetic'))!r}); p.mkdir(parents=True); "
+    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, python=None, people=False: [[sys.executable, "-c",
+        f"import json, pathlib; p = pathlib.Path({str(vq.drill_dir(root, 'synthetic'))!r}); p.mkdir(parents=True, exist_ok=True); (p / {vq.DRILL_STATS!r}).write_text('{{}}'); "
         f"(p / {vq.DRILL_DONE!r}).write_text(json.dumps({{'n_hits': 12, 'hits_per_min': 40.0}}))"]])
     tid = client.post("/api/run/drill", json={}).get_json()["task"]
     _wait(client, tid)
@@ -192,8 +192,27 @@ def test_home_drill_highlights(tmp_path, monkeypatch):
     (dd / vq.DRILL_DONE).write_text(json.dumps({"n_hits": 3}), encoding="utf-8")
     (dd / "highlights" / "highlights.json").write_text(json.dumps({"joined": "highlights.mp4", "clips": [{}, {}, {}]}),
                                                      encoding="utf-8")
-    r = client.get("/api/home").get_json()
-    assert r["drill"]["n_highlights"] == 3 and r["drill"]["highlights"].endswith("highlights.mp4")
+    assert client.get("/api/home").get_json()["drill"]["highlights"] is None      # 動画そのものがなければ「開く」を出さない
+    (dd / "highlights" / "highlights.mp4").write_bytes(b"x")
+    assert client.get("/api/home").get_json()["drill"]["highlights"].endswith("highlights.mp4")
+
+
+def test_time_guess_learns_from_past_runs(tmp_path):
+    """時間の目安は、この PC の前の解析の速さから出す。短い動画・壊れた記録は使わない。まだの解析の分だけ足す（N33）。"""
+    assert vq.drill_speed(tmp_path) == vq.DRILL_FRAMES_PER_S
+    for name, text in {"a": '{"n_frames": 18000, "elapsed_s": 900}', "short": '{"n_frames": 300, "elapsed_s": 1}',
+                       "old": '{"elapsed_s": 5}', "bad": "{"}.items():
+        d = vq.drill_dir(tmp_path, name)
+        d.mkdir(parents=True)
+        (d / vq.DRILL_DONE).write_text(text, encoding="utf-8")
+    assert vq.drill_speed(tmp_path) == 20.0
+    it = vq.QueueItem("v.mp4", "v.mp4", 1.0, 0.0, False, True, False, ["drill", "shots"])
+    assert vq.minutes_for(it, 7200, 20.0) == 6.0 + 10.0
+    it.todo = ["drill"]
+    assert vq.minutes_for(it, 7200, 20.0) == 6.0
+    broken = tmp_path / "x.mp4"
+    broken.write_bytes(b"not a video")
+    assert vq.frame_count(broken) is None
 
 
 def test_queue_uses_the_provisional_calibration_without_a_human_one(tmp_path):
@@ -216,3 +235,114 @@ def test_queue_uses_the_provisional_calibration_without_a_human_one(tmp_path):
     cmd1 = vq.commands(items[1], out, cli, python="py")[1]
     assert cmd0[cmd0.index("--calib") + 1] == str(agent_calibration_path(out, "drill_0"))
     assert cmd1[cmd1.index("--calib") + 1] == str(human_calibration_path(out, "drill_1"))
+
+
+# --- 同じ名前の別の動画（N8） ---
+
+def _video(path, n):
+    import cv2
+    import numpy as np
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 48))
+    for i in range(n):
+        w.write(np.full((48, 64, 3), i % 255, np.uint8))
+    w.release()
+    return path
+
+
+def test_another_video_with_the_same_name_gets_its_own_outputs(tmp_path):
+    out = tmp_path / "out"
+    a, b = _video(tmp_path / "phone1" / "IMG_1.mp4", 90), _video(tmp_path / "phone2" / "IMG_1.mp4", 40)
+    assert vq.output_name(a, out) == vq.output_name(b, out) == "IMG_1"       # まだ出力がない
+    d = vq.drill_dir(out, "IMG_1")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(a), "n_frames": 90}), encoding="utf-8")
+    (out / "IMG_1_calibration.json").write_text(json.dumps({"video": str(a)}), encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1" and vq.output_name(b, out) == "IMG_1~2"
+    ia, ib = vq.item_for(a, out), vq.item_for(b, out)
+    assert ia.drill_done and ia.has_calib
+    assert not ib.drill_done and not ib.has_calib                            # 別の動画の合わせで解析しない
+    assert str(vq.drill_dir(out, "IMG_1~2")) in vq.commands(ib, out, lambda *x: list(x))[0]
+    d2 = vq.drill_dir(out, "IMG_1~2")
+    d2.mkdir(parents=True)
+    (d2 / vq.DRILL_DONE).write_text(json.dumps({"video": str(b), "n_frames": 40}), encoding="utf-8")
+    assert vq.item_for(b, out).drill_done and vq.item_for(a, out).drill_done
+
+
+def test_moved_or_copied_video_keeps_its_outputs(tmp_path):
+    """動かした・写した動画（コマ数が同じ）と、もとの動画が分からないときは、今までどおりの名前を使う。"""
+    out = tmp_path / "out"
+    a = _video(tmp_path / "v" / "IMG_1.mp4", 60)
+    moved = _video(tmp_path / "w" / "IMG_1.mp4", 60)
+    d = vq.drill_dir(out, "IMG_1")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(tmp_path / "old" / "IMG_1.mp4"), "n_frames": 60}), encoding="utf-8")
+    assert vq.output_name(moved, out) == "IMG_1"
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(tmp_path / "old" / "IMG_1.mp4")}), encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1"
+    (d / vq.DRILL_DONE).write_text("{bad", encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1"
+    s = vq.shots_dir(out, "IMG_1")                                           # 一部だけの解析のコマ数では比べない
+    s.mkdir(parents=True)
+    (s / vq.SHOTS_DONE).write_text(json.dumps({"video": str(tmp_path / "old" / "IMG_1.mp4"), "n_frames": 10, "start_s": 0, "end_s": 0.3}),
+                                   encoding="utf-8")
+    assert vq.output_name(a, out) == "IMG_1"
+
+
+def test_home_does_not_show_the_result_of_the_other_video(client, tmp_path):
+    from smash_speed.webapp import server
+
+    out = tmp_path / "out"
+    a, b = _video(tmp_path / "phone1" / "IMG_1.mp4", 90), _video(tmp_path / "phone2" / "IMG_1.mp4", 40)
+    d = vq.drill_dir(out, "IMG_1")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text(json.dumps({"video": str(a), "n_frames": 90, "n_hits": 7}), encoding="utf-8")
+    assert client.post("/api/video", json={"path": str(a)}).get_json()["ok"]
+    h = client.get("/api/home").get_json()
+    assert h["drill"]["done"] and h["other_name"] is None
+    r = client.post("/api/video", json={"path": str(b)}).get_json()
+    assert r["ok"] and r["state"]["calib"].endswith("IMG_1~2_calibration.json")
+    h = client.get("/api/home").get_json()
+    assert not h["drill"]["done"] and h["other_name"] == "IMG_1~2"
+    assert not client.get("/api/drill").get_json()["done"]
+    server.S.cap.release()
+
+
+def test_a_drill_stopped_after_finding_the_shuttle_is_resumed(tmp_path):
+    """シャトルを探し終えた後（人を探す・まとめる）で止まった動画は「途中まで」。続きは、シャトルを探し直さない。"""
+    import os
+
+    vid, root = _videos(tmp_path / "videos", 1)[0], tmp_path / "out"
+    d = vq.drill_dir(root, "drill_0")
+
+    def cmd(**k):
+        it = vq.item_for(vid, root)
+        it.todo = ["drill"]
+        return vq.commands(it, root, lambda *a: list(a), **k)[0]
+
+    vq.mark_started(root, "drill_0")
+    it = vq.item_for(vid, root)
+    assert not it.drill_done and not it.drill_partial and "--people" in cmd(people=True)      # シャトルもまだ
+    (d / vq.DRILL_DONE).write_text("{}")
+    it = vq.item_for(vid, root)
+    assert not it.drill_done and it.drill_partial and "drill" in it.todo
+    assert "--sides-only" in cmd(people=True) and "--people" not in cmd(people=True)
+    assert "--sides-only" not in cmd()                                    # 人を分けないなら、はじめから
+    (d / vq.DRILL_STATS).write_text("{}")
+    t = (d / vq.DRILL_STARTED).stat().st_mtime + 5
+    os.utime(d / vq.DRILL_STATS, (t, t))
+    it = vq.item_for(vid, root)
+    assert it.drill_done and not it.drill_partial
+    # 済んだ動画の解析し直しには印を付けない（止めれば前の結果に戻る）。印のない前からの結果は「済み」
+    vq.mark_started(root, "drill_0")
+    assert vq.item_for(vid, root).drill_done
+    (d / vq.DRILL_STARTED).unlink()
+    (d / vq.DRILL_STATS).unlink()
+    assert vq.item_for(vid, root).drill_done
+
+
+def test_file_names_match_the_drill_module():
+    from smash_speed import drill
+
+    assert vq.DRILL_STATS == drill.STATS_FILE and vq.DRILL_DONE == drill.DETECT_INFO_FILE

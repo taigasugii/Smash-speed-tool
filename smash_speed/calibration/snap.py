@@ -242,6 +242,30 @@ class CourtSnapper:
         res.message = f"{len(found)} 本のラインに合わせました（{ns} 点を測定、ずれ {res.line_rms_px:.1f} px）"
         return res
 
+    def lines_at(self, frame: np.ndarray, Hm: np.ndarray, front: np.ndarray, max_px: float = 6.0) -> dict[str, float]:
+        """床のホモグラフィ ``Hm`` をそのまま描いた位置に、本当にラインが写っているかを調べる（位置は動かさない）。
+
+        ほかの動画で作った合わせが、この画像のカメラの位置に合うかを確かめるのに使う。
+
+        Args:
+            front: カメラの前にある床の点 [m]
+            max_px: ラインを探す幅 [px]（1920 px 換算）
+
+        Returns:
+            写っていたラインの名前 → 描いた位置からのずれの中央値 [px]（1920 px 換算）
+        """
+        k = max(frame.shape[:2]) / 1920.0
+        lab = self.prepare(frame)
+        self.set_image(frame.shape)
+        self.front = np.asarray(front, float)
+        color = self._line_color(self._measure(lab, Hm, max_px * k))
+        fits = self._fit_lines(self._measure(lab, Hm, max_px * k, color), k)
+        out = {}
+        for n, p in fits.items():
+            r = np.c_[p, np.ones(len(p))] @ _image_line(Hm, *LINES[n][:2])
+            out[n] = float(np.median(np.abs(r))) / k
+        return out
+
     def in_front(self, Hm: np.ndarray, XY: np.ndarray) -> np.ndarray:
         """床の点 ``XY`` がカメラの前にあるか（後ろの点も、ホモグラフィでは画像の中に写ってしまう）。
 

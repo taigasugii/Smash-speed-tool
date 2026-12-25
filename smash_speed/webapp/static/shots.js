@@ -23,6 +23,7 @@ App.views.shots = {
     if (!mine) return;
     this.renderSummary(el, info, shots);
     this.renderExport(el, info, shots, r.files || {});
+    if (r.movement) this.renderMovement(el, r.movement, r.files || {});
     if (info.footwork) this.renderFootwork(el, info, shots);
     this.renderTable(el, info, shots, r.files || {});
   },
@@ -49,7 +50,7 @@ App.views.shots = {
           を <input class="input" id="htop" type="number" min="0" max="20" value="5" style="width:60px"> 本</label>
         <label class="row small">長いラリーを <input class="input" id="hral" type="number" min="0" max="10" value="0" style="width:60px"> 本</label>
         <button class="btn" id="hgo">見どころの動画を作る</button>
-        ${files.highlights ? '<button class="btn sm" id="hopen">見どころを開く</button><button class="btn sm ghost" id="hdir">フォルダを開く</button>' : ""}
+        ${files.highlights ? '<button class="btn sm" id="hopen">見どころを開く</button><button class="btn sm ghost pc-only" id="hdir">フォルダを開く</button>' : ""}
       </div>
       <p class="muted small" style="margin-top:6px">見どころは、打つ 1 秒前から 2 秒後までを 1 本ずつ切り出し、つないだ 1 本（highlights.mp4）も作ります。</p></div>`);
     if (!nSmash) $("#htype", card).value = "all";
@@ -67,18 +68,18 @@ App.views.shots = {
     $("#x0", card).oninput = upd;
     $("#x1", card).oninput = upd;
     upd();
-    const open = (p) => api.post("/api/open", { path: p }).then((r) => r.ok || toast(r.error, "bad"));
+    const open = openPath;
     $("#xgo", card).onclick = () => {
       const data = { mode: "video" };
       if (part) { data.start = +$("#x0", card).value; data.end = +$("#x1", card).value; }
-      Task.start("overlay", data, (okk) => { toast(okk ? "動画を書き出しました" : "書き出せませんでした（ログを見てください）", okk ? "ok" : "bad"); go("shots"); },
+      Task.start("overlay", data, (okk) => { toast(okk ? "動画を書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots"); },
         "速さを重ねた動画を書き出しています");
     };
     $("#hgo", card).onclick = () => {
       const top = +$("#htop", card).value || 0, rallies = +$("#hral", card).value || 0;
       if (top + rallies <= 0) return toast("本数を 1 本以上にしてください", "bad");
       Task.start("overlay", { mode: "highlights", type: $("#htype", card).value, top, rallies },
-        (okk) => { toast(okk ? "見どころの動画を作りました" : "作れませんでした（ログを見てください）", okk ? "ok" : "bad"); go("shots"); },
+        (okk) => { toast(okk ? "見どころの動画を作りました" : "作れませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots"); },
         "見どころの動画を作っています");
     };
     if (files.overlay) $("#xopen", card).onclick = () => open(files.overlay);
@@ -141,7 +142,7 @@ App.views.shots = {
         data.end = +$("#s1", card).value;
         if (!(data.end > data.start)) return toast("終わりの時刻を始まりより後にしてください", "bad");
       }
-      Task.start("shots", data, (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（ログを見てください）", okk ? "ok" : "bad"); go("shots"); },
+      Task.start("shots", data, (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots"); },
         "すべてのショットを解析しています");
     };
     el.appendChild(card);
@@ -153,7 +154,7 @@ App.views.shots = {
     if (p.error) return `選手の立ち位置は記録できませんでした（${esc(p.error)}）。`;
     const c = p.coverage || {};
     const pairs = Object.values(p.per_side || {}).some((n) => n >= 2);
-    return `選手の立ち位置を記録しました（手前 ${fmt(100 * (c.h ?? 0), 0)}%・奥 ${fmt(100 * (c.o ?? 0), 0)}% のコマ）。`
+    return `選手の立ち位置を記録しました（${["h", "o"].map((s) => `${this.side(s)} ${fmt(100 * (c[s] ?? 0), 0)}%`).join("・")} のコマ）。`
       + (pairs ? "ダブルスとして 2 人ずつ追いました。" : "");
   },
 
@@ -216,9 +217,7 @@ App.views.shots = {
       tiles.appendChild(t);
     }
     el.appendChild(card);
-    const cx = App.calib && App.calib.camera_center ? App.calib.camera_center[0] : null;
-    this.renderDoubles(el, info.players && info.players.doubles,
-      (s) => cx == null ? (s === "h" ? "片側" : "反対側") : ((s === "h") === (cx < 0) ? "手前" : "奥"));
+    this.renderDoubles(el, info.players && info.players.doubles, (s) => this.side(s));
   },
 
   // ---- 表
@@ -227,19 +226,17 @@ App.views.shots = {
     if (this.filter !== "all" && !types.includes(this.filter)) this.filter = "all";
     const shown = shots.filter((s) => this.filter === "all" || s.shot_type === this.filter);
     if (this.sort === "speed") shown.sort((a, b) => (b.speed_kmh ?? -1) - (a.speed_kmh ?? -1));
-    // 打った側（h は x < 0、o は x > 0）を、カメラから見て手前か奥かで言い直す
-    const cx = App.calib && App.calib.camera_center ? App.calib.camera_center[0] : null;
-    const sideName = (s) => !s ? "—" : cx == null ? (s === "h" ? "片側" : "反対側") : ((s === "h") === (cx < 0) ? "手前" : "奥");
+    const sideName = (s) => s ? this.side(s) : "—";
     const fwOn = !!info.footwork && !info.footwork.error;
     const card = h(`<div class="card"><div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-        <h2 style="margin:0;flex:1">ショット（${shown.length} 本）</h2>
+        <h2 style="margin:0;flex:1 0 auto">ショット（${shown.length} 本）</h2>
         <div class="seg" id="flt"><button data-v="all">すべて</button>${types.map((k) => `<button data-v="${k}">${esc(this.labels[k] || k)}</button>`).join("")}</div>
         <div class="seg" id="srt"><button data-v="time">時刻の順</button><button data-v="speed">速い順</button></div></div>
       <p class="small" style="margin:0 0 10px">正しい種類が分かるショットは、「正しい種類」の欄か、行を押して出る詳しい所で選んでください。
         打っていない所がショットになっていたら「${esc(this.choiceLabel(this.notHit))}」を選んでください。
         選んだ種類は、解析し直しても残り、決まりの判定を良くするのに使います。<br><span id="lstat" class="muted"></span></p>
-      <div style="overflow:auto;max-height:70vh"><table class="tbl"><thead><tr><th>時刻</th><th>ラリー</th><th>打った人</th><th>種類</th>
-        <th class="r">初速 km/h</th><th class="r">95% の範囲</th><th>確かさ</th>${fwOn ? '<th title="相手が打つ時の構え（小さなジャンプ）と、動き出しまでの時間">構え・動き出し</th><th class="r" title="打点の高さ・速さ・落ちた所・打つ前の余裕から出した目安（100 点満点）">出来</th>' : ""}<th>正しい種類</th></tr></thead><tbody></tbody></table></div>
+      <div style="overflow:auto;max-height:70vh"><table class="tbl"><thead><tr><th>時刻</th><th class="not-sm">ラリー</th><th class="not-sm">打った人</th><th>種類</th>
+        <th class="r">初速 km/h</th><th class="r not-sm">95% の範囲</th><th class="not-sm">確かさ</th>${fwOn ? '<th class="not-sm" title="相手が打つ時の構え（小さなジャンプ）と、動き出しまでの時間">構え・動き出し</th><th class="r not-sm" title="打点の高さ・速さ・落ちた所・打つ前の余裕から出した目安（100 点満点）">出来</th>' : ""}<th>正しい種類</th></tr></thead><tbody></tbody></table></div>
       ${files.shots ? `<p class="small" style="margin:10px 0 0"><a href="${fileUrl(files.shots)}" download="shots.csv">一覧を CSV で保存（Excel で開けます）</a></p>` : ""}</div>`);
     $$("#flt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.filter); b.onclick = () => { this.filter = b.dataset.v; go("shots"); }; });
     $$("#srt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.sort); b.onclick = () => { this.sort = b.dataset.v; go("shots"); }; });
@@ -254,9 +251,9 @@ App.views.shots = {
       const c = s.speed_kmh == null ? null : s.confidence;  // 初速が出なかったショットの確かさは出さない
       const conf = c == null ? '<span class="badge">—</span>' : c >= 0.7 ? '<span class="badge ok">高い</span>' : c >= 0.4 ? '<span class="badge warn">ふつう</span>' : '<span class="badge bad">低い</span>';
       const rally = s.rally_id != null ? `${s.rally_id}${s.index_in_rally != null ? `<span class="muted small">（${s.index_in_rally} 本目）</span>` : ""}` : "—";
-      const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td>${rally}</td><td>${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
+      const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td class="not-sm">${rally}</td><td class="not-sm">${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
         <td>${s.shot_type === "unknown" ? `<span class="muted">${esc(s.label)}</span>` : `<span class="badge info">${esc(s.label)}</span>`}</td>
-        <td class="r">${s.speed_kmh != null ? `<b>${fmt(s.speed_kmh, 0)}</b>` : `<span class="muted" title="${esc(s.note)}">出せず</span>`}</td><td class="r">${ci}</td><td>${conf}</td>
+        <td class="r">${s.speed_kmh != null ? `<b>${fmt(s.speed_kmh, 0)}</b>` : `<span class="muted" title="${esc(s.note)}">出せず</span>`}</td><td class="r not-sm">${ci}</td><td class="not-sm">${conf}</td>
         ${fwOn ? this.footworkCells(s.footwork) : ""}
         <td><select class="input truth" style="height:30px;font-size:13px"><option value="">—</option>
           ${this.truthTypes().map((k) => `<option value="${k}">${esc(this.choiceLabel(k))}</option>`).join("")}</select></td></tr>`));
@@ -281,26 +278,62 @@ App.views.shots = {
   // ---- 選手の動き（フットワーク）と出来の目安（smash_speed/footwork.py）
   sec(v) { return v == null ? "—" : `${fmt(v, 2)} 秒`; },
   footworkCells(f) {
-    if (!f) return '<td class="muted">—</td><td class="r muted">—</td>';
+    if (!f) return '<td class="muted not-sm">—</td><td class="r muted not-sm">—</td>';
     const split = f.split_step === true ? "構え ○" : f.split_step === false ? "構え ×" : "";
     const react = f.reaction_s != null ? `動き出し ${fmt(f.reaction_s, 2)} 秒` : "";
     const txt = [split, react].filter(Boolean).join("・") || "—";
     const warn = f.uncertain ? ` <span class="badge warn" title="${esc(f.uncertain_reason || "")}">確かでない</span>` : "";
-    return `<td class="small">${txt}${warn}</td><td class="r">${f.quality != null ? `<b>${fmt(f.quality, 0)}</b>` : '<span class="muted">—</span>'}</td>`;
+    return `<td class="small not-sm">${txt}${warn}</td><td class="r not-sm">${f.quality != null ? `<b>${fmt(f.quality, 0)}</b>` : '<span class="muted">—</span>'}</td>`;
+  },
+
+  // 側（h は x < 0、o は x > 0）を、カメラから見た言葉に直す。ネットの真横から撮った動画は左・右、ほかは手前・奥、カメラの位置が分からなければ片側・反対側
+  side(s) {
+    const [cx, cy] = (App.calib && App.calib.camera_center) || [];
+    if (cx == null) return s === "h" ? "片側" : "反対側";
+    if (Math.abs(cx) < 2 && Math.abs(cy) > 3) return (s === "h") === (cy < 0) ? "左" : "右";
+    return (s === "h") === (cx < 0) ? "手前" : "奥";
+  },
+  who(k) { return `${this.side(k[0])}の選手`; },
+
+  // ---- 選手がどれだけ動いたか・どこにいたか（smash_speed/movement.py。「選手の立ち位置も記録する」で解析したとき）
+  renderMovement(el, mv, files) {
+    const ps = Object.entries(mv.players || {});
+    const TOO_FAST = 7;   // 人がコートの中で出せる速さの目安 [m/s]。これより速いのは、足元の見まちがいのことが多い
+    const pct = (v) => v == null ? "—" : `${fmt(100 * v, 0)}%`;
+    const m = (v, d = 0) => v == null ? "—" : `${fmt(v, d)} m`;
+    const top = (v) => v == null ? "—" : v > TOO_FAST ? `<span class="muted" title="人が走る速さとしては速すぎます。足元を見まちがえたコマがあるので、当てにしないでください">${fmt(v, 1)} m/秒 ？</span>` : `${fmt(v, 1)} m/秒`;
+    // ダブルスは同じ側に 2 人いる
+    const name = (k, p) => this.who(k) + (ps.filter(([, q]) => q.side === p.side).length > 1 ? ` ${p.player + 1}` : "");
+    const longest = Math.max(0, ...ps.map(([, p]) => p.seconds || 0));
+    // 見えていた時間が短い選手の距離は、もう 1 人と比べられない
+    const seen = (p) => p.seconds == null ? "—" : `${p.seconds >= 60 ? `${fmt(p.seconds / 60, 1)} 分` : `${fmt(p.seconds, 0)} 秒`}${p.seconds < 0.5 * longest ? ' <span class="badge warn" title="足元が見えた時間が短いので、動いた距離はもう 1 人と比べられません。1 分あたりで見てください">短い</span>' : ""}`;
+    const rows = ps.map(([k, p]) => `<tr><td>${name(k, p)}</td><td class="r">${seen(p)}</td><td class="r"><b>${m(p.distance_m)}</b></td><td class="r">${m(p.distance_per_min_m)}</td>
+      <td class="r">${m(p.rally_mean_distance_m, 1)}</td><td class="r">${top(p.max_speed_mps)}</td><td class="r">${pct(p.moving_share)}</td></tr>`).join("");
+    const depth = mv.depth_names || [];
+    const zones = ps.filter(([, p]) => p.zones && p.zones.grid).map(([k, p]) => `<tr><td>${name(k, p)}</td>${
+      p.zones.grid.map((row) => `<td class="r">${pct(row.reduce((a, b) => a + b, 0))}</td>`).join("")}<td class="r">${pct(p.zones.outside)}</td></tr>`).join("");
+    el.appendChild(h(`<div class="card" id="movement"><h2>選手が動いた距離と、いた場所</h2>
+      <p class="desc">足元の位置から出した<b>目安</b>です。</p>
+      <div style="overflow:auto"><table class="tbl"><thead><tr><th>選手</th><th class="r" title="足元の位置が分かった時間の合計">見えていた時間</th><th class="r">動いた距離</th><th class="r">1 分あたり</th>
+        <th class="r">1 ラリーあたり</th><th class="r">いちばん速い時</th><th class="r" title="1 秒に 1 m より速く動いていた時間の割合">動いていた時間</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${files.movement_svg ? `<div style="max-width:720px;margin-top:14px"><b>いた場所</b><span class="muted small">（コートを上から見た図。図の左半分が${this.who("h0")}、右半分が${this.who("o0")}の側。色が濃い所ほど長くいた所、十字は平均の位置）</span>
+        <img src="${fileUrl(files.movement_svg)}" alt="選手がいた場所の図" style="width:100%;margin-top:6px"></div>` : ""}
+      ${zones ? `<details class="adv" style="margin-top:8px"><summary>ネットからの深さごとの割合</summary><div style="overflow:auto"><table class="tbl"><thead><tr><th>選手</th>${
+        depth.map((d) => `<th class="r">${esc(d)}</th>`).join("")}<th class="r">コートの外</th></tr></thead><tbody>${zones}</tbody></table></div></details>` : ""}</div>`));
+    $$("#movement table", el).forEach(stackOnPhone);
   },
 
   // 選手ごとのまとめ
   renderFootwork(el, info, shots) {
     const fw = info.footwork || {};
     if (fw.error) { el.appendChild(h(`<div class="card"><p class="desc">選手の動きは出せませんでした（${esc(fw.error)}）。</p></div>`)); return; }
-    const cx = App.calib && App.calib.camera_center ? App.calib.camera_center[0] : null;
-    const who = (k) => { const s = k[0]; return cx == null ? (s === "h" ? "片側の選手" : "反対側の選手") : ((s === "h") === (cx < 0) ? "手前の選手" : "奥の選手"); };
+    const who = (k) => this.who(k);
     const pct = (v) => v == null ? "—" : `${fmt(100 * v, 0)}%`;
     const rows = Object.entries(fw.players || {}).map(([k, p]) => `<tr><td>${who(k)}</td><td class="r">${p.n_shots}（確か ${p.n_certain}）</td>
       <td class="r">${pct(p.split_rate)}</td><td class="r">${this.sec(p.reaction_median_s)}</td><td class="r">${this.sec(p.prep_median_s)}</td>
       <td class="r">${this.sec(p.recovery_median_s)}</td><td class="r">${p.n_smash ? `${p.n_jump_smash} / ${p.n_smash}` : "—"}</td>
       <td class="r">${p.quality_mean != null ? fmt(p.quality_mean, 0) : "—"}</td></tr>`).join("");
-    el.appendChild(h(`<div class="card"><h2>選手の動きと、ショットの出来の目安</h2>
+    const card = el.appendChild(h(`<div class="card"><h2>ショットごとの動き方と、出来の目安</h2>
       <p class="desc">ショットごとに、打った選手が<b>相手に打たれてから自分が打つまで</b>と、<b>打った後</b>にどう動いたかを測りました。
         数字は「確かでない」としたショット（体が画面の端で切れている・立ち位置が出ていないコマが多いなど）を除いた真ん中の値です。
         構え（相手が打つ時の小さなジャンプ）や跳んだ高さは数 cm の動きなので、<b>目安</b>として見てください。</p>
@@ -312,6 +345,7 @@ App.views.shots = {
         <th class="r">跳んで打ったスマッシュ</th><th class="r" title="100 点満点。下の表と、ショットを押した所に中身があります">出来の平均</th></tr></thead><tbody>${rows}</tbody></table></div>
       <p class="small muted" style="margin:8px 0 0">出来の目安は、種類ごとに決めた項目（打った高さ・速さ・落ちた所の深さ・打つ前の余裕）を 0〜100 点にして平均したものです。
         学習したものではなく、決まった物差しです（docs/footwork.md）。</p></div>`));
+    stackOnPhone($("table", card));
   },
 
   // 詳しい所の、このショットの動き
@@ -511,7 +545,7 @@ App.views.shots = {
     const show = (i) => {
       k = Math.min(frames.length - 1, Math.max(0, i));
       const [f, t, x, y] = frames[k];
-      img.src = `/api/frame?i=${f}&w=1280`;
+      img.src = frameUrl(f, 1280);
       sl.value = k;
       put($("#now-det", scene), x != null ? [x, y] : null);
       put($("#now-fit", scene), fitAt(t));
@@ -588,6 +622,7 @@ App.views.history = {
         ショットの種類の割合の変わり方をまとめます。「基礎打ちの解析」の結果は、練習の種類ごとのテンポ・続いた本数・ばらつきの推移と、
         月ごとのまとめ（練習の回数・時間・前の月との差）にします。新しく解析したら「作り直す」を押してください。</p>
       <p class="small muted" id="hmsg">集めています…</p>
+      <details class="small hidden" id="hskip" style="margin-bottom:10px"><summary></summary><ul style="margin:6px 0 0;padding-left:1.4em"></ul></details>
       <iframe id="hframe" title="記録の推移" style="width:100%;height:75vh;border:1px solid var(--line);border-radius:6px;background:#fff" class="hidden"></iframe></div>`);
     el.appendChild(card);
     const make = async () => {
@@ -599,6 +634,10 @@ App.views.history = {
         ? [r.n_days ? `ショットの一覧 ${r.n_days} 日分（動画 ${r.n_videos} 本）` : "",
            r.n_drills ? `基礎打ち ${r.n_drills} 回（${r.n_drill_months} か月）` : ""].filter(Boolean).join("と") + "をまとめました。"
         : "まだ「ショットの一覧」や「基礎打ちの解析」で解析した動画がありません。解析すると、ここに記録の推移が出ます。";
+      const skip = r.skipped || [], sk = $("#hskip", card);
+      sk.classList.toggle("hidden", !skip.length);
+      $("summary", sk).textContent = `入れなかった記録 ${skip.length} か所（押すと理由が出ます）`;
+      $("ul", sk).innerHTML = skip.map((x) => `<li><span class="mono" style="overflow-wrap:anywhere">${esc(x.where)}</span>：${esc(x.reason)}</li>`).join("");
       const f = $("#hframe", card);
       f.classList.toggle("hidden", !any);
       if (any) f.src = `/report/history?t=${Date.now()}`;

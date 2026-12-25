@@ -623,6 +623,16 @@ def load_candidates(out_dir: Path) -> tuple[list[Candidate], dict[str, Any]]:
     return [Candidate(**c) for c in data["candidates"]], data.get("info", {})
 
 
+def _save_result(out_dir: Path, c: Candidate) -> None:
+    """1 個の結果だけを書き足す。解析の間に画面で直した、ほかの候補の印・位置は消さない。"""
+    cands, _ = load_candidates(out_dir)
+    cur = next(x for x in cands if x.id == c.id)
+    cur.result = c.result
+    if (cur.hitter, cur.landing) != (c.hitter, c.landing):
+        cur.result = {**(c.result or {}), "stale": True}       # 解析の間に位置が変わった：この結果は直す前の値
+    save_candidates(out_dir, cands)
+
+
 def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None = None,
                      overlay: bool = True, progress: Callable[[str], None] = print) -> list[Candidate]:
     """選んだ候補を、確認した打つ人・着地点で詳しく解析し、結果を ``candidates.json``・``ranking.csv``・``shots.csv`` に書く。"""
@@ -633,10 +643,12 @@ def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None =
     todo = [c for c in cands if (c.id in ids if ids else c.selected) and c.status == "ok"]
     if not todo:
         raise AnalysisError("詳しく解析する候補が選ばれていません。", ["候補の一覧で「詳しく解析する」に印をつけてください。"])
-    for k, c in enumerate(todo, 1):
+    for k, cid in enumerate([c.id for c in todo], 1):
+        c = next(x for x in load_candidates(out_dir)[0] if x.id == cid)     # 解析の間に画面で直した値を使う
         progress(f"[進行] {k}/{len(todo)}  {c.t_onset:.2f} s を解析しています")
         if not (c.hitter and c.landing):
             c.result = {"error": "打つ人・着地点がありません"}
+            _save_result(out_dir, c)
             continue
         def run(detections: Path | None) -> dict[str, Any]:
             o = AnalyzeOptions(video=Path(info["video"]), calib=Path(info["calib"]), out_dir=out_dir / c.label,
@@ -676,7 +688,8 @@ def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None =
         except AnalysisError as e:
             c.result = {"error": e.message, "hints": e.hints}
             progress(f"[進行] {c.t_onset:.2f} s → 解析できませんでした（{e.message}）")
-        save_candidates(out_dir, cands)
+        _save_result(out_dir, c)
+    cands, _ = load_candidates(out_dir)
     write_ranking(out_dir, cands)
     from smash_speed.shots import export_batch
     export_batch(out_dir, PhysicsParams.from_config(cfg))  # ショットの形（shots.csv）でも書き出す
