@@ -198,6 +198,42 @@ def test_reaction_time_edges():
     assert reaction_time(_react_track(np.where(k >= 59, 2.0, 0.0)), 1.0, 2.0, target, o) is None
 
 
+def test_reaction_time_on_jittery_player():
+    """S3：揺れの大きい選手は、揺れの速さの山（1.5 m/s）を動き出しにせず、続く本当の動き出しの始めをとる。"""
+    import pytest
+
+    from smash_speed.footwork import react_factor, reaction_time
+
+    o = FootworkOptions()
+    target = np.array([3.0, 0.0])
+    k = np.arange(90)
+    # 1.1 秒に 4 コマの揺れの山、1.5 秒から 1.2 m/s → 1.6 秒から 3 m/s で動き出す
+    vx = np.where((k >= 33) & (k < 37), 1.5, 0.0) + np.where((k >= 45) & (k < 48), 1.2, 0.0) + np.where(k >= 48, 3.0, 0.0)
+    tr = _react_track(vx)
+    # 揺れの見積もりがない・小さい選手は今までどおり（揺れの山を動き出しにする）
+    assert reaction_time(tr, 1.0, 2.8, target, o) == pytest.approx(0.1, abs=1 / FPS)
+    assert reaction_time(tr.assign(jitter_m=0.03), 1.0, 2.8, target, o) == pytest.approx(0.1, abs=1 / FPS)
+    # 揺れが大きい（0.1 m → 2 倍の 2 m/s で確かめる）と、本当の動き出しの、1 m/s を超えた始めまで戻る
+    assert react_factor(tr.assign(jitter_m=0.1), o) == pytest.approx(2.0)
+    assert react_factor(tr.assign(jitter_m=0.06), o) == pytest.approx(1.5)
+    assert reaction_time(tr.assign(jitter_m=0.1), 1.0, 2.8, target, o) == pytest.approx(0.5, abs=1 / FPS)
+    # 使わない設定なら前のとおり
+    assert reaction_time(tr.assign(jitter_m=0.1), 1.0, 2.8, target,
+                         FootworkOptions(react_jitter_ref_m=0.0)) == pytest.approx(0.1, abs=1 / FPS)
+
+
+def test_reaction_time_is_not_early_on_jittery_synthetic_players():
+    """S3：合成の揺れ 3 倍で、動き出しの 90% 点・早めに出るかたよりが、揺れに合わせないときより小さい。揺れなしは同じ。"""
+    before = FootworkOptions(react_jitter_ref_m=0.0)
+    rough = synthetic_benchmark(n_sessions=2, n_rallies=4, noise_scale=3.0)
+    rough_before = synthetic_benchmark(n_sessions=2, n_rallies=4, noise_scale=3.0, o=before)
+    assert rough["reaction_s"]["p90_abs"] < rough_before["reaction_s"]["p90_abs"], (rough_before, rough)
+    assert rough["reaction_s"]["bias"] > rough_before["reaction_s"]["bias"]
+    assert rough["reaction_s"]["n"] >= 0.8 * rough_before["reaction_s"]["n"]
+    calm = synthetic_benchmark(n_sessions=1, n_rallies=4, noise_scale=0.0)
+    assert calm["reaction_s"] == synthetic_benchmark(n_sessions=1, n_rallies=4, noise_scale=0.0, o=before)["reaction_s"]
+
+
 def _lunge(a, b, t0, dur):
     """``t0`` から ``dur`` 秒かけて ``a`` → ``b`` へ最小躍度で動く足元（本当の最高の速さは 1.875 × 距離 ÷ 長さ）。"""
     k = np.clip((T - t0) / dur, 0, 1)
