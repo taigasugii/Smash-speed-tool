@@ -414,6 +414,10 @@ def test_report_and_history_pages(client, tmp_path):
     assert r.status_code == 200 and r.mimetype == "text/html" and (out / "report.html").exists()
     assert "IMG_4" in r.get_data(as_text=True)
     assert client.get("/api/shots").get_json()["files"]["report"].endswith("report.html")
+    # レポートのリンクから、1 枚の練習まとめが開く（同じフォルダの外は返さない）
+    assert 'href="summary.html"' in r.get_data(as_text=True)
+    page = client.get("/report/summary.html")
+    assert page.status_code == 200 and "練習まとめ" in page.get_data(as_text=True)
     # 出力の場所の外（.. で外へ出るもの・別の場所）は返さない
     outside = tmp_path / "elsewhere"
     outside.mkdir()

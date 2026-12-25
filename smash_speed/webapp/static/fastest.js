@@ -52,7 +52,9 @@ App.views.fastest = {
 
   // ---- ③ の結果（速い順）
   renderRanking(el) {
-    const overlap = (a, b) => Number.isFinite(a.ci_low_kmh) && Number.isFinite(b.ci_high_kmh) ? a.ci_low_kmh <= b.ci_high_kmh : true;
+    // 音のずれ・落ちる速さの分は、同じ動画のスマッシュをみな同じ向きにずらすので、比べるときは入れない範囲（same_*）を使う
+    const low = (r) => r.same_low_kmh ?? r.ci_low_kmh, high = (r) => r.same_high_kmh ?? r.ci_high_kmh;
+    const overlap = (a, b) => Number.isFinite(low(a)) && Number.isFinite(high(b)) ? low(a) <= high(b) : true;
     const MAX_KMH = 450;  // これより速い結果はありえないので、順位から外す（batch.MAX_PLAUSIBLE_KMH と同じ）
     const all = this.cands.filter((c) => c.result && c.result.kmh != null);
     const done = all.filter((c) => c.result.kmh <= MAX_KMH).sort((a, b) => b.result.kmh - a.result.kmh);
@@ -65,7 +67,7 @@ App.views.fastest = {
         <div style="font-size:30px;font-weight:800">${fmt(top.result.kmh, 1)} <span style="font-size:16px">km/h</span>
         <span class="muted" style="font-size:14px;font-weight:600">${fmt(top.t_onset, 2)} 秒のスマッシュ（95% の範囲 ${fmt(top.result.ci_low_kmh, 0)}〜${fmt(top.result.ci_high_kmh, 0)} km/h）</span></div></div>` : ""}
       <div style="overflow:auto"><table class="tbl"><thead><tr><th>順位</th><th></th><th>時刻</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">コマ</th><th class="r">ずれ px</th><th>打つ人・着地点</th><th></th></tr></thead><tbody></tbody></table></div>
-      ${top && done[1] && overlap(top.result, done[1].result) ? `<div class="callout warn" style="margin-top:10px">1 位と 2 位の 95% の範囲が重なっています。<b>差は誤差の範囲内</b>で、どちらが速いかははっきりしません（${fmt(top.t_onset, 2)} 秒と ${fmt(done[1].t_onset, 2)} 秒）。</div>` : ""}
+      ${top && done[1] && overlap(top.result, done[1].result) ? `<div class="callout warn" style="margin-top:10px">1 位と 2 位は、<b>差が誤差の範囲内</b>で、どちらが速いかははっきりしません（${fmt(top.t_onset, 2)} 秒と ${fmt(done[1].t_onset, 2)} 秒）。</div>` : ""}
       ${odd.length ? `<div class="callout bad" style="margin-top:10px"><b>ありえない速さになった候補（順位から外しました）</b>：${odd.map((c) => `${fmt(c.t_onset, 2)} 秒（${fmt(c.result.kmh, 0)} km/h）`).join("、")}。
         打つ人の足元・着地点がずれているか、使えたコマが少ない可能性があります。下の一覧の「確認する」で見直してから、もう一度 ③ を押してください。</div>` : ""}
       ${failed.length ? `<p class="muted small" style="margin:8px 0 0">解析できなかった候補 ${failed.length} 個：${failed.map((c) => `${fmt(c.t_onset, 2)} 秒（${esc(c.result.error)}）`).join("、")}</p>` : ""}</div>`);

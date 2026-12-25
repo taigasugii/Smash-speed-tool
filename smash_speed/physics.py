@@ -663,6 +663,8 @@ def fit_plan(obs: Observations | list[Observations], t_ref: float, mode: str = "
             res.ci_method = "jacobian"
         else:  # 自由度が小さい・不確かさが初速と同程度以上なら区間は意味をなさない
             res.ci_method = "jacobian(unreliable)"
+    elif opts.ci_method == "jacobian":      # 誤差を計算できなかった（範囲を頼まなかったときと区別する）
+        res.ci_method = "jacobian(unreliable)"
     elif opts.ci_method == "bootstrap":
         rng = np.random.default_rng(opts.seed)
         subs = []
