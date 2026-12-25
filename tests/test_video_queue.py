@@ -216,6 +216,12 @@ def test_time_guess_learns_from_past_runs(tmp_path):
         d.mkdir(parents=True)
         (d / vq.DRILL_DONE).write_text(text, encoding="utf-8")
     assert vq.drill_speed(tmp_path) == 20.0
+    # 学習したモデルで探すと時間が違うので、同じ見つけ方の記録だけから出す
+    assert vq.drill_speed(tmp_path, model=True) == vq.DRILL_MODEL_FRAMES_PER_S
+    d = vq.drill_dir(tmp_path, "tn")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text('{"n_frames": 9000, "elapsed_s": 900, "detector": "tracknet"}', encoding="utf-8")
+    assert vq.drill_speed(tmp_path, model=True) == 10.0 and vq.drill_speed(tmp_path) == 20.0
     it = vq.QueueItem("v.mp4", "v.mp4", 1.0, 0.0, False, True, False, ["drill", "shots"])
     assert vq.minutes_for(it, 7200, 20.0) == 6.0 + 10.0
     it.todo = ["drill"]

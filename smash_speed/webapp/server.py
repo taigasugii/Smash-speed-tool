@@ -1527,7 +1527,7 @@ def run(kind: str):
             vq.mark_started(root, _name())
         t = start_task("基礎打ちの解析", [args], **again)
         if S.meta is not None and not b.get("sides_only"):
-            t.est_s = [len(S.meta.timestamps) / vq.drill_speed(root)]
+            t.est_s = [len(S.meta.timestamps) / vq.drill_speed(root, _uses_model(b))]
     elif kind == "queue":
         from smash_speed import video_queue as vq
 
@@ -1546,7 +1546,7 @@ def run(kind: str):
             for it in items:
                 if "drill" in it.todo:
                     vq.mark_started(root, output_name(it.path, root))
-        speed, counts = vq.drill_speed(root), [_frame_count(it) for it in items]
+        speed, counts = vq.drill_speed(root, _uses_model(b)), [_frame_count(it) for it in items]
         t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
         if all(counts):
             t.est_s = [60 * vq.minutes_for(it, n, speed) for it, n in zip(items, counts)]
@@ -1682,12 +1682,22 @@ def home():
 def queue():
     """動画のフォルダの動画と、解析の状態（まとめて解析。ROADMAP v2 の L3）。"""
     from smash_speed import video_queue as vq
+    from smash_speed.shot_list import default_tracknet, tracknet_hint
 
     d = videos_dir()
     if not d or not Path(d).is_dir():
         return ok(videos_dir=d, items=[], error="動画のフォルダを選んでください。" if not d else "フォルダが見つかりません。")
     items = vq.list_videos(Path(d), out_root())
-    return ok(videos_dir=d, items=[it.to_dict() for it in items], out_root=str(out_root()))
+    model = default_tracknet(S.cfg()) is not None
+    return ok(videos_dir=d, items=[it.to_dict() for it in items], out_root=str(out_root()), model=model,
+              model_hint=None if model else tracknet_hint(S.cfg()))
+
+
+def _uses_model(b: dict[str, Any]) -> bool:
+    """学習したモデルでシャトルを探すか（選んでいて、この PC で動かせるとき。動かせなければ、今の検出で探す）。"""
+    from smash_speed.shot_list import default_tracknet
+
+    return bool(b.get("model")) and default_tracknet(S.cfg()) is not None
 
 
 _FRAME_COUNTS: dict[tuple, int | None] = {}   # 動画（場所・大きさ・日時）→ コマ数。開いて調べるので覚えておく
@@ -1710,7 +1720,7 @@ def queue_times():
     d = videos_dir()
     if not d or not Path(d).is_dir():
         return ok(minutes={})
-    speed, out = vq.drill_speed(out_root()), {}
+    speed, out = vq.drill_speed(out_root(), _uses_model({"model": request.args.get("model") == "1"})), {}
     for it in vq.list_videos(Path(d), out_root()):
         if it.done:
             continue
@@ -2249,16 +2259,20 @@ def drill_result():
     """
     from smash_speed import drill, drill_user
     from smash_speed import video_queue as vq
+    from smash_speed.shot_list import default_tracknet, tracknet_hint
 
     kinds = [{"id": k, "label": v} for k, v in drill.DRILL_KINDS.items()]
-    minutes = round(len(S.meta.timestamps) / vq.drill_speed(out_root()) / 60, 1) if S.meta is not None else None
+    minutes, minutes_model = [round(len(S.meta.timestamps) / vq.drill_speed(out_root(), m) / 60, 1) if S.meta is not None else None
+                              for m in (False, True)]
+    model = default_tracknet(S.cfg()) is not None
+    start = dict(kinds=kinds, minutes=minutes, minutes_model=minutes_model, model=model, model_hint=None if model else tracknet_hint(S.cfg()))
     d = _drill_out()
     v = S.state.get("video")
     default_kind = drill.load_drill_kind(Path(v).stem) if v else None
     if d is not None:
         _settled(d, drill.STATS_FILE)
     if d is None or not (d / drill.DETECT_INFO_FILE).exists() or not (d / drill.HITS_FILE).exists():
-        return ok(done=False, kinds=kinds, kind=default_kind, minutes=minutes)
+        return ok(done=False, kind=default_kind, **start)
     if not (d / drill.STATS_FILE).exists() and _under_out_root(d / drill.HITS_FILE):
         unfinished = (d / vq.DRILL_STARTED).exists()
         drill.summarize_dir(d, progress=lambda m: None)
@@ -2276,9 +2290,9 @@ def drill_result():
             sides = json.loads((d / drill.SIDES_INFO_FILE).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             sides = {}
-    return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
+    return ok(done=True, dir=str(d), **start, kind=stats.get("kind") or default_kind, stats=stats,
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
-              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes,
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"),
               warnings=info.get("video_warnings") or [], highlights=_drill_highlights(d))
 
 

@@ -133,6 +133,31 @@ def test_run_drill_passes_kind_and_people(web, monkeypatch, tmp_path):
     assert "--people" not in argv and "--kind" not in argv
 
 
+def test_the_trained_detector_is_offered_only_where_it_runs(web, monkeypatch):
+    """「練習させた見つけ方」は、動かせる PC だけに出す。選んだときだけコマンドに渡し、時間の目安も分ける。"""
+    from smash_speed import shot_list
+    from smash_speed.webapp import server
+
+    client, _ = web
+    monkeypatch.setattr(shot_list, "default_tracknet", lambda cfg: None)
+    monkeypatch.setattr(shot_list, "tracknet_hint", lambda cfg: "手順")
+    for url in ("/api/drill", "/api/queue"):
+        r = client.get(url).get_json()
+        assert r["model"] is False and r["model_hint"] == "手順"
+    assert not server._uses_model({"model": True})             # 選んでいても、動かせない PC では今の検出の時間を出す
+    monkeypatch.setattr(shot_list, "default_tracknet", lambda cfg: "model.pt")
+    r = client.get("/api/drill").get_json()
+    assert r["model"] is True and r["model_hint"] is None and r["minutes_model"] >= r["minutes"]
+    assert server._uses_model({"model": True}) and not server._uses_model({})
+    got = []
+    monkeypatch.setattr(vq, "commands", lambda item, root, cli, model=False, **k: got.append(model) or [[sys.executable, "-c", "pass"]])
+    for model in (True, False):
+        tid = client.post("/api/run/drill", json={"model": model}).get_json()["task"]
+        while client.get(f"/api/task/{tid}?since=0").get_json()["status"] == "running":
+            time.sleep(0.1)
+    assert got == [True, False]
+
+
 def _sides(dd):
     return "".join(pd.read_csv(dd / drill.HITS_FILE).side)
 

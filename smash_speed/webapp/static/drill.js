@@ -36,11 +36,16 @@ App.views.drill = {
           `<button data-v="${esc(k.id)}" class="${k.id === kind ? "on" : ""}">${esc(k.label)}</button>`).join("")}</div></div>
       <label class="row small" style="gap:6px;margin-top:10px"><input type="checkbox" id="people" checked>
         どちらが打ったかも分ける（人を探すので、時間が少し長くかかります）</label>
+      ${modelChoice(r)}
       <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
         <button class="btn ${r.done ? "" : "primary"}" id="run">${r.done ? "解析し直す" : "解析する"}</button>
-        <span class="muted small">${r.minutes ? `目安 ${minutesText(r.minutes)}。解析中もほかの画面は使えます。` : ""}</span>
+        <span class="muted small" id="eta"></span>
         <span class="muted small" id="kmsg">${kind ? "" : "練習の種類を選んでください（あとから変えられます）。"}</span></div></div>`);
     el.appendChild(card);
+    const useModel = bindModelChoice(card, (on) => {
+      const m = on ? r.minutes_model : r.minutes;
+      $("#eta", card).textContent = m ? `目安 ${minutesText(m)}。解析中もほかの画面は使えます。` : "";
+    });
     let chosen = kind;
     $$("#kinds button", card).forEach((b) => {
       b.onclick = async () => {
@@ -54,7 +59,7 @@ App.views.drill = {
         go("drill");
       };
     });
-    $("#run", card).onclick = () => Task.start("drill", { kind: chosen || null, people: $("#people", card).checked }, (okk) => {
+    $("#run", card).onclick = () => Task.start("drill", { kind: chosen || null, people: $("#people", card).checked, model: useModel() }, (okk) => {
       toast(okk ? "基礎打ちの解析が終わりました" : "解析できませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
       Task.finished(okk, "drill");
     }, "基礎打ちの解析");
