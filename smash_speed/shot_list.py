@@ -665,6 +665,8 @@ def _rally_shots(hs: list[Hit], fits: list[ShotFit], camera: Camera, phys: Physi
             s.note = f"{why}・{s.note}"
             s.speed_kmh = s.speed_ci_low_kmh = s.speed_ci_high_kmh = s.confidence = None
             s.v0_x_mps = s.v0_y_mps = s.v0_z_mps = None
+        if s.speed_ci_high_kmh is not None:
+            s.speed_ci_high_kmh = min(s.speed_ci_high_kmh, max(max_kmh, s.speed_kmh))   # ありえない速さまでは広げない
         s.note = f"{h.method}・{s.note}" if s.note else h.method
         if s.confidence is None:
             s.confidence = round(h.confidence, 3)  # 初速の信頼区間がなければ、打球の見つけ方の信頼度

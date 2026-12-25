@@ -207,7 +207,7 @@ smash-speed analyze-smashes --batch out/IMG_4397_smashes
 | `t_hit_s` | 打った時刻（映像の時刻）[s] |
 | `side` | 打った側。`h` = x < 0 の側、`o` = x > 0 の側（座標系とランドマークの名前と同じ） |
 | `shot_type` | `smash` `clear` `drop` `drive` `lob` `net` `push` `serve` `unknown` |
-| `speed_kmh`, `speed_ci_low_kmh`, `speed_ci_high_kmh` | 初速と 95% 信頼区間 [km/h] |
+| `speed_kmh`, `speed_ci_low_kmh`, `speed_ci_high_kmh` | 初速と 95% の範囲 [km/h]。ショットの一覧では、前のショットとのつなぎ目・打点のずれ・奥行きの分も入れて広げてある（`shot_speed_range.py`） |
 | `hit_x_m`, `hit_y_m`, `hit_z_m` | 打点 [m] |
 | `land_x_m`, `land_y_m`, `t_land_s` | 着地点 [m] と着地した時刻 [s] |
 | `v0_x_mps`, `v0_y_mps`, `v0_z_mps`, `terminal_velocity_mps` | 打点での速度と終端速度。軌道はこれと打点から描き直す（`Shot.trajectory`） |
