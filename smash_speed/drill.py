@@ -994,7 +994,7 @@ def segments_for_dir(out_dir: Path, o: SegmentOptions | None = None, progress: C
     seg = split_streaks(hits, det, int(size[0]), int(size[1]), o)
     seg.to_csv(out / SEGMENTS_FILE, index=False)
     if len(seg):
-        progress(f"[進行] 続いた打ち合い {len(seg)} 回（本数の中央値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）")
+        progress(f"[進行] 続いた打ち合い {len(seg)} 回（本数のまん中の値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）")
     return seg
 
 
@@ -1688,7 +1688,7 @@ def main(argv: list[str] | None = None) -> None:
     if drill_user.apply(out):
         seg = pd.read_csv(out / SEGMENTS_FILE)
         print("前に画面で直した所（打った側・打った球）は、直したとおりにしました")
-    print(f"続いた打ち合い {len(seg)} 回" + (f"（本数の中央値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）" if len(seg) else ""))
+    print(f"続いた打ち合い {len(seg)} 回" + (f"（本数のまん中の値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）" if len(seg) else ""))
     stats = summarize_dir(out, a.kind, progress=lambda m: None)
     print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（テンポ {stats['tempo']['median_s']} 秒）"
           + ("。" + "。".join(stats["trend_words"]) if stats["trend_words"] else ""))

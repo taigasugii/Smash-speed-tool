@@ -106,7 +106,7 @@ def test_page_says_so_when_there_is_nothing_to_say():
 
 
 def test_numbers_to_compare_next_time_when_there_is_no_point():
-    assert "次の練習と比べる数字：続いた本数の中央値 7 本（10 本以上続いたのは 70%）" in build_summary("a.mp4", drill=_drill(share=0.7))
+    assert "次の練習と比べる数字：続いた本数のまん中の値 7 本（10 本以上続いたのは 70%）" in build_summary("a.mp4", drill=_drill(share=0.7))
     assert "次の練習と比べる" not in build_summary("a.mp4", drill=_drill(share=0.2))
 
 

@@ -175,7 +175,7 @@ def consistency_section(shots: list[Shot], side_names: dict[str, str]) -> str:
     return ('<section><h2>ばらつきと、始めから終わりへの変化</h2>'
             + "".join(f"<p>{escape(w)}。</p>" for w in words)
             + f'<div class="scroll"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
-            + '<p class="note">「ふつう」は中央値、「速い方の 1 割」は 10 本に 1 本がこれより速い値。角度は水平が 0°で、下向きがマイナス。'
+            + '<p class="note">「ふつう」はまん中の値、「速い方の 1 割」は 10 本に 1 本がこれより速い値。角度は水平が 0°で、下向きがマイナス。'
               'ばらつきには、打ち方の違いと測り方の誤差の両方が入っています。始め→終わりは 3 分の 1 ずつの平均の比べ'
               f'（{MIN_N} 本から）で、（±）はこの本数で見分けられる差の目安。速さで種類を分けているので、種類が変わるほどの変化は'
               f'ここには出ません。{MIN_SPREAD_N} 本に満たない種類、値の揺れが大きいネットとサーブは出していません。</p></section>')
