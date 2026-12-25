@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pandas as pd
 import pytest
 
 from smash_speed.config import load_config
-from smash_speed.drill import (DETECT_INFO_FILE, END_IN_VIEW, END_OUT_OF_VIEW, HITS_FILE, SEGMENT_COLUMNS,
+from smash_speed.drill import (DETECT_INFO_FILE, HITS_VERSION, END_IN_VIEW, END_OUT_OF_VIEW, HITS_FILE, SEGMENT_COLUMNS,
                                SEGMENTS_FILE, SegmentOptions, clip_streaks, drop_floor_bounces, hits_table,
                                match_breaks, match_segments, score_drill_segments, segments_for_dir, split_streaks,
                                synthetic_segments_benchmark, truth_streaks)
@@ -201,6 +202,23 @@ def test_segments_for_dir_writes_csv(tmp_path):
     seg = segments_for_dir(tmp_path, progress=lambda s: None)
     saved = pd.read_csv(tmp_path / SEGMENTS_FILE)
     assert saved.n_hits.tolist() == seg.n_hits.tolist() == [6, 4]
+
+
+@pytest.mark.parametrize("before, after", [(None, None), (1, 1), (2, HITS_VERSION), (HITS_VERSION, HITS_VERSION)])
+def test_remaking_segments_updates_the_version_only_when_hits_are_the_same(tmp_path, before, after):
+    # 版 2 から変わったのは区切りのつなぎ方だけなので、区切りを作り直せば今の版になる。打球の見つけ方が違う版 1 はそのまま
+    t = 1.0 + 0.6 * np.arange(6)
+    _det(t[-1] + 2, [(t[0], t[-1] + 0.5)]).to_csv(tmp_path / DETECTIONS_FILE, index=False)
+    hits_table(_hits(t)).to_csv(tmp_path / HITS_FILE, index=False)
+    path = tmp_path / DETECT_INFO_FILE
+    info = {"frame_size": [W, H], "video": "練習.mp4", **({} if before is None else {"hits_version": before})}
+    path.write_text(json.dumps(info), encoding="utf-8")
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    segments_for_dir(tmp_path, progress=lambda s: None)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved.pop("hits_version", None) == after
+    assert saved == {"frame_size": [W, H], "video": "練習.mp4"}
+    assert path.stat().st_mtime == 1_700_000_000      # 画面に出す「解析した日時」は変えない
 
 
 @pytest.fixture(scope="module")
