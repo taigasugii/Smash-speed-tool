@@ -18,8 +18,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -348,8 +349,12 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
     from smash_speed.pipeline import _camera_for_video, _select_tracks
 
     out = Path(o.out_dir).resolve()  # GUI のサーバーは作業フォルダが違うので、保存するパスは絶対パスにする
-    (out / "thumbs").mkdir(parents=True, exist_ok=True)
-    (out / "det").mkdir(parents=True, exist_ok=True)
+    # 探し直しを途中で止めても、前の一覧の写真・シャトルの位置が書きかわらないように、別の所に書いて最後に入れかえる
+    new = out / "_new"
+    for d in (out, new):
+        (d / "thumbs").mkdir(parents=True, exist_ok=True)
+        (d / "det").mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
     meta = probe(o.video, o.capture_fps, cfg)
     camera, _ = load_calibration(o.calib)
     camera = _camera_for_video(camera, meta)
@@ -435,16 +440,19 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
             # 詳しい解析では、サムネイルに描いたのと同じ軌道（ここで選んだ軌道）だけを使う
             # （打つ人の位置が変わると、検出の全候補から別の軌道が選ばれてしまうことがあるため）
             rel = f"det/{c.label}.csv"
-            out_tr.to_csv(out / rel, index=False)
-            det.to_csv(out / f"det/{c.label}_all.csv", index=False)
+            out_tr.to_csv(new / rel, index=False)
+            rel_all = f"det/{c.label}_all.csv"
+            det.to_csv(new / rel_all, index=False)
+            written.extend([rel, rel_all])
             c.detections = rel
             # サムネイル：打った 2 コマ後の画像に、使ったシャトルの位置を描く
             idx = {i: g for i, _, g in frames}
             f_show = int(out_tr.frame.iloc[min(2, len(out_tr) - 1)])
             if f_show in idx:
                 rel_t = f"thumbs/{c.label}.jpg"
-                _thumbnail(idx[f_show], out_tr[["x_px", "y_px"]].to_numpy(), scale, out / rel_t)
+                _thumbnail(idx[f_show], out_tr[["x_px", "y_px"]].to_numpy(), scale, new / rel_t)
                 c.thumb = rel_t
+                written.append(rel_t)
         msg = f"{c.rough_kmh:.0f} km/h" if c.rough_kmh is not None else c.note
         progress(f"[進行] {done}/{len(cands)}  {c.t_onset:7.2f} s  {msg}")
 
@@ -462,12 +470,15 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
 
     info: dict[str, Any] = {"players": None}  # 探し直したとき、前の回の要約を残さない
     if o.players:
-        info["players"] = players_step(o, cfg, meta, camera, cands, progress=progress)
+        info["players"] = players_step(replace(o, out_dir=new), cfg, meta, camera, cands, progress=progress)
 
     # 速い順に上位 n_select 個（スマッシュらしいもの）を最初から選んでおく
     ranked = sorted([c for c in cands if c.status == "ok" and c.smash_like], key=lambda c: -(c.rough_kmh or 0))
     for c in ranked[:o.n_select]:
         c.selected = True
+    for rel in written:
+        if (new / rel).exists():
+            os.replace(new / rel, out / rel)
     save_candidates(out, cands, {"video": str(Path(o.video).resolve()), "calib": str(Path(o.calib).resolve()),
                                  "capture_fps": o.capture_fps,
                                  "n_onsets": len(ons), "fps": meta.capture_fps, "roi": o.roi,

@@ -72,6 +72,27 @@ def test_find_and_analyze_on_synthetic_video(session, tmp_path):
     json.loads((tmp_path / "b" / "candidates.json").read_text(encoding="utf-8"))  # NaN を含まない
 
 
+def test_stopping_a_new_search_keeps_the_old_candidates(session, tmp_path):
+    """候補の探し直しを途中で止めても、前の一覧の写真とシャトルの位置は書きかわらない。終われば入れかわる。"""
+    cfg, d, _ = session
+    out = tmp_path / "b"
+    o = BatchOptions(video=d / "synthetic.mp4", calib=d / "calibration.json", out_dir=out, audio=d / "synthetic.wav")
+    c, = [c for c in find_candidates(o, cfg, progress=lambda m: None) if c.status == "ok"]
+    files = [out / c.thumb, out / c.detections]
+    for f in files:
+        f.write_text("前の回", encoding="utf-8")
+
+    def stop(m: str) -> None:
+        if "km/h" in m:
+            raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        find_candidates(o, cfg, progress=stop)
+    assert all(f.read_text(encoding="utf-8") == "前の回" for f in files)
+    find_candidates(o, cfg, progress=lambda m: None)
+    assert all(f.read_bytes() != "前の回".encode() for f in files)
+    assert not [f for f in (out / "_new").rglob("*") if f.is_file()]
+
+
 def test_probe_ignores_discarded_packets(monkeypatch, tmp_path):
     """iPhone の動画の先頭にある、表示しないパケット（flags に D）を時刻に含めない。"""
     from smash_speed import video_io
