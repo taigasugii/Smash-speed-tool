@@ -228,8 +228,10 @@ def drill_change_words(c: dict[str, Any]) -> list[str]:
         words.append(w)
     s = c.get("streak_hits")
     if s and s["changed"]:
+        # 何倍かは幅が広いので、確かに言える所だけを書く
+        sure = f"少なくとも {s['ratio_lo']:.1f} 倍" if s["diff"] > 0 else f"多くても {s['ratio_hi']:.1f} 倍"
         words.append(f"続いた本数が、始めのおよそ {s['first']:.0f} 本から終わりのおよそ {s['last']:.0f} 本へ"
-                     f"{'増えた' if s['diff'] > 0 else '減った'}（{s['ratio']:.1f} 倍。幅 {s['ratio_lo']:.1f}〜{s['ratio_hi']:.1f} 倍）")
+                     f"{'増えた' if s['diff'] > 0 else '減った'}（{sure}）")
     elif s:
         words.append(f"続いた本数は、始めと終わりで変わったとは言えない（およそ {s['first']:.0f} 本と {s['last']:.0f} 本。"
                      f"この回数で分かるのは、およそ {math.exp(s['detectable']):.1f} 倍より大きい差だけ）")

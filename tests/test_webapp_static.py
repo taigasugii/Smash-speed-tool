@@ -261,3 +261,10 @@ def test_task_bar_shows_how_far_it_is_when_the_time_is_known():
     assert "100 * r.elapsed_s / (r.elapsed_s + r.left_s)" in core and "this.bar(r);" in core
     assert "min-width: 90px" in css[css.index(".taskbar .prog {"):css.index(".taskbar .prog i {")]
     assert css.index(".taskbar.known .prog i") < css.index(".taskbar.done .prog i")      # 終わったら、端まで緑にする
+
+
+def test_single_hits_are_folded_in_the_drill_table():
+    """1 本だけの打ち合いは、はじめは表に出さない。数は見出しに書き、全部が 1 本のときと、選んでいる 1 本は隠さない。"""
+    js = (STATIC / "drill.js").read_text(encoding="utf-8")
+    assert "fold = nOne > 0 && nOne < segs.length" in js and "うち 1 本だけ ${nOne} 回" in js
+    assert "!fold || this.ones || s.n_hits > 1 || s.i === this.sel" in js
