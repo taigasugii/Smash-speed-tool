@@ -430,6 +430,11 @@ def _end_point(sf: ShotFit, phys: PhysicsParams) -> np.ndarray | None:
     return st[0]
 
 
+def _fits_image(f: FitResult, max_rms_px: float) -> bool:
+    """当てはめの画像上のずれが ``max_rms_px`` 以下か（上限がなければ、いつも True）。"""
+    return not np.isfinite(max_rms_px) or f.rms_px <= max_rms_px
+
+
 def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: float = 3.0,
                       feet: list[np.ndarray | None] | None = None, max_foot_m: float = 2.5,
                       foot_height_m: float = 2.0, max_rms_px: float = np.inf) -> list[list[np.ndarray]]:
@@ -455,10 +460,10 @@ def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: floa
     for i, sf in enumerate(fits):
         cands = []
         if starts[i] is not None:
-            cands.append((starts[i], sf.duration ** 2, sf.fit.rms_px <= max_rms_px))
+            cands.append((starts[i], sf.duration ** 2, _fits_image(sf.fit, max_rms_px)))
         if (i > 0 and ends[i - 1] is not None and fits[i - 1].t_cut is None
                 and fits[i - 1].t_end >= sf.t_hit - 0.05):
-            cands.append((ends[i - 1], fits[i - 1].duration ** 2, fits[i - 1].fit.rms_px <= max_rms_px))
+            cands.append((ends[i - 1], fits[i - 1].duration ** 2, _fits_image(fits[i - 1].fit, max_rms_px)))
         if any(c[2] for c in cands):
             cands = [c for c in cands if c[2]]
         foot = None if feet is None else feet[i]
@@ -924,6 +929,7 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
               serve_depth_m: tuple[float, float] | None = None, hitter_reach_m: float | None = 1.5,
               first_max_height_m: float | None = None, first_height_sigma_m: float = 0.3, net_sigma_m: float = 0.3,
               clean_rms_frac: float = 0.25, redo_rms_frac: float = 0.5, redo_min_kmh: float = 15.0,
+              net_reach_m: float = 1.0,
               receiver_sigma_m: float | None = None,
               joint: Any = None, backend: str = "cpu") -> list[ShotFit]:
     """打球の時刻 ``t_hits`` [s] で分けた飛行ごとに、軌道と初速を当てはめる。
@@ -967,6 +973,7 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         clean_rms_frac: 画像の上のずれが ``max_rms_px`` のこの割合以下のショットは、ネットに当たったかを調べない。
             ``clean_span`` で別の物の検出を外すときの、滑らかな曲線とのずれの上限にも使う
         redo_rms_frac: 検出の一部だけでの当てはめ直しは、画像の上のずれが ``max_rms_px`` のこの割合以下のときだけ使う
+        net_reach_m: ネットに当たって落ちたショットの打点が、打つ人の足元から水平にこれより離れたら、初速を出さない [m]
         redo_min_kmh: 別の物の検出を外した当てはめ直しは、初速がこれより遅ければ使わない（ネットに当たって落ちる所だけが
             残ったもの）[km/h]
         receiver_sigma_m: 与えると、次のショットの打つ人の足元（``hitter_xy`` の次）を、このショットの飛行の終わり
@@ -1121,6 +1128,10 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
             if sf.fit is None or sf.n_obs < (min_obs if sf.t_cut is None else 3):
                 continue
             fo = None
+            if i in nets:
+                # 前のショットの終わりより、打つ人の足元の方が確か（ネットまでの短い飛行は、打点の奥行きで初速が決まる）
+                st = _state_at(sf.fit, sf.t_hit, phys)
+                pts[i] = [np.r_[feet[i], np.clip(sf.fit.p0[2] if st is None else st[0][2], 0.3, 3.5)]]
             for ka, a in enumerate(pts[i]):
                 # 足元の真上にした打点（``hit_point_options`` が足元の水平の位置をそのまま入れる）は、不確かさを大きくする
                 on_foot = feet[i] is not None and np.hypot(*(a[:2] - feet[i])) < 1e-9
@@ -1174,6 +1185,10 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
     for i, f in zip(jobs, run_fits(args, workers, backend)):
         if f is not None:
             fits[i].fit = f
+    for i in nets:
+        sf = fits[i]
+        if sf.fit is not None and np.hypot(*(sf.fit.p0[:2] - feet[i])) > net_reach_m:
+            sf.fit, sf.message = None, "ネットに当たったショットの初速を決められませんでした"
     if joint is not None:
         from smash_speed.rally_fit import fit_rallies
 

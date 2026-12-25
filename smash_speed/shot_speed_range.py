@@ -64,6 +64,8 @@ def free_speed_sd(sf: "ShotFit", phys: PhysicsParams) -> float:
 def _join_gap(prev: "ShotFit | None", sf: "ShotFit", phys: PhysicsParams) -> float:
     if prev is None or prev.fit is None or "joint" in (prev.fit.message, sf.fit.message):
         return np.nan           # ラリーでつないだ当てはめは、つなぎ目を合わせてあるので手がかりにならない
+    if prev.t_cut is not None:
+        return np.nan           # 前のショットはネットなどで終わっていて、この打点まで飛んでいない
     f = prev.fit
     pos, _ = simulate(f.p0, f.v0, f.t_ref, np.array([sf.t_hit]), f.phys(phys))
     return float(np.linalg.norm(pos[0] - sf.fit.p0))
@@ -92,7 +94,7 @@ def speed_ranges(fits: "list[ShotFit]", phys: PhysicsParams) -> list[tuple[float
     prev: Any = None
     for sf in fits:
         f = sf.fit
-        if f is None or f.speed0_ci is None or not (np.isfinite(f.speed0) and f.speed0 > 0):
+        if f is None or f.speed0_ci is None and f.ci_method != "jacobian(unreliable)" or not (np.isfinite(f.speed0) and f.speed0 > 0):
             out.append(None)
         else:
             try:
@@ -100,7 +102,10 @@ def speed_ranges(fits: "list[ShotFit]", phys: PhysicsParams) -> list[tuple[float
             except (np.linalg.LinAlgError, ValueError):
                 h = HALF_RANGE[1]
             kmh = f.speed0 * MPS_TO_KMH
-            lo, hi = f.speed0_ci[0] * MPS_TO_KMH, f.speed0_ci[1] * MPS_TO_KMH
+            if f.speed0_ci is None:     # コマが少なすぎて、当てはめからは範囲が出ない
+                lo, hi, h = kmh, kmh, HALF_RANGE[1]
+            else:
+                lo, hi = f.speed0_ci[0] * MPS_TO_KMH, f.speed0_ci[1] * MPS_TO_KMH
             out.append((min(lo, kmh * float(np.exp(-h))), max(hi, kmh * float(np.exp(h)))))
         prev = sf
     return out
