@@ -115,7 +115,15 @@ def test_impossible_speed_limit_is_the_same_everywhere():
 
     assert float(re.search(r"const MAX_KMH = (\d+);", _js("core.js"))[1]) == MAX_PLAUSIBLE_KMH
     assert "MAX_KMH =" not in _js("fastest.js") and "resultDoubt(" in _js("fastest.js")
-    assert _js("views.js").count("resultDoubt(R)") == 2
+    assert _js("views.js").count("resultDoubt(R)") == 3
+
+
+def test_shot_list_made_with_a_provisional_calibration_can_be_opened():
+    """「まとめて解析」が仮の合わせで作った一覧は、コートを合わせる前でも見られる（前は「先にコートを合わせて」で止まった）。"""
+    js = _js("shots.js")
+    render = js[js.index("  async render(el) {"):js.index("  renderExport(")]
+    assert "!requireCalib(el)) return;" not in render and "else if (!mine) { requireCalib(el); return; }" in render
+    assert "calib_provisional" in render and "r.camera_center" in render
 
 
 def test_analysis_warnings_reach_the_screens():

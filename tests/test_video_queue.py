@@ -175,6 +175,7 @@ def test_home_status_follows_the_first_run_order(tmp_path, monkeypatch):
     (bd / "candidates.json").write_text(json.dumps({"info": {}, "candidates": [
         res(210.0), res(900.0), res(300.0, stale=True), {"smash_like": True, "result": None}, {"smash_like": False}]}), encoding="utf-8")
     f = client.get("/api/home").get_json()["fastest"]
+    assert [r["kmh"] for r in f.pop("runs")][:1] == [210.0]      # 画面で、幅の広い速さを最高から外すのに使う
     assert f == {"done": True, "n_candidates": 4, "n_done": 1, "best_kmh": 210.0}
 
 

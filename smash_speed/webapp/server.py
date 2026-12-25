@@ -1660,12 +1660,13 @@ def _fastest_status() -> dict[str, Any]:
     d = Path(S.state.get("batch_dir") or str(out_root() / f"{_name()}_smashes"))
     try:
         cands = json.loads((d / "candidates.json").read_text(encoding="utf-8"))["candidates"]
-        kmh = [float(c["result"]["kmh"]) for c in cands
-               if (c.get("result") or {}).get("kmh") and not _batch_stale(c["result"], S.state.get("calib"))]
+        done = [c["result"] for c in cands if (c.get("result") or {}).get("kmh") and not _batch_stale(c["result"], S.state.get("calib"))]
+        kmh = [float(r["kmh"]) for r in done]
     except (OSError, ValueError, KeyError, TypeError):
         return {"done": False}
     kmh = [v for v in kmh if v <= MAX_PLAUSIBLE_KMH]
-    return {"done": bool(kmh), "n_candidates": sum(bool(c.get("smash_like")) for c in cands), "n_done": len(kmh), "best_kmh": max(kmh, default=None)}
+    return {"done": bool(kmh), "n_candidates": sum(bool(c.get("smash_like")) for c in cands), "n_done": len(kmh), "best_kmh": max(kmh, default=None),
+            "runs": [{k: r.get(k) for k in ("kmh", "ci_low_kmh", "ci_high_kmh", "same_low_kmh", "same_high_kmh")} for r in done]}
 
 
 def _shots_dir_for_video() -> str:
@@ -2075,8 +2076,16 @@ def shots_get():
              if (Path(d) / f).exists()}
     # 正しい種類として選べるのは、labels の 8 種類（unknown のほか）と「打球ではない」（not_hit）
     return ok(shots=rows, info=info, dir=d, labels=SHOT_TYPE_LABELS, not_hit=NOT_A_HIT, not_hit_label=NOT_A_HIT_LABEL,
-              files=files, model=model, model_hint=hint, movement=_movement(Path(d)),
+              files=files, model=model, model_hint=hint, movement=_movement(Path(d)), camera_center=_center(info.get("calib")),
               label_stats=_label_stats(labels, info.get("video", "")))
+
+
+def _center(calib: str | None) -> list[float] | None:
+    """解析に使ったコート合わせのカメラの位置 [m]（画面で「手前・奥」と呼ぶのに使う）。読めなければ None。"""
+    try:
+        return load_calibration(calib)[0].center.round(2).tolist() if calib else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _movement(d: Path) -> dict[str, Any] | None:
@@ -2442,7 +2451,8 @@ def shot_view():
     （``frames``：打つ 0.8 秒前から次の打球までの ``[コマ, 時刻, x, y]``。見えないコマは x・y が None）。
     """
     from smash_speed.physics import PhysicsParams
-    from smash_speed.shot_list import DETECTIONS_FILE
+    from smash_speed.pipeline import _camera_for_video
+    from smash_speed.shot_list import DETECTIONS_FILE, SHOT_LIST_FILE
     from smash_speed.shots import SHOTS_FILE, read_shots
 
     d = _shots_dir()
@@ -2470,10 +2480,16 @@ def shot_view():
         t_end = t_next if t_next is not None else s.t_hit_s + 1.0
     if S.camera is None and S.state.get("calib"):
         load_camera()
+    cam = S.camera
+    if cam is None and S.meta is not None:      # 仮の合わせで作った一覧など。解析に使った合わせで描く
+        try:
+            cam = _camera_for_video(load_calibration(json.loads((Path(d) / SHOT_LIST_FILE).read_text(encoding="utf-8"))["calib"])[0], S.meta)
+        except (OSError, ValueError, KeyError, TypeError, AnalysisError):
+            pass
     uv = []
-    if S.camera is not None and pts:
+    if cam is not None and pts:
         uv = [[float(u), float(v)] if np.isfinite([u, v]).all() else None
-              for u, v in S.camera.project(np.array(pts, float))]
+              for u, v in cam.project(np.array(pts, float))]
     det, frame, frames = [], None, []
     if (Path(d) / DETECTIONS_FILE).exists():
         df = pd.read_csv(Path(d) / DETECTIONS_FILE)
