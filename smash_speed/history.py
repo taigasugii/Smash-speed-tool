@@ -582,30 +582,33 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
     if not drows:
         return ""
     head = ["月", "練習の種類", "回数", "時間", "打ち合い", "テンポ", "続いた本数", "ばらつき"]
+    # 種類によってテンポも続く本数も違う。混ぜた「すべて」の値と前の月との差は、種類の割合の違いを見ているだけなので出さない
+    mixed = len({r["kind"] for r in drows}) > 1
     body = []
     # 新しい月から。同じ月の中は「すべて」を先に
     for m in sorted(mrows, key=lambda m: (m["month"], m["kind"] == "all"), reverse=True):
         cells = [m["month"], escape(_kind_label(m["kind"])),
                  f'{m["n_sessions"]} 回{_diff(m["d_n_sessions"], " 回", "{:+.0f}")}',
                  f'{_f(m["minutes"])} 分{_diff(m["d_minutes"], " 分", "{:+.0f}")}', f'{_f(m["active_minutes"])} 分',
+                 *(["—"] * 3 if mixed and m["kind"] == "all" else [
                  f'{_f(m["tempo_s"], "{:.2f}")} 秒{_diff(m["d_tempo_s"], " 秒")}',
                  f'{_f(m["streak_median"], "{:.1f}")} 本{_diff(m["d_streak_median"], " 本", "{:+.1f}")}',
-                 f'{_f(m["tempo_cv"], "{:.2f}")}{_diff(m["d_tempo_cv"], "")}']
+                 f'{_f(m["tempo_cv"], "{:.2f}")}{_diff(m["d_tempo_cv"], "")}'])]
         cls = ' class="all"' if m["kind"] == "all" else ""
         body.append(f"<tr{cls}>" + "".join(f"<td{' class=n' if j >= 2 else ''}>{c}</td>" for j, c in enumerate(cells))
                     + "</tr>")
     table = (f'<div class="scroll"><table class="monthly"><thead><tr>{"".join(f"<th>{h}</th>" for h in head)}</tr>'
              f'</thead><tbody>{"".join(body)}</tbody></table></div>')
     parts = [f'<section><h2>基礎打ち：月ごとのまとめ</h2>{table}'
-             '<p class="note">（ ）は同じ練習の種類の前の月（練習のあった月）との差。テンポは打つ間隔で、短いほど速い'
-             '（練習の種類ごとに中央値か平均のどちらかにそろえる。下の推移を見る）。'
-             '続いた本数は打ち合い 1 回の本数の中央値、ばらつきは打つ間隔の変動係数（小さいほどそろっている）。'
-             'テンポ・続いた本数・ばらつきは練習ごとの値の平均。時間は動画の長さ、打ち合いは打ち合っていた時間。'
+             '<p class="note">（ ）は、同じ種類の練習をした前の月との差です。時間は動画の長さ、打ち合いは打ち合っていた時間、'
+             'テンポは打つ間隔（短いほど速い）、続いた本数は打ち合い 1 回のまん中の本数、ばらつきは打つ間隔のそろい方'
+             '（0 に近いほどそろっている）です。1 か月に何回か練習したときは、その平均です。'
+             f'{"種類が違うとテンポなどは比べられないので、「すべて」の行には出しません。" if mixed else ""}'
              f'{_version_note(drows)}</p></section>']
     for k in sorted({r["kind"] for r in drows}, key=lambda k: (k == "", k)):
         rows = [r for r in drows if r["kind"] == k]
         charts = []
-        for key, label, fmt in (("tempo_s", "テンポ（秒）", "{:.2f}"), ("streak_median", "続いた本数（中央値）", "{:.0f}"),
+        for key, label, fmt in (("tempo_s", "テンポ（秒）", "{:.2f}"), ("streak_median", "続いた本数（まん中の値）", "{:.0f}"),
                                 ("tempo_cv", "ばらつき", "{:.2f}")):
             c = drill_chart(rows, key, label, fmt)
             if c:
@@ -623,10 +626,10 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
 def _tempo_basis_note(rows: list[dict[str, Any]]) -> str:
     """種類ごとの推移のテンポが中央値か平均か、と、レポートと違う代表値になった回の数。"""
     mean = any(r.get("tempo_basis") == "mean" for r in rows)
-    text = ("テンポは打つ間隔の平均（短い間と長い間が交互の練習なので）。" if mean else "テンポは打つ間隔の中央値。")
+    text = ("テンポは打つ間隔の平均（短い間と長い間が交互の練習なので）。" if mean else "テンポは打つ間隔のまん中の値。")
     other = [r for r in rows if r.get("tempo_report_basis", r.get("tempo_basis")) != r.get("tempo_basis")]
     if other:
-        text += (f'{len(other)} 回はその回のレポートでは{"中央値" if mean else "平均"}を出しているので、'
+        text += (f'{len(other)} 回はその回のレポートでは{"まん中の値" if mean else "平均"}を出しているので、'
                  'レポートのテンポと少し違います。')
     return text
 

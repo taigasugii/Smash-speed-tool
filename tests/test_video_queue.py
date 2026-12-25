@@ -161,6 +161,11 @@ def test_home_status_follows_the_first_run_order(tmp_path, monkeypatch):
     _wait(client, tid)
     r = client.get("/api/home").get_json()
     assert r["drill"]["done"] and r["drill"]["n_hits"] == 12 and r["next"] == "calib"
+    # 練習の種類を選んだ基礎打ちなら、目的は済んでいるので、コート合わせを次に勧めない
+    stats = vq.drill_dir(out, "synthetic") / vq.DRILL_STATS
+    for kind, step in (("drive", "drill_done"), ("other", "calib")):
+        stats.write_text(json.dumps({"kind": kind}), encoding="utf-8")
+        assert client.get("/api/home").get_json()["next"] == step
     # コート合わせ → 次はショットの一覧 → できたら見る
     client.post("/api/calib/load", json={"path": str(d / "calibration.json")})
     assert client.get("/api/home").get_json()["next"] == "shots"

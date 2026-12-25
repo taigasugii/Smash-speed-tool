@@ -1612,7 +1612,8 @@ def home_status() -> dict[str, Any]:
     """開いている動画の状態と、次にすること（ホーム。ROADMAP v2 の L2）。
 
     順番は「動画を選ぶ → コートを合わせる（基礎打ちの解析は合わせなしで先にできる）→ 解析する → 見る」。
-    ``next`` は、その順でまだの最初のもの：video・calib・shots・view。
+    ``next`` は、その順でまだの最初のもの：video・calib・shots・view。練習の種類を選んだ基礎打ちの解析が済んでいて、
+    コートを合わせていなければ drill_done（目的は済んでいるので、次を勧めない）。
     """
     from smash_speed import video_queue as vq
     from smash_speed.shot_list import SHOT_LIST_FILE
@@ -1650,7 +1651,20 @@ def home_status() -> dict[str, Any]:
         out["shots"] = {"done": same, "dir": str(sd), "n_shots": info.get("n_hits"), "n_rallies": info.get("n_rallies")}
     out["fastest"] = _fastest_status()
     out["next"] = "calib" if not out["calibrated"] else ("shots" if not out["shots"]["done"] else "view")
+    if out["next"] == "calib" and out["drill"]["done"] and _practice_kind(dd):
+        out["next"] = "drill_done"
     return out
+
+
+def _practice_kind(dd: Path) -> bool:
+    """基礎打ちの解析で、練習の種類（ドライブなど）を選んであるか。「そのほか」・決めていないときは False。"""
+    from smash_speed.drill import DRILL_KINDS
+
+    try:
+        kind = json.loads((dd / "drill_stats.json").read_text(encoding="utf-8")).get("kind")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return False
+    return kind in DRILL_KINDS and kind != "other"
 
 
 def _fastest_status() -> dict[str, Any]:
