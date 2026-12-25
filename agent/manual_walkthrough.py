@@ -7,7 +7,7 @@
     .venv\\Scripts\\python.exe agent\\manual_walkthrough.py [--port 8771] [--shots-dir docs\\manual_img] [--no-shots]
 
 動画を選ぶ所（ファイルの選び方の窓）はヘッドレスでは開けないので、選んだ後に画面がするのと同じ ``openVideo`` を呼ぶ。
-GUI の状態（``outputs/web_state.json``）は空にして始め、終わったら元に戻す。結果の保存先は ``outputs/manual_walk``。
+GUI の状態（``outputs/web_state.json``・``web_videos.json``）は空にして始め、終わったら元に戻す。結果の保存先は ``outputs/manual_walk``。
 結果は標準出力と ``outputs/manual_walkthrough.json``。夜のエージェントの品質チェックには入れない（ブラウザが要るため）。
 """
 
@@ -237,7 +237,11 @@ STATE_FILE = ROOT / "outputs" / "web_state.json"   # GUI の状態（``webapp.se
 
 def run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
     """GUI の状態を空にし（終わったら元に戻す）、結果の保存先を ``work`` にして手順を通す。"""
-    saved = STATE_FILE.read_bytes() if STATE_FILE.exists() else None
+    # 動画ごとの覚え書き（コート合わせなど）も空にする。残っていると、2 回目は「まだ合わせていない」所から始まらない
+    files = [STATE_FILE, STATE_FILE.with_name("web_videos.json")]
+    saved = {f: f.read_bytes() if f.exists() else None for f in files}
+    for f in files:
+        f.unlink(missing_ok=True)
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -245,10 +249,11 @@ def run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
     try:
         return _run(port, shots_dir, work)
     finally:
-        if saved is None:
-            STATE_FILE.unlink(missing_ok=True)
-        else:
-            STATE_FILE.write_bytes(saved)
+        for f, old in saved.items():
+            if old is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_bytes(old)
 
 
 def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
