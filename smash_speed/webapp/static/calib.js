@@ -218,7 +218,7 @@ App.views.calib = {
         ${this.prov ? `<button class="btn ghost" id="seeprov">仮の合わせを見る</button>` : ""}
         <button class="btn ghost" id="load">別のファイルを読み込む…</button></div></div>`));
     if (this.prov) $("#seeprov", this.el).onclick = () => this.provisionalStep();
-    $("#use", this.el).onclick = () => go("plane");
+    $("#use", this.el).onclick = () => calibDone();
     $("#check", this.el).onclick = () => { this.points = { ...c.points }; this.hints = c.hints || null; this.step("check"); };
     $("#edit", this.el).onclick = () => { this.points = { ...c.points }; this.hints = c.hints || null; this.step(this.view ? "points" : "view"); };
     $("#redo", this.el).onclick = () => { this.points = {}; this.hints = null; this.skipped = new Set(); this.auto = {}; this.step("view"); };
@@ -692,7 +692,7 @@ App.views.calib = {
       if (!res.ok) return toast(res.error, "bad");
       App.calib = res.calib; App.state.calib = res.path; App.state.draft_points = {}; this.points = {}; this.auto = {}; this.hints = null; App.save({ draft_auto: {}, draft_hints: null });
       toast("コートの合わせ込みを保存しました", "ok");
-      go("plane");
+      calibDone();
     };
     tl.seek(this.hints && this.hints.time != null ? this.hints.time : App.state.start != null ? +App.state.start : 0);
   },

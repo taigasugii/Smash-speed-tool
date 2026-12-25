@@ -29,7 +29,7 @@ App.views.fastest = {
       </div>
       <div class="callout" style="margin-top:12px">手順 2 の<b>コートの合わせ込みをそのまま使います</b>。動画の途中でカメラを動かしていないことが前提です。
         ①のだいたいの初速は、打つ人と着地点を推定して出しているため <b>±30% ほどずれる</b>ことがあります（速そうな 8 個を最初から選んでおきます）。順位は ③ の結果で決めてください。</div>
-      <div class="row" style="margin-top:12px"><button class="btn primary" id="find">${cands.length ? "候補を探し直す" : "① 候補を探す"}</button>
+      <div class="row" style="margin-top:12px"><button class="btn ${cands.length ? "" : "primary"}" id="find">${cands.length ? "候補を探し直す" : "① 候補を探す"}</button>
         ${App.state.roi ? `<label class="row small"><input type="checkbox" id="useroi" ${r.info && r.info.roi ? "checked" : ""}> 手順 3 の「検出する範囲」の中だけで探す（選手の動きと間違えやすい動画で）</label>` : ""}
         <label class="row small"><input type="checkbox" id="players" ${r.info && r.info.players && !r.info.players.error ? "checked" : ""}> 打つ人の足元を、選手の立ち位置から入れる（時間が延びます）</label>
         ${cands.length ? `<span class="muted small">前回の結果：打球音 ${cands.length} 個のうち、シャトルの軌道が見つかったもの ${cands.filter((c) => c.status === "ok").length} 個</span>` : ""}</div>

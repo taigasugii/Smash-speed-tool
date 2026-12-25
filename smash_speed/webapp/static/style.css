@@ -59,7 +59,7 @@ a { color: var(--primary); }
 
 /* ---------------- 部品 ---------------- */
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 18px 20px; }
-.card + .card { margin-top: 16px; }
+.card + .card, .card + div:empty + .card, .card + div:not([class]) > .card:first-child, div:not([class]):not(:empty) + .card { margin-top: 16px; }
 .grid2 > .card, .grid3 > .card, .hero > .card { margin-top: 0; }   /* 横に並べたカードの上の端をそろえる */
 .hero + .card, .grid2 + .card { margin-top: 16px; }
 .card h2 { font-size: 15px; margin: 0 0 4px; }

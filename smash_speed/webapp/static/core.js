@@ -292,8 +292,20 @@ function requireCalib(container) {
   if (App.calib && !App.calib.error) return true;
   container.appendChild(h(`<div class="card"><h2>先にコートを合わせてください</h2>
     <p class="desc">画面上の位置を実際の距離（メートル）に直すために、手順 2 の「コートを合わせる」が必要です。</p>
-    <button class="btn primary" onclick="go('calib')">手順 2 へ</button></div>`));
+    <button class="btn primary">コートを合わせる →</button></div>`));
+  $("button.primary", container).onclick = () => calibFor(App.current);
   return false;
+}
+
+/** コート合わせへ行く。済んだら（「次へ」で）、もとの目的の画面 view に戻る。null なら、スマッシュ 1 本の手順 3 へ進む。 */
+function calibFor(view) {
+  App.afterCalib = view && App.meta ? { view, video: App.meta.path } : null;
+  go("calib");
+}
+function calibDone() {
+  const a = App.afterCalib;
+  App.afterCalib = null;
+  go(a && App.meta && a.video === App.meta.path ? a.view : "plane");
 }
 
 // ---------------- 処理パネル（下） ----------------
@@ -386,7 +398,8 @@ const Task = {
       pre.append(document.createTextNode(r.lines.join("\n") + "\n"));
       while (pre.childNodes.length > 2000) pre.firstChild.remove();      // 何時間も続く解析で、画面が重くならないように
       pre.scrollTop = pre.scrollHeight;
-      const last = r.lines.filter((l) => l.trim() && !l.startsWith("$")).pop();
+      // 途中の「[注意]」は計算のくわしいメモなので、今の段階の代わりに出さない（ログと結果の画面で読める）
+      const last = r.lines.filter((l) => l.trim() && !l.startsWith("$") && !(r.status === "running" && l.trim().startsWith("[注意]"))).pop();
       if (last) $("#task-status").textContent = last.replace(/^\[進行\] /, "").slice(0, 90);
     }
     if (r.status !== "running") {

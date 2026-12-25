@@ -77,7 +77,7 @@ App.views.home = {
     }, "基礎打ちの見どころを書き出しています");
     if ($("#hs-hlopen", card)) $("#hs-hlopen", card).onclick = () =>
       openPath(D.highlights);
-    $("#hs-calib", card).onclick = () => go("calib");
+    $("#hs-calib", card).onclick = () => calibFor("home");
     $("#hs-shots", card).onclick = () => go("shots");
     $("#hs-report", card).onclick = () => window.open("/report/shots", "_blank");
   },
@@ -154,7 +154,7 @@ function videoOpened(okk, view) {
   if (!okk) return;
   toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました");
   const needsCourt = view === "fastest" || view === "shots";
-  if (needsCourt && !stepDone("calib")) { toast("先にコートを合わせます（1 回だけ）。済んだら、ホームから続けられます", "ok"); go("calib"); } else go(view);
+  if (needsCourt && !stepDone("calib")) { toast("先にコートを合わせます（1 回だけ）。「次へ」を押すと、選んだ画面が開きます", "ok"); calibFor(view); } else go(view);
 }
 
 async function chooseVideo(view = "home") {
@@ -224,7 +224,7 @@ App.views.clip = {
     $("#next", range).onclick = () => {
       if (!(st.start != null && st.end != null && +st.end > +st.start)) return toast("開始と終了を決めてください", "bad");
       if (!stepDone("clip")) return toast(`スマッシュ 1 本には長すぎます（${ONE_SMASH_MAX_S} 秒まで）。打つ少し前から、落ちた少し後までにしてください`, "bad");
-      go("calib");
+      calibFor(null);
     };
     upd();
 

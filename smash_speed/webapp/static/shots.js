@@ -110,7 +110,7 @@ App.views.shots = {
         ${model ? `<label class="row small" title="この動画のようなバドミントンの動画で練習させたシャトルの見つけ方です。打った瞬間の見落としと、ほかの物をシャトルと間違えることが減ります"><input type="checkbox" id="model" ${info.detector === "baseline" ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ）</label>` : ""}
       </div>
       ${!model && hint ? `<p class="muted small" id="modelhint" style="margin-top:6px">${esc(hint)}</p>` : ""}
-      <div class="row" style="margin-top:12px"><button class="btn primary" id="go">${has ? "解析し直す" : "解析を始める"}</button>
+      <div class="row" style="margin-top:12px"><button class="btn ${has ? "" : "primary"}" id="go">${has ? "解析し直す" : "解析を始める"}</button>
         <span class="muted small" id="eta"></span></div></div>`);
     let part = info.start_s != null || info.end_s != null;
     $("#s0", card).value = fmt(info.start_s ?? 0, 1);
