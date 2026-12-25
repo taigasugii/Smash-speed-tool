@@ -156,3 +156,43 @@ def test_foot_noise_and_uncertain_feet_are_used():
     why = _uncertain(on, 1.5, 3.0, True, FootworkOptions())
     assert any("足元が不確か" in w for w in why)
     assert not any("足元が不確か" in w for w in _uncertain(off, 1.5, 3.0, True, FootworkOptions()))
+
+
+def _react_track(vx, fps=FPS):
+    """x だけ速さ ``vx``（コマごと）で動く選手（打つ所は x = 3）。"""
+    vx = np.asarray(vx, float)
+    t = np.arange(len(vx)) / fps
+    x = np.cumsum(vx) / fps
+    tr = pd.DataFrame({"t": t, "x": x, "y": 0.0, "vx": vx, "vy": 0.0})
+    tr.attrs["fps"] = fps
+    return tr
+
+
+def test_reaction_time_edges():
+    """M6：動き出しの時刻（``reaction_time``）の、窓の端・向き・続く長さの扱い。"""
+    import pytest
+
+    from smash_speed.footwork import reaction_time
+
+    o = FootworkOptions()
+    target = np.array([3.0, 0.0])
+    k = np.arange(90)
+    # 相手が 1.0 秒に打ち、1.3 秒から打つ所へ 2 m/s で動き出す → 0.3 秒
+    tr = _react_track(np.where(k >= 39, 2.0, 0.0))
+    assert reaction_time(tr, 1.0, 2.5, target, o) == pytest.approx(0.3, abs=1 / FPS)
+    # 相手が打つ前（react_lead_s の中）に動き出した（読んで動いた）なら負
+    tr = _react_track(np.where(k >= 27, 2.0, 0.0))
+    assert reaction_time(tr, 1.0, 2.5, target, o) == pytest.approx(-0.1, abs=1 / FPS)
+    # 探す範囲の始めから動いていたら、前の動きの続きで分からない
+    tr = _react_track(np.where(k >= 10, 2.0, 0.0))
+    assert reaction_time(tr, 1.0, 2.5, target, o) is None
+    # 打つ所と逆へ動いた・遅い動きは、動き出しにしない
+    assert reaction_time(_react_track(np.where(k >= 39, -2.0, 0.0)), 1.0, 2.5, target, o) is None
+    assert reaction_time(_react_track(np.where(k >= 39, 0.5, 0.0)), 1.0, 2.5, target, o) is None
+    # react_hold_s（3 コマ）より短い動きは飛ばし、次の続いた動きをとる
+    short = np.where((k >= 33) & (k < 35), 2.0, 0.0) + np.where(k >= 45, 2.0, 0.0)
+    assert reaction_time(_react_track(short), 1.0, 2.5, target, o) == pytest.approx(0.5, abs=1 / FPS)
+    # 打つ所に着いている（arrive_m 以内）なら、動いていても動き出しにしない
+    assert reaction_time(_react_track(np.where(k >= 39, 2.0, 0.0)), 1.0, 2.5, np.array([0.1, 0.0]), o) is None
+    # 窓の終わりにかかって続く長さが足りない動きも数えない
+    assert reaction_time(_react_track(np.where(k >= 59, 2.0, 0.0)), 1.0, 2.0, target, o) is None
