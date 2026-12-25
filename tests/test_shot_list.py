@@ -42,7 +42,7 @@ def test_summarize_counts_and_speeds_by_type():
              Shot(3.0, shot_type="net"), Shot(4.0, shot_type="clear", speed_kmh=150.0)]
     s = summarize(shots)
     assert list(s) == ["smash", "clear", "net"]
-    assert s["smash"] == {"label": "スマッシュ", "n": 2, "mean_kmh": 225.0, "max_kmh": 250.0}
+    assert s["smash"] == {"label": "スマッシュ", "n": 2, "n_reliable": 2, "mean_kmh": 225.0, "max_kmh": 250.0}
     assert s["net"]["n"] == 1 and s["net"]["max_kmh"] is None
 
 
