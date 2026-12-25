@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from smash_speed.camera import look_at
 from smash_speed import drill
 from smash_speed import video_queue as vq
 from smash_speed.shot_list import DETECTIONS_FILE
@@ -363,6 +364,12 @@ def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_pa
     (tmp_path / REPORT_FILE).write_text("x", encoding="utf-8")
     for d in (b["dir"], str(tmp_path), a["dir"] + "/../../..", ""):
         assert client.get("/report/saved", query_string={"dir": d}).status_code == 404
+    # 前の版が書いたレポートの「h の側」も、開くときにカメラから見た言葉に直す
+    cam = look_at((-12.0, 0.5, 3.0), (0.0, 0.0, 1.0), 1000.0, 1280, 720)
+    (shots / "c.json").write_text(json.dumps({"camera": cam.to_dict()}), encoding="utf-8")
+    (shots / vq.SHOTS_DONE).write_text(json.dumps({"calib": str(shots / "c.json")}), encoding="utf-8")
+    (shots / REPORT_FILE).write_text("<p>h の側</p>", encoding="utf-8")
+    assert "手前の側" in client.get("/report/saved", query_string={"dir": str(shots)}).get_data(as_text=True)
 
 
 def test_compares_with_the_previous_practice_of_the_same_kind(web):

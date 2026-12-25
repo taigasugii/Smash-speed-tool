@@ -1898,7 +1898,8 @@ def sessions():
 def report_saved():
     """前に解析した結果のレポート（``dir`` は ``/api/sessions`` の ``dir``。動画を開いていなくても見られる）。"""
     from smash_speed.practice_summary import DRILL_SUMMARY_FILE, SUMMARY_FILE
-    from smash_speed.rally_report import REPORT_FILE
+    from smash_speed.rally_report import REPORT_FILE, SHOT_LIST_FILE
+    from smash_speed.side_names import rename
 
     name = request.args.get("file") or REPORT_FILE
     if name not in (REPORT_FILE, SUMMARY_FILE, DRILL_SUMMARY_FILE):
@@ -1913,6 +1914,11 @@ def report_saved():
     html = p.read_text(encoding="utf-8")
     for f in (SUMMARY_FILE, DRILL_SUMMARY_FILE):
         html = html.replace(f'href="{f}"', f'href="/report/saved?dir={quote(d)}&amp;file={f}"')
+    # 前の版が書いたレポートには「h の側」と残っている
+    try:
+        html = rename(html, json.loads((p.parent / SHOT_LIST_FILE).read_text(encoding="utf-8")).get("calib"))
+    except (OSError, ValueError, AttributeError):
+        pass
     resp = make_response(html)
     resp.headers["Cache-Control"] = "no-store"
     return resp
