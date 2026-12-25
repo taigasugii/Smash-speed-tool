@@ -56,17 +56,18 @@ def test_moved_span():
     assert "30〜90 秒の間" in moved_text(m) and "5.0%" in moved_text(m)
     m = moved_span(t, [0.04, 0.04, 0.0, 0.0, 0.0])                                          # コート合わせが、動いた後のコマのとき
     assert m["after_s"] is None and m["until_s"] == 60.0 and "30 秒" not in moved_text(m)
-    assert len(sample_times(0, 5)) == 3 and len(sample_times(0, 3600)) == 20
+    assert len(sample_times(0, 5)) == 5 and len(sample_times(0, 3600)) == 20
 
 
 def test_check_camera_on_a_video(tmp_path):
     still = _video(tmp_path / "still.mp4", [(0, 0)] * 60)
-    moved = _video(tmp_path / "moved.mp4", [(0, 0)] * 25 + [(40, 10)] * 35)
+    moved = _video(tmp_path / "moved.mp4", [(0, 0)] * 40 + [(40, 10)] * 20)
     calib = tmp_path / "calib.json"
     calib.write_text(json.dumps({"video": "C:/どこか/moved.mp4", "frame_time_s": 5.0}), encoding="utf-8")
     assert check_camera(probe(still), calib) is None
     m = check_camera(probe(moved), calib)           # 5 秒のコマで合わせたので、ずれているのは始めの方
-    assert m is not None or camera_moved(moved, [0.0, 1.0, 3.0, 5.0], 5.0) is not None
+    assert m["after_s"] is None and 3.5 < m["until_s"] < 5.0 and "カメラが動いています" in m["text"]
     calib.write_text(json.dumps({"video": "別の動画.mp4", "frame_time_s": 5.0}), encoding="utf-8")
-    m = camera_moved(moved, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
-    assert (m["after_s"], m["before_s"]) == (2.0, 3.0) and m["shift"] == pytest.approx(np.hypot(40, 10) / W, abs=0.005)
+    assert check_camera(probe(moved), calib)["until_s"] is None                                # 別の動画の合わせなら、始めのコマと比べる
+    m = camera_moved(moved, [0.0, 1.0, 2.0, 3.0, 4.5, 5.5])
+    assert (m["after_s"], m["before_s"]) == (3.0, 4.5) and m["shift"] == pytest.approx(np.hypot(40, 10) / W, abs=0.005)

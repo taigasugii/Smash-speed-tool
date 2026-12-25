@@ -4,7 +4,8 @@
 ずれる。区間から等間隔に取ったコマを、コート合わせをしたコマ（同じ動画のとき。分からなければ区間の最初のコマ）と比べ、動かない
 背景の特徴点（ORB）の対応から画面全体の動きを求める。選手やシャトルの動きは、全体の動きと合わない対応として捨てられる。
 
-目安：向きだけのずれは、画面の幅の 1%（横 1920 で 19 px）で初速が 1〜2%、着地点が 10〜20 cm ほど変わる。それより大きいずれを知らせる。
+目安（合成のカメラ 4 つ）：画面の幅の 1%（横 1920 で 19 px）ずれると、床の位置は横のずれで 0.2〜0.3 m、縦のずれで 0.6〜1.3 m、初速は
+1〜2% 変わる。その半分から知らせる。動いていない本物の動画 4 本の測りのゆれは 0.12%（17 分）まで。
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import cv2
 import numpy as np
 
 WIDTH = 960                # 比べるときの画像の幅 [px]
-MIN_SHIFT = 0.01           # これより大きく動いたら知らせる（画面の幅に対する割合）
+MIN_SHIFT = 0.005          # これより大きく動いたら知らせる（画面の幅に対する割合）
 MIN_MATCHES = 25           # 全体の動きと合う対応がこれより少なければ、そのコマは判定しない
 STEP_S = 30.0              # コマの間隔 [s]
 MAX_FRAMES = 20            # 調べるコマの数の上限
@@ -50,7 +51,7 @@ def frame_shift(a: tuple[np.ndarray, np.ndarray | None], b: tuple[np.ndarray, np
 
 
 def sample_times(t0: float, t1: float) -> list[float]:
-    n = int(np.clip(np.ceil((t1 - t0) / STEP_S) + 1, 3, MAX_FRAMES))
+    n = int(np.clip(np.ceil((t1 - t0) / STEP_S) + 1, 5, MAX_FRAMES))
     return [float(t) for t in np.linspace(t0, t1, n)]
 
 
