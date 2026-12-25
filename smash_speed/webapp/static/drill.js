@@ -161,7 +161,7 @@ App.views.drill = {
     el.appendChild(card);
     $("#hlgo", card).onclick = () => Task.start("drill_highlights", { n: +$("#hln", card).value }, (okk) => {
       toast(okk ? "見どころの動画を作りました" : "作れませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
-      Task.finished(okk, "drill");
+      Task.finished(okk, "drill", "drill", "#hlopen");
     }, "基礎打ちの見どころを書き出しています");
     if (r.highlights) $("#hlopen", card).onclick = () => openPath(r.highlights);
     $("#csv", card).onclick = () => saveCsv(`${App.meta.name.replace(/\.[^.]+$/, "")}_打ち合い.csv`, [

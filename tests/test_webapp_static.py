@@ -268,3 +268,11 @@ def test_single_hits_are_folded_in_the_drill_table():
     js = (STATIC / "drill.js").read_text(encoding="utf-8")
     assert "fold = nOne > 0 && nOne < segs.length" in js and "うち 1 本だけ ${nOne} 回" in js
     assert "!fold || this.ones || s.n_hits > 1 || s.i === this.sel" in js
+
+
+def test_a_finished_video_is_shown_when_coming_back_from_another_screen():
+    """動画を作っている間に別の画面へ移っても、戻るボタンで「開く」ボタンの所が出る（前は画面の一番上に出て、探さないと見つからなかった）。"""
+    js = {n: _js(n) for n in ("core.js", "drill.js", "shots.js", "views.js")}
+    assert "scrollIntoView" in js["core.js"].split("finished(okk, view", 1)[1].split("\n  },", 1)[0]
+    for name, spot in (("drill.js", "hlopen"), ("shots.js", "xopen"), ("shots.js", "hopen"), ("views.js", "hs-hlopen")):
+        assert re.search(rf'Task\.finished\(okk, "\w+", "\w+", "#{spot}"\)', js[name]) and f'id="{spot}"' in js[name], (name, spot)
