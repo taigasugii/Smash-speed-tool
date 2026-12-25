@@ -117,7 +117,19 @@ def install(app: Flask, out_root: Callable[[], Path], state: Callable[[], dict[s
     def form_list():
         # 特徴量の名前は並び順を保つため [名前, 表示名, 単位] の並びで返す（辞書は JSON で並べ替わる）
         return jsonify(ok=True, shots=list_shots(out_root()), info=[[k, *v] for k, v in FEATURE_INFO.items()],
-                       list_features=LIST_FEATURES)
+                       list_features=LIST_FEATURES, last=last_run())
+
+    def last_run() -> dict[str, Any] | None:
+        """開いている動画の前の解析で、打った音の候補がいくつあり、そのうち何本を一覧に出せたか。"""
+        v = state().get("video")
+        if not v:
+            return None
+        try:
+            f = out_root() / f"{output_name(v, out_root())}_form" / FORM_DIR / INFO_FILE
+            d = json.loads(f.read_text(encoding="utf-8"))
+            return {"n_candidates": int(d["n_candidates"]), "n_shots": int(d["n_shots"]), "from": d.get("candidates_from")}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     @app.get("/api/form/pose")
     def form_pose():

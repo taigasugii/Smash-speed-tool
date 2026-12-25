@@ -18,6 +18,7 @@ App.views.form = {
     const r = await api.get("/api/form");
     this.info = r.info || [];
     this.shots = r.shots || [];
+    this.last = r.last;
     this.renderStart(el);
     if (!this.shots.length) return;
     this.renderTable(el);
@@ -28,6 +29,17 @@ App.views.form = {
 
   key: (s) => s ? `${s.dir}|${s.id}` : "",
   find(k) { return this.shots.find((s) => this.key(s) === k) || null; },
+
+  /** 開いている動画の前の解析で、候補のうち何本を出せたか（1 本も出せなかったときに、何も起きなかったように見えないように） */
+  lastNote() {
+    const l = this.last;
+    if (!l || l.n_shots >= l.n_candidates) return "";
+    const what = l.from === "wrist" ? "手首が速く動いた所" : "打った音のする所";
+    const why = "ほかは、体が小さい・隠れている・腕がほとんど動いていないなどで、スイングとして数えられませんでした。";
+    return `<div class="callout ${l.n_shots ? "" : "warn"}" style="margin-top:10px">この動画の前の解析：${what} ${l.n_candidates} 個のうち、${l.n_shots
+      ? `<b>${l.n_shots} 本</b>のスイングを下の一覧に出しました。${why}`
+      : "スイングを数字にできた所は<b>ありませんでした</b>。打つ人の全身が大きく写る、真横から撮った動画で試してください。"}</div>`;
+  },
 
   // ---- 解析する
   renderStart(el) {
@@ -40,7 +52,7 @@ App.views.form = {
         <label class="row small">カメラまで <input class="input" id="dist" type="number" step="0.5" min="2" max="15" style="width:70px"> m</label>
         <div class="seg" id="model"><button data-v="rtmpose">標準（速い・GPU）</button><button data-v="mediapipe">軽い（CPU）</button></div>
         <button class="btn primary" id="go">「${esc(App.meta.name)}」を解析する</button></div>
-        <p class="small muted" style="margin:8px 0 0">初めて使うときは、関節を見つけるためのデータ（数 MB〜100 MB ほど）を取ってくるので、少し時間がかかります。</p>`
+        <p class="small muted" style="margin:8px 0 0">初めて使うときは、関節を見つけるためのデータ（数 MB〜100 MB ほど）を取ってくるので、少し時間がかかります。</p>${this.lastNote()}`
         : `<p class="small">解析するには、先に<a href="#home">ホーム</a>で動画を開いてください。下の一覧は、これまでに解析したスイングです。</p>`}</div>`);
     if (App.meta) {
       let left = !!st.form_left_handed, model = st.form_model || "rtmpose";
@@ -96,7 +108,7 @@ App.views.form = {
       const k = this.key(s);
       const order = s.features.chain_in_order == null ? "—" : s.features.chain_in_order ? '<span class="badge ok">腰→肩→肘→手首</span>' : '<span class="badge warn">順番が違う</span>';
       const tr = h(`<tr><td><input type="radio" name="fa" ${k === this.a ? "checked" : ""}></td><td><input type="radio" name="fb" ${k === this.b ? "checked" : ""}></td>
-        <td>${esc(s.date)}</td><td class="small">${esc(s.video)}</td><td class="r">${fmt(s.t, 2)} s</td>
+        <td style="white-space:nowrap">${esc(s.date)}</td><td class="small">${esc(s.video)}</td><td class="r" style="white-space:nowrap">${fmt(s.t, 2)} s</td>
         <td class="r">${F(s, "wrist_height_ratio", 2)}</td><td class="r">${F(s, "elbow_angle_deg", 0)}°</td><td class="r">${F(s, "wrist_speed_max", 1)}</td>
         <td>${order}</td><td class="r">${s.ball_speed_kmh != null ? fmt(s.ball_speed_kmh, 0) + " km/h" : "—"}</td>
         <td class="r">${s.score != null ? fmt(s.score, 0) + " 点" : "—"}</td></tr>`);
@@ -146,9 +158,10 @@ App.views.form = {
     const tb = $("#ftab", card);
     for (const [k, name, unit] of this.info) {
       const a = A.features[k], b = B ? B.features[k] : null;
-      const d = k === "chain_in_order" ? 2 : Math.abs(a ?? b ?? 0) < 10 ? 2 : 0;
-      const val = (v) => k === "chain_in_order" ? (v == null ? "—" : v ? "そう" : "違う") : (v == null ? "—" : fmt(v, d) + (unit && unit !== "秒" ? unit : unit ? " 秒" : ""));
-      const diff = a != null && b != null && k !== "chain_in_order" ? (b - a > 0 ? "+" : "") + fmt(b - a, d) : "";
+      const d = (unit || "").startsWith("°") ? 0 : 2;       // 角度は 1 度まで（行ごとに桁が変わらないように）
+      const zero = (s) => /^-0(\.0+)?$/.test(s) ? s.slice(1) : s;
+      const val = (v) => k === "chain_in_order" ? (v == null ? "—" : v ? "そう" : "違う") : (v == null ? "—" : zero(fmt(v, d)) + (unit && unit !== "秒" ? unit : unit ? " 秒" : ""));
+      const diff = a != null && b != null && k !== "chain_in_order" ? (+fmt(b - a, d) > 0 ? "+" : "") + zero(fmt(b - a, d)) : "";
       tb.appendChild(h(`<tr><td>${esc(name)}</td><td class="r">${val(a)}</td><td class="r">${val(b)}</td><td class="r">${diff}</td></tr>`));
     }
     this.fig = $("#fig", card); this.chart = $("#chart", card); this.tlabel = $("#tlabel", card);

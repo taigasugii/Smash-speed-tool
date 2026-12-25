@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from smash_speed.form import FormOptions, analyze
+from smash_speed.form_table import main as form_table_main
 from tests.test_form import INFO, SWINGS, SessionModel, _frames
 
 
@@ -40,6 +41,22 @@ def test_form_list_and_pose(client, tmp_path):
     # 出力の場所の外のファイルは読まない
     bad = client.get("/api/form/pose", query_string={"dir": s["dir"], "id": "../../x"})
     assert bad.status_code == 400
+
+
+def test_form_says_how_many_swings_were_kept(client, tmp_path):
+    """候補のうち何本を出せたかを返す（1 本もないときに、画面に理由を出せるように）。"""
+    from smash_speed.webapp import server
+
+    server.S.state["video"] = str(tmp_path / "clear_01.mp4")
+    assert client.get("/api/form").get_json()["last"] is None
+    out = tmp_path / "out" / "clear_01_form"
+    _analyze(out)
+    assert client.get("/api/form").get_json()["last"] == {"n_candidates": 3, "n_shots": 3, "from": "audio"}
+    analyze("clear_01.mp4", out, FormOptions(min_wrist_speed=1e6), frames=_frames, info=INFO,
+            onsets=[(c + 0.0204, 100.0) for c in SWINGS], model=SessionModel(SWINGS), progress=lambda s: None)
+    r = client.get("/api/form").get_json()
+    assert r["shots"] == [] and r["last"]["n_shots"] == 0 and r["last"]["n_candidates"] == 3
+    form_table_main([str(out)])          # 0 本でも、続けて動かす表の作り直しで止まらない
 
 
 def test_form_run_needs_a_video(client):
