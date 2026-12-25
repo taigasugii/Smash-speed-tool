@@ -267,6 +267,7 @@ def test_single_hits_are_folded_in_the_drill_table():
     """1 本だけの打ち合いは、はじめは表に出さない。数は見出しに書き、全部が 1 本のときと、選んでいる 1 本は隠さない。"""
     js = (STATIC / "drill.js").read_text(encoding="utf-8")
     assert "fold = nOne > 0 && nOne < segs.length" in js and "うち 1 本だけ ${nOne} 回" in js
+    assert "apart = fold && st.n_single != null" in js and "${segs.length - nOne} 回・ほかに 1 本だけ ${nOne} 回" in js   # まとめの回数とそろえる
     assert "!fold || this.ones || s.n_hits > 1 || s.i === this.sel" in js
 
 

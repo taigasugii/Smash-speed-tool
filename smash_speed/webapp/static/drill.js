@@ -181,7 +181,8 @@ App.views.drill = {
     const sided = segs.some((s) => s.n_h + s.n_o);
     // 1 本だけのもの（球を返した・打ち出しただけなど）は続いた打ち合いを探すじゃまになるので、はじめは隠す。全部が 1 本なら出す
     const nOne = segs.filter((s) => s.n_hits === 1).length, fold = nOne > 0 && nOne < segs.length;
-    const card = h(`<div class="card"><h2>続いた打ち合い（${segs.length} 回${nOne ? `・うち 1 本だけ ${nOne} 回` : ""}）</h2>
+    const apart = fold && st.n_single != null;     // まとめが、1 本だけのものを回数に入れていない（前の版の結果は入れている）
+    const card = h(`<div class="card"><h2>続いた打ち合い（${apart ? `${segs.length - nOne} 回・ほかに 1 本だけ ${nOne} 回` : `${segs.length} 回${nOne ? `・うち 1 本だけ ${nOne} 回` : ""}`}）</h2>
       <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。${sided ? `「打った側」は ${esc(sideHead)} の本数です。` : ""}</p>
       ${notes.length ? `<p class="desc">この表は見つけたままの数です。上のまとめは、次のように直してから数えます：${notes.join("、")}。</p>` : ""}
       <div class="seg" id="sort" style="margin-bottom:8px"><button data-v="time">時刻の順</button><button data-v="n">本数の多い順</button></div>
