@@ -318,9 +318,11 @@ def movement_svg(tracks: pd.DataFrame, court: dict[str, Any] | None = None, o: M
 # 合成の足の動きでの精度
 # =============================================================================
 def synthetic_benchmark(n_seeds: int = 4, fps: float = 30.0, seed: int = 0, duration_s: float = 20.0,
-                        o: MovementOptions | None = None) -> dict[str, Any]:
+                        o: MovementOptions | None = None, noise_scale: float = 1.0) -> dict[str, Any]:
     """合成の足の動き（``synth_players``）を 3 つのカメラ（後ろの角の高い所・横の低い所・真後ろ）で写し、
-    移動距離・最高の速さの正解との比（−1）を手前・奥ごとに測る。"""
+    移動距離・最高の速さの正解との比（−1）を手前・奥ごとに測る。``noise_scale`` は枠の揺れの倍率
+    （``footwork.NOISE_KW``。0 で揺れなし）。"""
+    from smash_speed.footwork import NOISE_KW
     from smash_speed.camera import look_at
     from smash_speed.synth_players import footwork_path, observe_players, path_length
 
@@ -335,7 +337,8 @@ def synthetic_benchmark(n_seeds: int = 4, fps: float = 30.0, seed: int = 0, dura
             t, feet_h = footwork_path(duration_s, fps, "h", rng)
             _, feet_o = footwork_path(duration_s, fps, "o", rng)
             feet = {"h": feet_h, "o": feet_o}
-            summary, _ = movement_summary(observe_players(t, feet, cam, rng), o=o)
+            noise = {kk: v * noise_scale for kk, v in NOISE_KW.items()}
+            summary, _ = movement_summary(observe_players(t, feet, cam, rng, **noise), o=o)
             for side, xy in feet.items():
                 p = summary["players"][f"{side}0"]
                 v_true = float(np.hypot(*np.gradient(xy, t, axis=0).T).max())
