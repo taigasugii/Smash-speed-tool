@@ -64,6 +64,37 @@ def test_first_shot_is_serve():
     assert classify_features(f) == "lob"
 
 
+def test_first_shot_from_high_or_downward_is_not_a_serve():
+    """ラリーの最初でも、頭より上から打ったショット・下向きのショットはサーブではない（見落としの後・球出し）。"""
+    smash = ShotFeatures(60.0, -8.0, 2.6, 5.0, 2.6, 1.8, 4.0, first_in_rally=True)
+    assert classify_features(smash) == "smash"
+    push = ShotFeatures(18.0, -2.0, 1.7, 1.5, 1.7, 1.6, 4.0, first_in_rally=True)
+    assert classify_features(push) == "push"
+
+
+def test_flat_shots_are_drive_or_push():
+    """平らな球：コートの中ほどからなら遅くてもドライブ、高い打点から深く飛んでもクリアにしない、ネットの近くならプッシュ。"""
+    assert classify_features(ShotFeatures(17.0, 15.0, 0.9, 3.5, 2.0, 1.8, 3.5)) == "drive"
+    assert classify_features(ShotFeatures(27.0, 1.0, 2.2, 4.0, 2.2, 1.9, 4.5)) == "drive"
+    assert classify_features(ShotFeatures(25.0, 0.0, 2.1, 1.7, 2.1, 1.9, 5.6)) == "push"
+    assert classify_features(ShotFeatures(26.3, 6.1, 1.8, 1.85, 1.93, 1.84, 6.5)) == "drive"   # エンドラインの近くまで伸びる
+    assert classify_features(ShotFeatures(28.0, 20.0, 2.1, 5.5, 5.0, 4.5, 5.6)) == "clear"
+
+
+def test_drill_feeds_are_not_serves_and_impossible_flights_stay_unknown():
+    """前の打球からすぐ始まったラリーの最初はサーブにしない。相手が打ち返したのにネットを越えない軌道は unknown。"""
+    v = np.array([15.0, 0.0, 15.0]) * 1.4
+    lob = dict(hit_x_m=-2.5, hit_y_m=0.0, hit_z_m=1.0, v0_x_mps=v[0], v0_y_mps=v[1], v0_z_mps=v[2], side="h")
+    short = dict(hit_x_m=2.0, hit_y_m=0.0, hit_z_m=1.0, v0_x_mps=-3.0, v0_y_mps=0.0, v0_z_mps=2.0, side="o")
+    shots = [Shot(t_hit_s=0.0, rally_id=1, index_in_rally=1, **lob),
+             Shot(t_hit_s=1.5, rally_id=1, index_in_rally=2, **short),
+             Shot(t_hit_s=2.3, rally_id=1, index_in_rally=3, **lob),
+             Shot(t_hit_s=4.8, rally_id=2, index_in_rally=1, **lob),
+             Shot(t_hit_s=6.0, rally_id=2, index_in_rally=2, **short)]
+    got = [s.shot_type for s in classify_shots(shots, PHYS)]
+    assert got == ["serve", "unknown", "lob", "lob", "net"]
+
+
 def test_classify_shots_keeps_given_types(tmp_path):
     """種類の決まったショットはそのまま、打点・速度のないショットは unknown のまま。CSV に書いて読める。"""
     rally = make_rally(np.random.default_rng(5), PHYS, n_shots=6)
