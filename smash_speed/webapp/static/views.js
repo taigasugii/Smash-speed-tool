@@ -37,7 +37,7 @@ App.views.home = {
     const D = r.drill || {}, S = r.shots || {}, F = r.fastest || {};
     // 幅の広い速さは、1 本ずつの画面では「はっきりしない」と出る。ここだけ最高として見せない
     const sure = (F.runs || []).filter((R) => !resultDoubt(R)).map((R) => +R.kmh);
-    const fastDesc = F.done ? `最高 <b>${fmt(sure.length ? Math.max(...sure) : F.best_kmh, 0)} km/h</b>${sure.length ? "" : "（はっきりしない値です）"}（詳しく解析した ${F.n_done} 本のうち）。`
+    const fastDesc = F.done ? `最高 <b>${fmt(sure.length ? Math.max(...sure) : F.best_kmh, 0)} km/h</b>${sure.length ? "" : "（はっきりしない値です）"}（詳しく解析した ${F.n_done} 本のうち）。${F.n_rest ? `まだ解析していないスマッシュらしい候補が ${F.n_rest} 個あります。` : ""}`
       : F.n_candidates ? `候補を ${F.n_candidates} 個見つけてあります。詳しく解析すると、速い順に並びます。`
         : r.calibrated ? "スマッシュだけを探して、速い順に並べます。" : "コートを合わせると探せます。";
     const next = r.next;
