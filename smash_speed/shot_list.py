@@ -379,15 +379,24 @@ def one_per_frame(det: pd.DataFrame, keep: pd.Series | None = None) -> pd.DataFr
     return out.sort_values("frame", kind="stable").reset_index(drop=True)[det.columns]
 
 
-def shuttle_tracks(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: TrackFilter | None = None
+def shuttle_tracks(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: TrackFilter | None = None,
+                   pick: bool = False, onsets: list[tuple[float, float]] | None = None
                    ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """重なった軌道を含む検出から、シャトルらしい軌道だけを残し（``track_table``）、同じ時間に重なったものから
     選んで（``select_tracks``）1 コマ 1 点にする。
+
+    ``pick`` なら、点の数でなく「このコートのシャトルらしさ」で選ぶ（``track_pick.pick_tracks``。``onsets`` は打球音の候補）。
+    人・ラケット・隣のコートも軌道になる、学習していない検出（``detect_all``）で使う。
 
     Returns:
         (絞り込んだ検出, ``track_table`` の表。列 ``selected`` は選んだ軌道)
     """
     tab = track_table(det, camera, cfg, flt)
+    if pick:
+        from smash_speed.track_pick import pick_tracks, used_points
+
+        tab = pick_tracks(det, tab, camera, cfg, onsets)
+        return one_per_frame(det, used_points(det, tab)), tab
     tab["selected"] = select_tracks(tab, flt)
     return one_per_frame(det, det.track_id.isin(tab.track_id[tab.selected])), tab
 
@@ -770,7 +779,7 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     lap("shuttle_detect")
     tracks = None
     if o.filter_tracks:
-        det, tracks = shuttle_tracks(det, camera, cfg)
+        det, tracks = shuttle_tracks(det, camera, cfg, pick=det_path is None, onsets=onsets)
         progress(f"[進行] シャトルらしい軌道 {int(tracks.selected.sum())} / {len(tracks)} 本"
                  f"（重なりを除く前 {int(tracks.keep.sum())} 本）")
     else:

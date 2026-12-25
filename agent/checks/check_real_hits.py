@@ -59,7 +59,7 @@ def analyze_clip(clip: dict[str, Any], video: Path, cfg: dict[str, Any], work: P
 
         detect_video(video, tracknet, work / "tracknet", s0, s1, TRACKNET_THRESHOLD, progress=lambda m: None)
         det = load_detections(work / "tracknet" / "detections.csv", meta, s0, s1)
-    det, _ = shuttle_tracks(det, camera, cfg)
+    det, _ = shuttle_tracks(det, camera, cfg, pick=tracknet is None, onsets=onsets)   # ショットの一覧と同じ選び方
     analyze_players(video, calib, work, cfg, start_s=s0, end_s=s1, progress=lambda s: None)
     players = pd.read_csv(work / PLAYERS_FILE)
     hits = find_hits(det, meta.capture_fps, onsets, camera=camera, players=players)
