@@ -36,8 +36,8 @@ from smash_speed.video_io import check_video, probe
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
-HITS_VERSION = 3     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
-SEGMENTS_ONLY_SINCE = 2   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方だけが違う
+HITS_VERSION = 4     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+SEGMENTS_ONLY_SINCE = 2   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
 
 
 # =============================================================================
@@ -1019,6 +1019,8 @@ DRILL_TYPES_FILE = Path(__file__).resolve().parents[1] / "agent" / "truth" / "dr
 DRILL_KINDS: dict[str, str] = {"drive": "ドライブ", "push_receive": "プッシュとレシーブ", "smash": "スマッシュ",
                                "smash_receive": "スマッシュレシーブ", "clear": "クリアの打ち合い", "other": "そのほか"}
 LONG_STREAK = 10          # 「長く続いた」とみなす本数
+MIN_STREAK_HITS = 2       # 続いた打ち合いとして数える、いちばん少ない本数。1 本だけのものは、練習の動画 4 本では 34 か所のうち 28 か所が
+                          # 打ち合いではなかった（球拾い・歩いている所・打ち出しだけの練習など。N11）
 TREND_BIN_S = 120.0       # 時間の中の変化をまとめる幅 [s]
 MIN_BIN_INTERVALS = 5     # 1 つの幅の中で、テンポを出すのに要る打球の間の数
 
@@ -1174,7 +1176,7 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
     ``trend`` のテンポを平均にする。``bin_s`` ごとの変化（``trend``）と、はじめと終わりの比べの言葉（``trend_words``）も入れる。
 
     見つけた打球には見落としと見つけすぎがあるので（G5）、``join_misses`` なら打球の見落としだけかもしれない区切り（``maybe_miss``）を
-    つないで数え（``n_streaks_joined``）、``repair``（既定は ``TempoRepair()``）で打球の間を直してからテンポと続いた本数を出す。
+    つないで数え（``n_streaks_joined``）、1 本だけのもの（``MIN_STREAK_HITS`` 本未満）は続いた打ち合いに数えず（``n_single``）、``repair``（既定は ``TempoRepair()``）で打球の間を直してからテンポと続いた本数を出す。
     正解の打球から出すときは ``repair=NO_REPAIR`` にする。
     """
     hits = hits.sort_values("t").reset_index(drop=True)
@@ -1182,6 +1184,9 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
     n_split = len(seg)
     if join_misses:
         seg = join_maybe_miss(seg)
+    n_joined = n_split - len(seg)
+    single = seg.n_hits.to_numpy(int) < MIN_STREAK_HITS if len(seg) else np.zeros(0, bool)
+    seg = seg[~single].reset_index(drop=True)
     iv = _streak_intervals(hits, seg)
     t0 = float(hits.t.min()) if len(hits) else 0.0
     dur = float(duration_s) if duration_s else (float(hits.t.max()) - t0 if len(hits) else 0.0)
@@ -1203,7 +1208,7 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
         "hits_per_min": round(len(hits) / (dur / 60.0), 2) if dur > 0 else None,
         "active_s": round(min(active, dur) if dur > 0 else active, 1),
         "active_share": round(min(active / dur, 1.0), 3) if dur > 0 else None,
-        "n_streaks": int(len(seg)), "n_streaks_joined": int(n_split - len(seg)),
+        "n_streaks": int(len(seg)), "n_streaks_joined": int(n_joined), "n_single": int(single.sum()),
         "streak_hits": {"median": float(np.median(n)) if len(n) else None, "max": int(n.max()) if len(n) else None,
                         "mean": round(float(np.mean(n)), 2) if len(n) else None,
                         f"share_{LONG_STREAK}_plus": round(float(np.mean(n >= LONG_STREAK)), 3) if len(n) else None},
@@ -1259,7 +1264,10 @@ def summarize_dir(out_dir: Path, kind: str | None = None, progress: Callable[[st
     from smash_speed.rally_report import write_drill_report
 
     out = Path(out_dir)
-    if not (out / SEGMENTS_FILE).exists():
+    info_path = out / DETECT_INFO_FILE
+    version = int((json.loads(info_path.read_text(encoding="utf-8")).get("hits_version") if info_path.exists() else None) or 1)
+    old = SEGMENTS_ONLY_SINCE <= version < HITS_VERSION and (out / DETECTIONS_FILE).exists()
+    if old or not (out / SEGMENTS_FILE).exists():     # 区切り方だけが古い出力は、区切りから作り直して今の版にそろえる
         segments_for_dir(out, progress=progress)
     hits = pd.read_csv(out / HITS_FILE)
     seg = pd.read_csv(out / SEGMENTS_FILE)

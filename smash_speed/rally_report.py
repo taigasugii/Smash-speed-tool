@@ -413,7 +413,8 @@ def drill_section(stats: dict[str, Any]) -> str:
     share = None if stats.get("active_share") is None else 100 * stats["active_share"]
     tiles = [("打球", f"{stats['n_hits']}", f"1 分あたり {_f(stats.get('hits_per_min'))} 本"),
              ("打ち合っていた時間", f"{_f(active_min, '{:.1f}')} 分", f"全体の {_f(share)}%"),
-             ("続いた打ち合い", f"{stats['n_streaks']} 回", f"本数のまん中の値 {_f(sh['median'], '{:g}')}・最長 {_f(sh['max'])}"),
+             ("続いた打ち合い", f"{stats['n_streaks']} 回", f"本数のまん中の値 {_f(sh['median'], '{:g}')}・最長 {_f(sh['max'])}"
+              + (f"（1 本だけの {stats['n_single']} 回は数えない）" if stats.get("n_single") else "")),
              ("打つ間隔（テンポ）", f"{_f(t['mean_s' if alt else 'median_s'], '{:.2f}')} 秒",
               "短い間と長い間が交互なので平均" if alt else f"平均 {_f(t['mean_s'], '{:.2f}')} 秒")]
     tiles_html = "".join(f'<div class="tile"><div class="k">{escape(k)}</div><div class="v">{escape(v)}</div>'
