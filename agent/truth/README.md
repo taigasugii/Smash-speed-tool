@@ -30,12 +30,22 @@ IMG_5288 スマッシュ・IMG_5289 スマッシュレシーブ）。
 打った瞬間と取り違えそうな所（0.2 秒ほどずれる）があった（そこはコマで決めた）。区間の中の見落としは、図の軌道が途切れる所と
 長い空きでしか探していない。
 
+確かめ（2026-12-25、モデルが別の見方で見直したもの。人の確かめではない）：`hit_sheets.py` で、時刻の前後の動いた所を重ねた図を全部の行で
+作り、側・メモを見ずに読んで比べた。1 行ずつの結果は `drill_hits_check.csv`（`verdict` は `agree` 合う・`disagree` 合わない・`cant_tell` 写らないので
+時刻を確かめられない）。合わないのは IMG_5289 の 685.54 の `rally` だけで、正解のファイルは直していない。
+
 比べ方：`python -m smash_speed.drill --score <出力先のフォルダ>`（`<出力先>/<動画>/hits.csv` を、時刻の差 0.3 秒以内で
 1 対 1 に組にする。`drill.score_drill_hits`）。品質チェックは `agent/checks/check_drill_hits.py`（保存した検出から
 打球を見つけ直して基準と比べる。保存した検出がない PC では飛ばす）。打った側は `agent/checks/check_drill_sides.py`
 （保存した検出と人の枠 `people.csv` から側を決め直して比べる。G3。打った側の正解はシャトルの飛ぶ向きから読んだもので、
 打ち合いの中は交互になるように付けている）。続いた打ち合いの区切りは `agent/checks/check_drill_segments.py`
 （`rally` の列と比べる。G4）。
+
+## ショットの種類の仮のラベル（`shot_types_by_model.csv`、B7b）
+
+**人の正解ではない。** AI のモデルが、プログラムの判定を見ないでコマと軌道の図から付けた 201 本（`labeled_by` = `model`）。`certainty` は
+はっきり `sure`・たぶん `likely`・迷う `unsure`。残りの列はショットの一覧の値（`smash_speed/shot_labels.py` の `ShotLabel` と同じ名前）。
+人が画面で付けるラベル（出力の場所の `shot_labels.csv`）とは混ぜない。比べ方は `compare_shot_types.py`。
 
 ## スマッシュの正しい初速（`smash_points.json` → `agent/checks/real_videos_truth.json`）
 
