@@ -168,3 +168,29 @@ def test_fits_without_a_range_and_shots_after_the_net():
     fits[1].obs = None                              # 誤差を見積もれないときも、確かさは空にしない
     assert shot_ranges(fits, phys)[1] == (None, None, 0.0)
     assert not is_reliable(shot_fit.shot_fits_to_shots(fits, phys)[1])
+
+
+def test_net_scene_of_the_coverage_tool_is_continuous():
+    """範囲を測る合成（agent/checks/speed_range_coverage.py）：次の打点は前の球が届いた所にあり、ネットの球は 1 本だけ。"""
+    import importlib.util
+    from pathlib import Path
+
+    from smash_speed.config import load_config
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_rally import named_rally_camera
+
+    path = Path(__file__).resolve().parents[1] / "agent" / "checks" / "speed_range_coverage.py"
+    spec = importlib.util.spec_from_file_location("speed_range_coverage", path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    cfg = load_config()
+    phys, cam = PhysicsParams.from_config(cfg), named_rally_camera("side", cfg)
+    for seed in range(4):
+        det, hits = tool.net_scene(np.random.default_rng(seed), phys, cam)
+        assert sum(h["net"] for h in hits) <= 1 and len(hits) >= 2
+        assert det.timestamp.is_monotonic_increasing
+        for a, b in zip(hits[:-1], hits[1:]):
+            assert a["side"] != b["side"]
+            if not a["net"]:
+                # 次の打点は、打った人の側の、前の球がそのとき届く高さにある
+                assert (b["p0"][0] < 0) == (b["side"] == "h") and 0.4 < b["p0"][2] < 4.0
