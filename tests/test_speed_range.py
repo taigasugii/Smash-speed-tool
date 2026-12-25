@@ -224,3 +224,33 @@ def test_net_scene_of_the_coverage_tool_is_continuous():
             if not a["net"]:
                 # 次の打点は、打った人の側の、前の球がそのとき届く高さにある
                 assert (b["p0"][0] < 0) == (b["side"] == "h") and 0.4 < b["p0"][2] < 4.0
+
+
+def test_more_frames_do_not_shrink_the_free_sigma_forever():
+    """奥行きの分の誤差は、1 秒 90 コマより細かく撮っても小さくならない（隣り合うコマの誤差は同じ向き）。それより粗ければ今までどおり。"""
+    from types import SimpleNamespace
+
+    from smash_speed import speed_range
+    from smash_speed.config import load_config
+    from smash_speed.physics import PhysicsParams, simulate
+    from smash_speed.synth_rally import named_rally_camera
+
+    cfg = load_config()
+    phys, cam = PhysicsParams.from_config(cfg), named_rally_camera("corner", cfg)
+    p0, v0 = np.array([-5.0, 0.5, 2.4]), np.array([35.0, 1.0, 3.0])
+
+    def sigma(fps: float) -> float:
+        t = np.arange(1, int(0.6 * fps) + 1) / fps
+        obs = SimpleNamespace(t=t, uv=cam.project(simulate(p0, v0, 0.0, t, phys)[0]), camera=cam)
+        fit = SimpleNamespace(p0=p0, v0=v0, t_ref=0.0, speed0=float(np.linalg.norm(v0)), rms_px=1.5, phys=lambda base: base)
+        return speed_range.free_sigma(fit, obs, phys)
+
+    assert sigma(240) == pytest.approx(sigma(120), rel=0.05)
+    assert sigma(240) > 0.8 * sigma(60)
+    old, speed_range.FREE_MAX_FPS = speed_range.FREE_MAX_FPS, 1e9
+    try:
+        no_cap = {fps: sigma(fps) for fps in (30, 60, 240)}
+    finally:
+        speed_range.FREE_MAX_FPS = old
+    assert sigma(30) == no_cap[30] and sigma(60) == no_cap[60]
+    assert sigma(240) > 1.2 * no_cap[240]
