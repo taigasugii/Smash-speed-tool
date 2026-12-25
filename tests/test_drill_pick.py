@@ -37,6 +37,15 @@ def test_pick_sequence_keeps_the_alternating_tempo():
     assert pick_sequence(np.array([]), np.array([]), np.array([]))[0] == []
 
 
+def test_a_clear_hit_beats_a_weak_one_with_a_better_tempo():
+    # 本当の打球（4.25）は間が少しずれ、近くの弱い候補（4.0）は間がぴったり。点の上限が低いと、2 つの点が同じになって弱い方を選ぶ
+    t = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 4.25, 5.0, 6.0, 7.0])
+    z = np.array([8.0, 8.0, 8.0, 8.0, 4.0, 8.0, 8.0, 8.0, 8.0])
+    e = np.zeros(len(t))
+    assert 5 in [i for i, _ in pick_sequence(t, z, e)[0]]
+    assert 5 not in [i for i, _ in pick_sequence(t, z, e, PickOptions(z_cap=4.0))[0]]
+
+
 def test_pick_sequence_crosses_long_pauses():
     t = np.r_[np.arange(5) * 1.0, 30 + np.arange(5) * 1.0]
     path, _ = pick_sequence(t, np.full(10, 3.0), np.zeros(10))
