@@ -90,3 +90,23 @@ def test_net_contact_point(name):
     got = net_contact(c, np.asarray(c.project(p[None])).ravel(), foot_y_m=0.6)
     assert got == pytest.approx(p, abs=0.05)
     assert net_contact(c, np.asarray(c.project(np.array([[4.0, 0.6, 1.2]]))).ravel(), foot_y_m=0.6) is None or name != "side"
+
+
+def test_speed_range_after_a_net_shot(cam):
+    """ネットで終わったショットの軌道を次の打点まで延ばして、範囲を広げない。コマの少ないショットにも広い範囲を出す。"""
+    from smash_speed.shot_speed_range import HALF_RANGE, speed_ranges
+
+    first = ("h", [-4.0, 0.3, 1.4], [28.0, 0.5, 0.5])
+    det = pd.concat([flight(cam, *first[1:], 1.0, 2.5, net=True), flight(cam, *HITS[1][1:], 2.5, 3.1)])
+    hits = [first, HITS[1]]
+    fits = fit_shots(det, [1.0, 2.5], cam, PHYS, [h[0] for h in hits], FitOptions.from_config(CFG),
+                     max_rms_px=0.01 * cam.width, max_kmh=600.0, hitter_xy=[np.array(h[1][:2]) for h in hits],
+                     first_max_height_m=None)
+    assert fits[0].t_cut is not None
+    net, after = speed_ranges(fits, PHYS)
+    alone = speed_ranges(fits[1:], PHYS)[0]
+    assert after == pytest.approx(alone)
+    assert net[0] < speed(first) < net[1]
+    fits[0].fit.speed0_ci, fits[0].fit.ci_method = None, "jacobian(unreliable)"
+    wide = speed_ranges(fits, PHYS)[0]
+    assert np.log(wide[1] / fits[0].speed_kmh) == pytest.approx(HALF_RANGE[1])
