@@ -173,7 +173,7 @@ App.views.calib = {
     const f = this.reuse;
     if (!f || !box.isConnected) return;
     const c = h(`<div class="card" style="margin-bottom:14px"><h2>「${esc(f.name)}」と同じカメラ位置のようです</h2>
-      <p class="desc">その動画のコート合わせを、この動画でも使えます（${f.lines} 本のラインが重なりました${f.off_px > 1.5 ? "。カメラが少しだけ動いたかもしれないので、よく見てください" : ""}）。次の画面で、線が重なっているかを確かめてから保存してください。</p>
+      <p class="desc">その動画のコート合わせを、この動画でも使えます（${f.by === "background" ? "背景がぴったり重なりました" : `${f.lines} 本のラインが重なりました`}${f.off_px > 1.5 ? "。カメラが少しだけ動いたかもしれないので、よく見てください" : ""}）。次の画面で、線が重なっているかを確かめてから保存してください。</p>
       <button class="btn primary" id="doreuse">この合わせを重ねて確かめる →</button></div>`);
     $("#doreuse", c).onclick = () => {
       this.points = { ...f.points }; this.auto = {}; this.skipped = new Set(); this.history = [];
