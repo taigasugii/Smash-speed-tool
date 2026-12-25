@@ -46,7 +46,7 @@ App.views.home = {
         <div class="hs-body"><b>${title}</b><div class="muted small">${desc}</div></div>${btn}</div>`;
     const prov = !r.calibrated && r.provisional;   // モデルが作った「仮の合わせ」があり、確かめるだけでよい
     const nextText = { calib: prov ? "次にすること：コートの仮の合わせを確かめる" : "次にすること：コートを合わせる", shots: "次にすること：ショットの一覧を作る",
-      view: "次にすること：結果を見る" }[next] || "";
+      view: "次にすること：結果を見る", drill_done: "✓ 基礎打ちの解析は済みました" }[next] || "";
     const drillDesc = D.done
       ? `打った数 <b>${D.n_hits ?? "—"} 本</b>（1 分あたり ${fmt(D.hits_per_min, 1)} 本）。テンポや続いた本数は「結果を見る」で。`
       : "打った数と時刻を数えます。コート合わせがなくてもできます（練習の動画はここから）。";
@@ -64,7 +64,7 @@ App.views.home = {
          <button class="btn sm ${!D.done && next === "calib" ? "" : "ghost"}" id="hs-drill">${D.done ? "解析し直す" : "基礎打ちを解析する"}</button>`)}
       ${row("calib", r.calibrated, "コートを合わせる", r.calibrated ? "このカメラ位置のコート合わせは済んでいます。" :
         prov ? "プログラムが作った「仮の合わせ」があります。線がラインに重なっているか見て、よければボタン 1 つで済みます。" :
-        "画面の位置を実際の距離にするために、コートのラインに合わせます（カメラを動かさなければ 1 回だけ）。",
+        `${next === "drill_done" ? "シャトルの速さや球の種類も調べたいときだけ行います。" : ""}画面の位置を実際の距離にするために、コートのラインに合わせます（カメラを動かさなければ 1 回だけ）。`,
         `<button class="btn sm ${next === "calib" ? "primary" : "ghost"}" id="hs-calib">${r.calibrated ? "確かめる" : prov ? "仮の合わせを確かめる →" : "コートを合わせる →"}</button>`)}
       ${row("fastest", F.done, "いちばん速いスマッシュ", fastDesc,
         `<button class="btn sm ghost" id="hs-fast" ${r.calibrated ? "" : "disabled"}>${F.done ? "結果を見る" : F.n_candidates ? "続ける" : "スマッシュを探す"}</button>`)}

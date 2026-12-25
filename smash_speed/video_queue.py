@@ -189,7 +189,14 @@ CPU_DRILL_PEOPLE_FRAMES_PER_S = 10.0
 DRILL_SIDES = "drill_sides.json"    # 人を探した解析にある（``drill.SIDES_INFO_FILE``）
 SHOTS_FRAMES_PER_S = 12.0    # ショットの一覧（動画の長さの約 2.5 倍。docs/speed.md）
 CPU_SHOTS_MODEL_FRAMES_PER_S = 4.0    # GPU のない PC で、学習したモデルで探すとき
+PIXELS_4K = 3840 * 2160
+MIN_FRAME_WEIGHT = 0.4
 MIN_FRAMES_TO_LEARN = 3000   # これより短い動画の速さは、準備の時間が混ざるので使わない
+
+
+def frame_weight(width: float, height: float) -> float:
+    """1 コマにかかる時間の目安（4K を 1 とする。読み込みがほとんどなので、画素の数にほぼ比例する）。"""
+    return max(MIN_FRAME_WEIGHT, width * height / PIXELS_4K) if width > 0 and height > 0 else 1.0
 
 
 def on_gpu() -> bool:
@@ -205,7 +212,7 @@ def shots_speed(model: bool = False) -> float:
 
 
 def drill_speed(out_root: Path, model: bool = False) -> float:
-    """基礎打ちの解析が 1 秒に進むコマ数：この PC での、同じ見つけ方の前の解析の中央値。まだなければ目安の値。
+    """基礎打ちの解析が 1 秒に進む 4K のコマ数：この PC での、同じ見つけ方の前の解析の中央値。まだなければ目安の値。
 
     ``model`` は学習したモデルでシャトルを探すとき（今の検出より時間がかかる）。
     """
@@ -216,34 +223,36 @@ def drill_speed(out_root: Path, model: bool = False) -> float:
         try:
             j = json.loads(p.read_text(encoding="utf-8"))
             n, s = float(j["n_frames"]), float(j["elapsed_s"])
+            work = n * frame_weight(*(j.get("frame_size") or (0, 0)))
             if (j.get("detector") == "tracknet") != model:
                 continue
             if p.with_name(DRILL_SIDES).exists():
-                s += n / people
+                s += work / people
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if n >= MIN_FRAMES_TO_LEARN and s > 0:
-            v.append(n / s)
+            v.append(work / s)
     return sorted(v)[len(v) // 2] if v else (first_model if model else first)
 
 
-def frame_count(video: Path) -> int | None:
-    """動画のコマ数（ファイルの先頭の記録だけを見る。読めなければ None）。"""
+def frame_count(video: Path) -> tuple[int, float] | None:
+    """動画のコマ数と、1 コマの重さ（``frame_weight``）。ファイルの先頭の記録だけを見る。読めなければ None。"""
     import cv2
 
     c = cv2.VideoCapture(str(video))
     try:
         n = int(c.get(cv2.CAP_PROP_FRAME_COUNT)) if c.isOpened() else 0
+        weight = frame_weight(c.get(cv2.CAP_PROP_FRAME_WIDTH), c.get(cv2.CAP_PROP_FRAME_HEIGHT))
     finally:
         c.release()
-    return n if n > 0 else None
+    return (n, weight) if n > 0 else None
 
 
-def minutes_for(item: QueueItem, n_frames: int, speed: float, shots: float = SHOTS_FRAMES_PER_S) -> float:
-    """動画 1 本のまだの解析にかかる分の目安（``speed``：``drill_speed``、``shots``：``shots_speed``）。"""
+def minutes_for(item: QueueItem, n_frames: int, speed: float, shots: float = SHOTS_FRAMES_PER_S, weight: float = 1.0) -> float:
+    """動画 1 本のまだの解析にかかる分の目安（``speed``：``drill_speed``、``shots``：``shots_speed``、``weight``：``frame_weight``）。"""
     m = 0.0
     if "drill" in item.todo:
-        m += n_frames / speed / 60
+        m += n_frames * weight / speed / 60
     if "shots" in item.todo:
         m += n_frames / shots / 60
     return m

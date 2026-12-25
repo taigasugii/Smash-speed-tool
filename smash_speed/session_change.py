@@ -129,7 +129,7 @@ def _signed(v: float, digits: int) -> str:
 
 
 def change_words(name: str, c: dict[str, Any] | None, up: str, down: str, unit: str, digits: int = 0) -> str | None:
-    """始めと終わりの比べの 1 文。差がはっきりしないときは、見分けられる差の大きさを書く。"""
+    """始めと終わりの比べの 1 文。差がはっきりしないときは、分かる差の大きさを書く。"""
     if c is None:
         return None
     if c["changed"]:
@@ -137,8 +137,8 @@ def change_words(name: str, c: dict[str, Any] | None, up: str, down: str, unit: 
                 f"{up if c['diff'] > 0 else down}（差の幅 {_signed(c['lo'], digits)}〜{_signed(c['hi'], digits)}{unit}）")
     if c["detectable"] <= SAME_FRAC * abs(c["first"]):
         return f"{name}は、始めと終わりであまり変わらない（{c['first']:.{digits}f}{unit} と {c['last']:.{digits}f}{unit}）"
-    return (f"{name}に、始めと終わりではっきりした変化は見つからない（差 {_signed(c['diff'], digits)}{unit}。"
-            f"この数では、およそ {c['detectable']:.{digits}f}{unit}より小さい差は、測り方の誤差や 1 本ごとの揺れと見分けられない）")
+    return (f"{name}は、始めと終わりで変わったとは言えない（{c['first']:.{digits}f}{unit} と {c['last']:.{digits}f}{unit}。"
+            f"この数で分かるのは、およそ {c['detectable']:.{digits}f}{unit} より大きい差だけ）")
 
 
 def _change_cell(c: dict[str, Any] | None, unit: str) -> str:
@@ -175,7 +175,7 @@ def consistency_section(shots: list[Shot], side_names: dict[str, str]) -> str:
     return ('<section><h2>ばらつきと、始めから終わりへの変化</h2>'
             + "".join(f"<p>{escape(w)}。</p>" for w in words)
             + f'<div class="scroll"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
-            + '<p class="note">「ふつう」は中央値、「速い方の 1 割」は 10 本に 1 本がこれより速い値。角度は水平が 0°で、下向きがマイナス。'
+            + '<p class="note">「ふつう」はまん中の値、「速い方の 1 割」は 10 本に 1 本がこれより速い値。角度は水平が 0°で、下向きがマイナス。'
               'ばらつきには、打ち方の違いと測り方の誤差の両方が入っています。始め→終わりは 3 分の 1 ずつの平均の比べ'
               f'（{MIN_N} 本から）で、（±）はこの本数で見分けられる差の目安。速さで種類を分けているので、種類が変わるほどの変化は'
               f'ここには出ません。{MIN_SPREAD_N} 本に満たない種類、値の揺れが大きいネットとサーブは出していません。</p></section>')
@@ -228,11 +228,13 @@ def drill_change_words(c: dict[str, Any]) -> list[str]:
         words.append(w)
     s = c.get("streak_hits")
     if s and s["changed"]:
+        # 何倍かは幅が広いので、確かに言える所だけを書く
+        sure = f"少なくとも {s['ratio_lo']:.1f} 倍" if s["diff"] > 0 else f"多くても {s['ratio_hi']:.1f} 倍"
         words.append(f"続いた本数が、始めのおよそ {s['first']:.0f} 本から終わりのおよそ {s['last']:.0f} 本へ"
-                     f"{'増えた' if s['diff'] > 0 else '減った'}（{s['ratio']:.1f} 倍。幅 {s['ratio_lo']:.1f}〜{s['ratio_hi']:.1f} 倍）")
+                     f"{'増えた' if s['diff'] > 0 else '減った'}（{sure}）")
     elif s:
-        words.append(f"続いた本数に、始めと終わりではっきりした変化は見つからない（およそ {s['first']:.0f} 本と {s['last']:.0f} 本。"
-                     f"この回数では、およそ {math.exp(s['detectable']):.1f} 倍までの差は見分けられない）")
+        words.append(f"続いた本数は、始めと終わりで変わったとは言えない（およそ {s['first']:.0f} 本と {s['last']:.0f} 本。"
+                     f"この回数で分かるのは、およそ {math.exp(s['detectable']):.1f} 倍より大きい差だけ）")
     if not words:
         words.append(f"続いた打ち合いが少ないので、始めと終わりの比べは出していない（{MIN_N} 回から）")
     return words
