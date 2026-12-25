@@ -222,6 +222,8 @@ def test_time_guess_learns_from_past_runs(tmp_path):
     d.mkdir(parents=True)
     (d / vq.DRILL_DONE).write_text('{"n_frames": 9000, "elapsed_s": 900, "detector": "tracknet"}', encoding="utf-8")
     assert vq.drill_speed(tmp_path, model=True) == 10.0 and vq.drill_speed(tmp_path) == 20.0
+    (d / vq.DRILL_SIDES).write_text("{}", encoding="utf-8")            # 人も探した解析は、その分も足す
+    assert vq.drill_speed(tmp_path, model=True) == pytest.approx(9000 / (900 + 9000 / vq.DRILL_PEOPLE_FRAMES_PER_S))
     it = vq.QueueItem("v.mp4", "v.mp4", 1.0, 0.0, False, True, False, ["drill", "shots"])
     assert vq.minutes_for(it, 7200, 20.0) == 6.0 + 10.0
     it.todo = ["drill"]
@@ -361,4 +363,4 @@ def test_a_drill_stopped_after_finding_the_shuttle_is_resumed(tmp_path):
 def test_file_names_match_the_drill_module():
     from smash_speed import drill
 
-    assert vq.DRILL_STATS == drill.STATS_FILE and vq.DRILL_DONE == drill.DETECT_INFO_FILE
+    assert vq.DRILL_STATS == drill.STATS_FILE and vq.DRILL_DONE == drill.DETECT_INFO_FILE and vq.DRILL_SIDES == drill.SIDES_INFO_FILE
