@@ -196,7 +196,7 @@ App.views.calib = {
     this.points = {}; this.auto = {}; this.hints = null;
     if (!this.view) this.view = this.viewFromCamera(r.calib.camera_center);
     toast("コート合わせを保存しました", "ok");
-    go("home");
+    calibDone("home");
   },
 
   // ---------------- 保存済みのときの画面 ----------------

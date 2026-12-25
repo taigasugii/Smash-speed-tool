@@ -192,6 +192,6 @@ def test_calib_draft_stays_with_its_video():
 def test_calibration_returns_to_the_purpose():
     """「ショットの一覧」などのためにコートを合わせたら、済んだ後はその画面に戻る（スマッシュ 1 本の手順 3 へ連れて行かない）。"""
     calib, core, views = ((STATIC / f).read_text(encoding="utf-8") for f in ("calib.js", "core.js", "views.js"))
-    assert calib.count("calibDone()") == 2 and 'go("plane")' not in calib
+    assert calib.count("calibDone()") == 2 and 'calibDone("home")' in calib and 'go("plane")' not in calib
     assert "calibFor(App.current)" in core and "a.video === App.meta.path" in core
     assert "calibFor(view)" in views and 'calibFor("home")' in views and "calibFor(null)" in views

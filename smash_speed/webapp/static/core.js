@@ -302,10 +302,10 @@ function calibFor(view) {
   App.afterCalib = view && App.meta ? { view, video: App.meta.path } : null;
   go("calib");
 }
-function calibDone() {
+function calibDone(otherwise = "plane") {
   const a = App.afterCalib;
   App.afterCalib = null;
-  go(a && App.meta && a.video === App.meta.path ? a.view : "plane");
+  go(a && App.meta && a.video === App.meta.path ? a.view : otherwise);
 }
 
 // ---------------- 処理パネル（下） ----------------
