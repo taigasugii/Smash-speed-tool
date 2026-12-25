@@ -125,8 +125,8 @@ def test_errors_against_truth_by_box_noise():
     """M4：揺れなし・3 倍の揺れで、正解の足元との差を測る（表は docs/footwork.md）。"""
     calm = synthetic_benchmark(n_sessions=1, n_rallies=4, noise_scale=0.0)
     rough = synthetic_benchmark(n_sessions=1, n_rallies=4, noise_scale=3.0)
-    # 揺れがなくても、ならすので最高の速さは低く出る（1 本の短い動きの山が削れる）。上には出ない
-    assert -1.5 < calm["move_peak_mps"]["bias"] < 0, calm
+    # ならすと 1 本の短い動きの山が削れて低く出る（前は −0.87 m/s）が、S1 で削れた分を戻すので、かたよりは小さい
+    assert -0.6 < calm["move_peak_mps"]["bias"] < 0.3, calm
     assert calm["move_distance_m"]["median_abs"] <= 0.35
     assert calm["recovery_s"]["median_abs"] <= 0.07 and calm["prep_s"]["median_abs"] <= 0.07
     # 揺れが大きいと、外れ（90% 点）が大きくなる。動き出しは早めに出る
@@ -196,3 +196,45 @@ def test_reaction_time_edges():
     assert reaction_time(_react_track(np.where(k >= 39, 2.0, 0.0)), 1.0, 2.5, np.array([0.1, 0.0]), o) is None
     # 窓の終わりにかかって続く長さが足りない動きも数えない
     assert reaction_time(_react_track(np.where(k >= 59, 2.0, 0.0)), 1.0, 2.0, target, o) is None
+
+
+def _lunge(a, b, t0, dur):
+    """``t0`` から ``dur`` 秒かけて ``a`` → ``b`` へ最小躍度で動く足元（本当の最高の速さは 1.875 × 距離 ÷ 長さ）。"""
+    k = np.clip((T - t0) / dur, 0, 1)
+    s = (10 * k ** 3 - 15 * k ** 4 + 6 * k ** 5)[:, None]
+    return np.asarray(a, float) + (np.asarray(b, float) - np.asarray(a, float)) * s
+
+
+def test_peak_restore_brings_back_the_smoothed_peak():
+    """S1：ならして削れた 1 回の踏み込みの最高の速さを戻す。止まっている・跳んだ・窓の端の山は戻さない。"""
+    from smash_speed.footwork import peak_restore
+
+    o, off = FootworkOptions(), FootworkOptions(restore_peak=False)
+    for dist, dur in ((2.0, 0.6), (3.0, 0.8), (1.2, 0.5)):
+        true = 1.875 * dist / dur
+        feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": _lunge([2.5, -1.0], [2.5, -1.0 + dist], 2.0, dur)}
+        for cam in (rally_camera(CFG), corner_rally_camera()):
+            tr = player_tracks(_quiet(feet, camera=cam), cam)[("o", 0)]
+            plain = peak_restore(tr, 1.6, 3.2, off)
+            fixed = peak_restore(tr, 1.6, 3.2, o)
+            assert plain < 0.9 * true, (dist, dur, plain, true)        # ならすと低く出る
+            assert abs(fixed - true) < 0.12 * true, (dist, dur, fixed, true)
+            assert shot_footwork(tr, 3.2, 1.6, None, None, o)["move_peak_mps"] == round(fixed, 2)
+            # 山が窓の端にかかる（窓が動きの途中で終わる）なら戻さない
+            t1 = 2.0 + dur / 2 + 0.05
+            assert peak_restore(tr, 1.6, t1, o) == peak_restore(tr, 1.6, t1, off)
+    # 正解の足元（ならしていない）はそのまま
+    tr = truth_track(T, _lunge([0.0, 0.0], [2.0, 0.0], 2.0, 0.6))
+    assert peak_restore(tr, 1.6, 3.2, o) == peak_restore(tr, 1.6, 3.2, off) == float(tr["peak_speed"].max())
+    # 止まっている選手の揺れは大きくしない
+    still = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": np.tile([3.0, 0.5], (len(T), 1))}
+    pl = observe_players(T, still, rally_camera(CFG), np.random.default_rng(3), jitter=0.01, outlier_rate=0, drift=0,
+                         swing=0)
+    tr = player_tracks(pl, rally_camera(CFG))[("o", 0)]
+    for t0 in (0.5, 2.0, 3.5):
+        assert peak_restore(tr, t0, t0 + 1.0, o) == peak_restore(tr, t0, t0 + 1.0, off)
+    # 打つ前後に高く浮いた（跳んだ）本は戻さない
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": _lunge([2.5, -1.0], [2.5, 1.0], 2.0, 0.6)}
+    tr = player_tracks(_quiet(feet, {"o": _bump(3.0, 0.4, 0.5)}), rally_camera(CFG))[("o", 0)]
+    assert peak_restore(tr, 1.6, 3.05, o) == peak_restore(tr, 1.6, 3.05, off)
+    assert peak_restore(tr.iloc[:0], 1.6, 3.05, o) is None

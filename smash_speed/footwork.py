@@ -14,7 +14,8 @@
   ``toward_cos`` 以上）だけを数える。負なら相手が打つ前に動き出した（読んでいた）。相手が打つ ``react_lead_s`` 前から
   もう打つ所へ向かって動いていたら、前の動きの続きなので空欄（練習の続けて打つ球に多い）。
 - **移動**：相手が打ってから自分が打つまでの移動距離と最高の速さ（``movement`` と同じならし方。足元の揺れが床の上で
-  大きい奥の選手（``players.foot_noise_m``）ほど最高の速さを強くならす。K3）。
+  大きい奥の選手（``players.foot_noise_m``）ほど最高の速さを強くならす。K3）。ならしで削れた山の分は
+  ``peak_restore`` で戻す（S1）。
 - **準備の時間**：打つ所（打った時の足元）から ``arrive_m`` 以内に着いてから打つまで [s]。
 - **戻り**：打った時の足元から、そのラリーでいちばん長くいた所（``base``。ラリーの間の足元の中央値）までの距離と、
   次に相手が打つまでに ``recover_m`` 以内へ戻るのにかかった時間 [s]（戻れなければ空欄）。
@@ -39,12 +40,13 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy.ndimage import median_filter
+from scipy.ndimage import gaussian_filter1d, median_filter
 
 from smash_speed.camera import Camera
 from smash_speed.movement import MovementOptions, _smooth, smooth_track
@@ -88,6 +90,13 @@ class FootworkOptions:
     use_foot_noise: bool = True
     max_foot_uncertain: float = 0.3  # 窓の中の「足元が不確か」のコマの割合の上限
     max_prev_gap_s: float = 2.5     # ラリーが分からないとき、受けた球とみなす 1 本前のショットまでの間隔の上限 [s]
+    # 最高の速さの、ならしで削れた分の戻し（S1。``peak_restore``）。False なら前のとおり、ならした速さの山のまま
+    restore_peak: bool = True
+    restore_min_ratio: float = 0.6   # 戻す倍率の上限は 1 / これ（ならした山が本当の山のこの割合より小さいとはみなさない）
+    restore_min_m: float = 0.5       # 山の前後の位置の差がこれより小さい本は戻さない（止まっていた本の揺れを大きくしない）[m]
+    restore_slack: float = 1.2       # 位置の差から出る上限（最小躍度なら 1.875 × 差 ÷ 長さ）の余裕の倍率
+    restore_edge_s: float = 0.1      # 山が窓の端からこれ以内なら戻さない（山の形が窓で切れている）[s]
+    restore_jump_m: float = 0.3      # 打つ前後（``jump_window_s``）にこれより高く浮いた本は戻さない（跳んだ所の足元の飛び）[m]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -190,6 +199,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
         s = smooth_track(fixed, mo)
         tr = pd.DataFrame({"t": t, "x": s["x"].to_numpy(float), "y": s["y"].to_numpy(float),
                            "speed": s["speed"].to_numpy(float), "peak_speed": s["peak_speed"].to_numpy(float),
+                           "peak_sigma_s": s["peak_sigma_s"].to_numpy(float),
                            "segment": s["segment"].to_numpy(int), "lift": lift, "jump_lift": jlift,
                            "jump_depth": jdepth})
         # 動き出しは弱くならした位置の速度で見る（強くならすと動き出しが 0.1 秒ほど早く出る）
@@ -267,6 +277,81 @@ def _r(v: Any, nd: int = 3) -> float | None:
     return None if v is None or not np.isfinite(v) else round(float(v), nd)
 
 
+@lru_cache(maxsize=1)
+def _min_jerk_ratio() -> tuple[np.ndarray, np.ndarray]:
+    """最小躍度の動き（長さ T）をガウス（標準偏差 σ）でならしたときの、山の比（ならした山 ÷ 本当の山）を T/σ ごとに。"""
+    q = np.linspace(0.5, 40.0, 400)
+    tau = np.linspace(-1.5, 2.5, 4000)   # T = 1 の単位
+    dt = tau[1] - tau[0]
+    v = np.where((tau >= 0) & (tau <= 1), 30 * tau ** 2 * (1 - tau) ** 2, 0.0)
+    return q, np.array([gaussian_filter1d(v, (1.0 / x) / dt).max() / 1.875 for x in q])
+
+
+def _cross(t: np.ndarray, s: np.ndarray, k: int, level: float, step: int) -> float:
+    """``k`` から ``step`` の向きに進んで、``s`` が ``level`` を下回る時刻（コマの間は直線）。"""
+    i = k
+    while 0 <= i + step < len(s) and s[i + step] > level:
+        i += step
+    j = i + step
+    if not 0 <= j < len(s) or s[i] == s[j]:
+        return float(t[i])
+    return float(t[j] + (level - s[j]) * (t[i] - t[j]) / (s[i] - s[j]))
+
+
+def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> float | None:
+    """``t0``〜``t1`` の最高の速さ。ならし（``peak_sigma_s``）で削れた山の分を戻す（S1）。
+
+    ならした速さの山 ``p`` は、1 回の踏み込み（0.5〜0.9 秒）では本当の山の 7〜8 割になる（M4：動いた本で 1 m/s ほど低い）。
+    山の半値幅から、ならしの分（2.355σ）を 2 乗で引いて動きの長さ T を見積もり（最小躍度なら半値幅 = 0.541 T）、
+    最小躍度の動きをならしたときの山の比 r(T/σ) で割る（r は ``restore_min_ratio`` より小さくしない）。
+    山の前後で位置が動いた差 D からの上限（最小躍度なら 1.875 D / T。``restore_slack`` 倍）も超えない。
+    次の本は戻さない（ならした山のまま）：山の前後の差が ``restore_min_m`` より小さい（止まっていた本の揺れ）、
+    山が窓の端に近い（山の形が切れている）、打つ前後に高く浮いた（跳んだ所で足元が飛ぶ）。
+    ならしていない位置（``truth_track``。``peak_sigma_s`` の列がない）はそのままの山。
+    """
+    w = _window(tr, t0, t1)
+    if w.empty:
+        return None
+    s_in = w["peak_speed"].to_numpy(float)
+    if not np.isfinite(s_in).any():
+        return None
+    k_in = int(np.nanargmax(s_in))
+    pk = float(s_in[k_in])
+    if not o.restore_peak or "peak_sigma_s" not in tr or pk <= 0:
+        return pk
+    tk = float(w["t"].iloc[k_in])
+    if min(tk - t0, t1 - tk) < o.restore_edge_s:
+        return pk
+    jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
+    if np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m:
+        return pk
+    # 山の形は、ならしの広がりの分だけ窓の外も見る
+    sig = float(np.nanmedian(w["peak_sigma_s"].to_numpy(float)))
+    if not np.isfinite(sig) or sig <= 0:
+        return pk
+    ww = tr[(tr["t"] >= t0 - 2 * sig) & (tr["t"] <= t1 + 2 * sig)]
+    t = ww["t"].to_numpy(float)
+    s = np.nan_to_num(ww["peak_speed"].to_numpy(float))
+    k = int(np.argmin(np.abs(t - tk)))
+    f2 = (_cross(t, s, k, pk / 2, 1) - _cross(t, s, k, pk / 2, -1)) ** 2 - (2.3548 * sig) ** 2
+    if f2 <= 0:
+        return pk
+    dur = math.sqrt(f2) / 0.5412
+    q, ratio = _min_jerk_ratio()
+    r = max(o.restore_min_ratio, float(np.interp(dur / sig, q, ratio)))
+    # 山の前後の、速さが山の 1 割を下回る（または上がり始める）所までの位置の差
+    a = b = k
+    while a > 0 and s[a - 1] > 0.1 * pk and s[a - 1] <= s[a] * 1.05:
+        a -= 1
+    while b < len(s) - 1 and s[b + 1] > 0.1 * pk and s[b + 1] <= s[b] * 1.05:
+        b += 1
+    xy = ww[["x", "y"]].to_numpy(float)
+    d = float(np.hypot(*(xy[b] - xy[a])))
+    if d < o.restore_min_m:
+        return pk
+    return max(pk, min(pk / r, o.restore_slack * 1.875 * d / dur))
+
+
 def reaction_time(tr: pd.DataFrame, t_prev: float, t_hit: float, target: np.ndarray,
                   o: FootworkOptions) -> float | None:
     """相手が打ってから、打つ所へ向かって動き出すまで [s]。動き出しが見つからなければ None。"""
@@ -319,7 +404,7 @@ def shot_footwork(tr: pd.DataFrame, t_hit: float, t_prev: float | None, t_next: 
     react = reaction_time(tr, t_prev, t_hit, target, o) if t_prev is not None and target is not None else None
     w = _window(tr, t0, t_hit)
     dist = _distance(w) if len(w) > 1 else None
-    peak = float(w["peak_speed"].max()) if len(w) else None
+    peak = peak_restore(tr, t0, t_hit, o)
     prep = None
     if target is not None and len(w):
         far = np.hypot(*(w[["x", "y"]].to_numpy(float) - target).T) > o.arrive_m
