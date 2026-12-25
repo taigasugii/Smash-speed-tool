@@ -1681,6 +1681,10 @@ def main(argv: list[str] | None = None) -> None:
         print(f"打った側 {s_info['n_sided']} / {s_info['n_hits']} 本（手前・左 {s_info.get('by_side', {}).get('h', 0)}・"
               f"奥・右 {s_info.get('by_side', {}).get('o', 0)}）")
     seg = segments_for_dir(out)
+    from smash_speed import drill_user
+    if drill_user.apply(out):
+        seg = pd.read_csv(out / SEGMENTS_FILE)
+        print("前に画面で直した所（打った側・打った球）は、直したとおりにしました")
     print(f"続いた打ち合い {len(seg)} 回" + (f"（本数の中央値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）" if len(seg) else ""))
     stats = summarize_dir(out, a.kind, progress=lambda m: None)
     print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（テンポ {stats['tempo']['median_s']} 秒）"

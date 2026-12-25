@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -231,8 +231,9 @@ def _landing_distance(o: AnalyzeOptions, camera: Camera, plane: FlightPlane) -> 
     return s_land if np.isfinite(s_land) and s_land > 0 else None
 
 
-def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
-    """動画1本を解析して、速度指標の辞書を返す（ファイルは ``o.out_dir`` に保存）。"""
+def analyze(o: AnalyzeOptions, cfg: dict[str, Any],
+            progress: Callable[[str], None] = lambda m: None) -> dict[str, Any]:
+    """動画1本を解析して、速度指標の辞書を返す（ファイルは ``o.out_dir`` に保存）。``progress`` には、今の段階を渡す。"""
     out = Path(o.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     set_seed(cfg.get("seed", 0))
@@ -299,6 +300,7 @@ def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
         det = pd.read_csv(det_path)
         cands = pd.read_csv(cand_path)
     else:  # 検出の方法・設定・区間が前回と違えば、保存済みの検出は使わない
+        progress("[進行] 1/4 シャトルを探しています")
         det, cands = detect(meta, o.start_s, o.end_s, bp, n_tracks=n_cand, return_candidates=True, exclusive=False)
         det.to_csv(det_path, index=False)
         cands.to_csv(cand_path, index=False)
@@ -330,6 +332,7 @@ def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
             log.append("撮影 fps を上書きしたため、音声の時刻も同じ倍率で換算しました。音声と映像のずれを確認してください。")
 
     # --- 打点後の軌道を選ぶ
+    progress("[進行] 2/4 打ったあとのシャトルの道筋を選んでいます")
     # 打つ人の位置と打球音がわかっていれば、打点から打ち出した軌道を総当たりで作り、検出の候補を最も多く通るものを
     # 選ぶ（選手・観客・ラケットの動きは、打点から出る物理的な軌道に乗らない）。見つからなければ従来の選び方にする
     search = None
@@ -512,6 +515,8 @@ def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
                    "（打つ人と着地点の位置が結果に直接効きます）。")
 
     # --- 当てはめ（外れ値を除いて再当てはめ）
+    progress("[進行] 3/4 速さを計算しています")
+
     def run_fit(t_ref: float, sigma: float, o_: Observations) -> FitResult:
         opts.t_ref_sigma = sigma
         if search is not None:  # 探索で選んだ軌道を、この打点時刻まで進めて（戻して）初期値にする
@@ -686,6 +691,7 @@ def analyze(o: AnalyzeOptions, cfg: dict[str, Any]) -> dict[str, Any]:
     t_land_obs = events.landing_from_detections(obs.t, obs.uv)
 
     # --- 保存
+    progress("[進行] 4/4 図と動画を作っています")
     (out / "events.json").write_text(json.dumps({
         "impact": impact.to_dict(), "first_detection_s": t_first, "audio_onsets": onsets,
         "audio_onset_used_s": audio_raw_t, "sound_delay_s": sound_delay,

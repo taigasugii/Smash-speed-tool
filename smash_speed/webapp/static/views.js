@@ -1,10 +1,12 @@
 // 各画面（キャリブレーションとアノテーション以外）
 "use strict";
 
+/** 動画を開く。captureFps を渡さなければ、その動画で前に入れた「実際の撮影 fps」を使う。 */
 async function openVideo(path, captureFps) {
   const r = await api.post("/api/video", { path, capture_fps: captureFps });
   if (!r.ok) { toast(r.error, "bad"); return false; }
   App.meta = r.meta; App.calib = r.calib; App.state = r.state;
+  videoChanged(r.meta.path);
   refreshNav();
   return true;
 }
@@ -12,6 +14,16 @@ async function openVideo(path, captureFps) {
 // =====================================================================
 // ホーム
 // =====================================================================
+// 打った瞬間の求め方（result.csv の impact_method）の名前
+const IMPACT_NAMES = { audio: "打球音", crossing: "軌道の交点", hitter_position: "打つ人の位置", first_frame: "最初に写ったコマ", manual: "手動" };
+
+/** 最初の画面に出す「調べること」。id は、動画を開いた後に出す画面。 */
+const AIMS = [
+  { id: "drill", title: "基礎打ちの練習", what: "打った数・テンポ・何本続いたか", need: "コート合わせはいりません" },
+  { id: "fastest", title: "スマッシュの速さ", what: "動画の中のスマッシュを速い順に並べる", need: "コート合わせが 1 回いります" },
+  { id: "shots", title: "試合・ゲーム練習", what: "すべての球の種類と速さ、ラリー、選手の動き", need: "コート合わせが 1 回いります" },
+];
+
 App.views.home = {
   title: "ホーム",
 
@@ -19,13 +31,19 @@ App.views.home = {
   // 順番は「動画を選ぶ → コートを合わせる（基礎打ちの解析は合わせなしで先にできる）→ 解析する → 見る」
   async renderStatus(el) {
     const r = await api.get("/api/home");
+    if (r.out_problem) el.appendChild(h(`<div class="callout bad" style="margin-bottom:16px"><b>${esc(r.out_problem)}</b>
+      <p style="margin:6px 0 8px">つながるまで、前に解析した動画も「まだ」に見えます（結果は消えていません）。</p><button class="btn sm" onclick="go('settings')">設定を開く</button></div>`));
     if (!r.ok || !r.video) return;
-    const D = r.drill || {}, S = r.shots || {};
+    const D = r.drill || {}, S = r.shots || {}, F = r.fastest || {};
+    const fastDesc = F.done ? `最高 <b>${fmt(F.best_kmh, 0)} km/h</b>（詳しく解析した ${F.n_done} 本のうち）。`
+      : F.n_candidates ? `候補を ${F.n_candidates} 個見つけてあります。詳しく解析すると、速い順に並びます。`
+        : r.calibrated ? "スマッシュだけを探して、速い順に並べます。" : "コートを合わせると探せます。";
     const next = r.next;
     const row = (key, done, title, desc, btn) => `<div class="hs-row ${done ? "done" : ""} ${next === key ? "next" : ""}" data-k="${key}">
         <span class="hs-mark">${done ? "✓" : next === key ? "→" : "・"}</span>
         <div class="hs-body"><b>${title}</b><div class="muted small">${desc}</div></div>${btn}</div>`;
-    const nextText = { calib: "次にすること：コートを合わせる", shots: "次にすること：ショットの一覧を作る",
+    const prov = !r.calibrated && r.provisional;   // モデルが作った「仮の合わせ」があり、確かめるだけでよい
+    const nextText = { calib: prov ? "次にすること：コートの仮の合わせを確かめる" : "次にすること：コートを合わせる", shots: "次にすること：ショットの一覧を作る",
       view: "次にすること：結果を見る" }[next] || "";
     const drillDesc = D.done
       ? `打った数 <b>${D.n_hits ?? "—"} 本</b>（1 分あたり ${fmt(D.hits_per_min, 1)} 本）。テンポや続いた本数は「結果を見る」で。`
@@ -35,15 +53,19 @@ App.views.home = {
       : r.calibrated ? "すべての球を、種類と初速つきで並べます。" : "コートを合わせると作れます。";
     const card = h(`<div class="card home-status"><div class="row" style="margin-bottom:6px">
         <h2 style="margin:0;flex:1">この動画の進み具合</h2><span class="badge info">${esc(nextText)}</span></div>
-      ${row("video", true, "動画を開く", esc(r.video), "")}
+      ${row("video", true, "動画を開く", esc(r.video) + (r.other_name
+        ? `<br>同じ名前の別の動画を前に解析しているので、この動画の結果とコート合わせは「${esc(r.other_name)}」という名前で分けて保存します。` : ""), "")}
       ${row("drill", D.done, "基礎打ちの解析", drillDesc,
         `${D.done ? `<button class="btn sm primary" id="hs-dview">結果を見る</button>` : ""}
          ${D.done ? `<button class="btn sm" id="hs-hl">見どころの動画を作る</button>` : ""}
          ${D.highlights ? `<button class="btn sm" id="hs-hlopen">見どころを開く</button>` : ""}
          <button class="btn sm ${!D.done && next === "calib" ? "" : "ghost"}" id="hs-drill">${D.done ? "解析し直す" : "基礎打ちを解析する"}</button>`)}
       ${row("calib", r.calibrated, "コートを合わせる", r.calibrated ? "このカメラ位置のコート合わせは済んでいます。" :
+        prov ? "プログラムが作った「仮の合わせ」があります。線がラインに重なっているか見て、よければボタン 1 つで済みます。" :
         "画面の位置を実際の距離にするために、コートのラインに合わせます（カメラを動かさなければ 1 回だけ）。",
-        `<button class="btn sm ${next === "calib" ? "primary" : "ghost"}" id="hs-calib">${r.calibrated ? "確かめる" : "コートを合わせる →"}</button>`)}
+        `<button class="btn sm ${next === "calib" ? "primary" : "ghost"}" id="hs-calib">${r.calibrated ? "確かめる" : prov ? "仮の合わせを確かめる →" : "コートを合わせる →"}</button>`)}
+      ${row("fastest", F.done, "いちばん速いスマッシュ", fastDesc,
+        `<button class="btn sm ghost" id="hs-fast" ${r.calibrated ? "" : "disabled"}>${F.done ? "結果を見る" : F.n_candidates ? "続ける" : "スマッシュを探す"}</button>`)}
       ${row("shots", S.done, "ショットの一覧を作る", shotsDesc,
         `<button class="btn sm ${next === "shots" ? "primary" : "ghost"}" id="hs-shots" ${r.calibrated ? "" : "disabled"}>${S.done ? "一覧を見る" : "ショットの一覧へ →"}</button>`)}
       ${row("view", next === "view", "結果を見る", S.done ? "1 枚のレポート（印刷して PDF にもできます）と、日ごとの記録。" : "ショットの一覧ができると見られます。",
@@ -55,12 +77,13 @@ App.views.home = {
     if ($("#hs-dview", card)) $("#hs-dview", card).onclick = () => go("drill");
     // 基礎打ちの見どころ：長く続いた打ち合いの上位 3 本（シャトルの通り道・打球の印・続いた本数を重ねる）
     if ($("#hs-hl", card)) $("#hs-hl", card).onclick = () => Task.start("drill_highlights", { n: 3 }, (okk) => {
-      toast(okk ? "見どころを書き出しました" : "書き出せませんでした（ログを見てください）", okk ? "ok" : "bad");
+      toast(okk ? "見どころを書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
       if (App.current === "home") go("home");
     }, "基礎打ちの見どころを書き出しています");
     if ($("#hs-hlopen", card)) $("#hs-hlopen", card).onclick = () =>
-      api.post("/api/open", { path: D.highlights }).then((r) => r.ok || toast(r.error, "bad"));
-    $("#hs-calib", card).onclick = () => go("calib");
+      openPath(D.highlights);
+    $("#hs-calib", card).onclick = () => calibFor("home");
+    $("#hs-fast", card).onclick = () => go("fastest");
     $("#hs-shots", card).onclick = () => go("shots");
     $("#hs-report", card).onclick = () => window.open("/report/shots", "_blank");
   },
@@ -68,9 +91,9 @@ App.views.home = {
   async render(el) {
     const m = App.meta;
     if (m) await this.renderStatus(el);
-    el.appendChild(h(`<div class="hero">
+    el.appendChild(h(`<div class="hero">${m ? `
       <div class="card">
-        <h2>${m ? "スマッシュ 1 本を詳しく測るとき" : "スマッシュの初速を、動画から測ります"}</h2>
+        <h2>スマッシュ 1 本を詳しく測るとき</h2>
         <p class="desc">左のメニューの 1〜5 を順に進めるだけです。各画面に、何をすればよいかを書いてあります。</p>
         <div class="steps-intro">
           <div class="s"><span class="n">手順 1</span><b>スマッシュを選ぶ</b><span class="muted small">動画の中の 1 本を、時間の範囲で選びます</span></div>
@@ -78,7 +101,12 @@ App.views.home = {
           <div class="s"><span class="n">手順 3</span><b>打つ人と着地点</b><span class="muted small">床の上を 2 回クリックします</span></div>
           <div class="s"><span class="n">手順 4・5</span><b>解析して結果を見る</b><span class="muted small">ボタンを押すと初速・平均速度が出ます</span></div>
         </div>
-      </div>
+      </div>` : `
+      <div class="card">
+        <h2>動画から、何を調べますか？</h2>
+        <p class="desc">調べたいことを押して動画を選ぶと、その画面が開きます。あとから別のことも調べられます。</p>
+        <div class="aims">${AIMS.map((a) => `<button data-v="${a.id}"><b>${a.title}</b><span class="small">${a.what}</span><span class="muted small">${a.need}</span></button>`).join("")}</div>
+      </div>`}
       <div class="card" id="home-open"></div></div>`));
     const box = $("#home-open", el);
     if (m) {
@@ -100,6 +128,7 @@ App.views.home = {
         <div class="row" style="justify-content:center"><button class="btn primary big" id="pick">${App.remote ? "デスクトップの動画を選ぶ…" : "動画を選ぶ…"}</button>
         ${App.remote ? '<button class="btn big" id="up">この端末の動画を送る…</button>' : ""}</div></div>`));
       $("#pick", box).onclick = () => chooseVideo();
+      $$(".aims button", el).forEach((b) => { b.onclick = () => chooseVideo(b.dataset.v); });
       if (App.remote) $("#up", box).onclick = () => sendVideo();
     }
     const slow = h(`<div class="card"><h2>スロー動画の場合</h2>
@@ -110,7 +139,7 @@ App.views.home = {
     $("#apply", slow).onclick = async () => {
       const v = $("#cfps", slow).value.trim();
       if (!App.state.video) return toast("先に動画を選んでください", "bad");
-      if (await openVideo(App.state.video, v ? +v : null)) { toast("反映しました", "ok"); go("home"); }
+      if (await openVideo(App.state.video, v || null)) { toast("反映しました", "ok"); go("home"); }
     };
     const demo = h(`<div class="card"><h2>はじめての方へ：お試し用の動画で一通り試す</h2>
       <p class="desc">正解（初速 288 km/h）がわかっている合成動画を作り、コート合わせ・打つ人と着地点・区間を自動で設定します。あとは手順 4 の「解析する」を押すだけです。</p>
@@ -123,14 +152,21 @@ App.views.home = {
 async function sendVideo() {
   const p = await uploadVideo();
   if (!p) return;
-  toast("デスクトップに送りました");
-  if (await openVideo(p, null)) { toast("動画を開きました"); go("clip"); }
+  videoOpened(await openVideo(p), "home");
 }
 
-async function chooseVideo() {
+/** 動画を開いた後の画面へ。コート合わせの要る画面は、合わせていなければ先にコート合わせへ。 */
+function videoOpened(okk, view) {
+  if (!okk) return;
+  toast(App.meta.slow ? `動画を開きました（前に入れた撮影 ${App.meta.capture_fps} fps で計算します）` : "動画を開きました");
+  const needsCourt = view === "fastest" || view === "shots";
+  if (needsCourt && !stepDone("calib")) { toast("先にコートを合わせます（1 回だけ）。「次へ」を押すと、選んだ画面が開きます", "ok"); calibFor(view); } else go(view);
+}
+
+async function chooseVideo(view = "home") {
   const p = await pickPath("video", { initial: App.state.video ? App.state.video.replace(/[\\/][^\\/]*$/, "") : "" });
   if (!p) return;
-  if (await openVideo(p, null)) { toast("動画を開きました"); go("clip"); }
+  videoOpened(await openVideo(p), view);
 }
 
 async function makeDemo(speed = 80, fps = 240, exposure = 0) {
@@ -172,13 +208,19 @@ App.views.clip = {
         <div><div class="muted small">終了</div><div class="v" id="v1">—</div><button class="btn sm block" id="set1">今の位置を終了に</button></div>
       </div>
       <div class="row" style="margin-top:10px"><button class="btn sm" id="play">▶ この区間を再生</button><span class="muted small" id="len"></span></div>
-      <div class="field" style="margin-top:10px"><label>この解析の名前（結果のフォルダ名。空欄なら自動）</label><input class="input" id="shot" value="${esc(st.shot || "")}" placeholder="例 sugii_smash_01"></div>
+      <div class="callout warn hidden" id="long" style="margin-top:10px"><span id="longmsg"></span> 動画の中のスマッシュを全部調べるなら、次の画面で一度にできます。
+        <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn sm" onclick="go('fastest')">いちばん速いスマッシュ</button><button class="btn sm" onclick="go('shots')">ショットの一覧</button></div></div>
+      <div class="field" style="margin-top:10px"><label>この解析の名前（結果のフォルダ名。空欄なら自動）</label><input class="input" id="shot" value="${esc(st.shot || "")}" placeholder="例 朝の練習_1"></div>
       <button class="btn primary block" id="next" style="margin-top:12px">次へ：コートを合わせる →</button></div>`);
     side.appendChild(range);
     const upd = () => {
       $("#v0", range).textContent = st.start != null ? `${(+st.start).toFixed(3)} s` : "—";
       $("#v1", range).textContent = st.end != null ? `${(+st.end).toFixed(3)} s` : "—";
       $("#len", range).textContent = st.start != null && st.end != null ? `長さ ${(st.end - st.start).toFixed(2)} 秒` : "";
+      const sec = st.start != null && st.end != null ? st.end - st.start : 0;
+      $("#long", range).classList.toggle("hidden", sec <= 5);
+      $("#longmsg", range).innerHTML = sec > ONE_SMASH_MAX_S ? `<b>スマッシュ 1 本には長すぎます</b>（${ONE_SMASH_MAX_S} 秒まで）。`
+        : "スマッシュ 1 本にしては長めです。ほかの球が入ると、うまく測れません。";
       tl.draw();
     };
     $("#set0", range).onclick = async () => { await App.save({ start: +tl.t.toFixed(4) }); upd(); };
@@ -187,35 +229,58 @@ App.views.clip = {
     $("#shot", range).onchange = (e) => App.save({ shot: e.target.value.trim() });
     $("#next", range).onclick = () => {
       if (!(st.start != null && st.end != null && +st.end > +st.start)) return toast("開始と終了を決めてください", "bad");
-      go("calib");
+      if (!stepDone("clip")) return toast(`スマッシュ 1 本には長すぎます（${ONE_SMASH_MAX_S} 秒まで）。打つ少し前から、落ちた少し後までにしてください`, "bad");
+      calibFor(null);
     };
     upd();
 
     ons = h(`<div class="card"><h2>打球音から探す</h2>
-      <p class="desc">ラケットで打った音の候補を探し、上の時間軸にオレンジの線で表示します。クリックするとその少し前へ移動します。</p>
+      <p class="desc">ラケットで打った音の候補を探し、上の時間軸にオレンジの線で表示します。クリックするとその少し前へ移動します。
+        「区間にする」を押すと、その音の少し前から 2 秒を区間にします。</p>
       <div class="row"><button class="btn" id="find">打球音を探す</button>
       <label class="small muted">強さ <input class="input num" id="mins" value="20" style="width:64px;height:30px"> 以上</label></div>
+      <div class="seg" id="osort" style="margin-top:10px"><button data-v="strong">強い順</button><button data-v="time">時刻順</button></div>
       <div class="onsets" id="list" style="margin-top:10px"></div></div>`);
     side.appendChild(ons);
     const fill = () => {
       const list = $("#list", ons); list.innerHTML = "";
       const rows = onsetRows().filter((r) => r[1] >= minS());
+      const sort = this.osort || (rows.length > 30 ? "strong" : "time");     // 多いときは、スマッシュらしい強い音から
+      $$("#osort button", ons).forEach((b) => { b.classList.toggle("on", b.dataset.v === sort); b.onclick = () => { this.osort = b.dataset.v; fill(); }; });
+      $("#osort", ons).classList.toggle("hidden", !rows.length);
       if (!rows.length) { list.innerHTML = `<div class="muted small" style="padding:10px">まだありません</div>`; return; }
-      const mx = Math.max(...rows.map((r) => r[1]));
-      for (const [t, s] of rows) {
-        const o = h(`<div class="o"><span>${t.toFixed(2)} s</span><span style="width:110px"><div class="bar" style="width:${(100 * s / mx).toFixed(0)}%"></div></span></div>`);
+      const mx = rows.reduce((x, r) => Math.max(x, r[1]), 1);
+      if (sort === "strong") rows.sort((a, b) => b[1] - a[1]);
+      const add = ([t, s]) => {
+        const o = h(`<div class="o"><span>${t.toFixed(2)} s</span><span style="width:110px"><div class="bar" style="width:${(100 * s / mx).toFixed(0)}%"></div></span><button class="btn sm">区間にする</button></div>`);
         o.onclick = () => tl.seek(t - 0.3);
+        $("button", o).onclick = async (e) => {
+          e.stopPropagation();
+          await App.save({ start: +Math.max(0, t - 0.3).toFixed(4), end: +Math.min(App.meta.duration, t + 1.7).toFixed(4) });
+          upd();
+          tl.seek(st.start);
+        };
         list.appendChild(o);
-      }
+      };
+      const more = (n) => {
+        rows.slice(n, n + 30).forEach(add);
+        if (n + 30 >= rows.length) return;
+        const b = h(`<button class="btn sm block ghost">続きを出す（残り ${rows.length - n - 30} 個）</button>`);
+        b.onclick = () => { b.remove(); more(n + 30); };
+        list.appendChild(b);
+      };
+      more(0);
       tl.draw();
     };
     $("#mins", ons).oninput = fill;
     $("#find", ons).onclick = () => {
       if (!App.meta.has_audio && !st.audio) return toast("この動画には音声がありません。動画を見て区間を決めてください。", "bad");
+      const video = App.meta.path;
       Task.start("onsets", {}, async (okk, id) => {
         if (!okk) return;
         const r = await api.get(`/api/onsets?task=${id}`);
-        st.onsets = { video: App.meta.path, rows: r.rows };
+        if (App.meta.path !== video) return;     // 探している間に別の動画を開いた
+        st.onsets = { video, rows: r.rows };
         fill();
         toast(`打球音の候補が ${r.rows.length} 個見つかりました`, "ok");
       }, "打球音を探しています");
@@ -271,16 +336,20 @@ App.views.plane = {
       },
       onRect: async (rect) => { if (tool === "roi") { await App.save({ roi: rect.map((v) => Math.round(v)) }); tool = "none"; fv.mode = "click"; refresh(); fv.redraw(); } },
     });
-    const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), range: () => [st.start, st.end] });
+    // 手順 1 で探した打球音のうち、区間の中のもの。いちばん強い音を、打った瞬間とみなしてそこから始める
+    const hits = (st.onsets && st.onsets.video === App.meta.path ? st.onsets.rows : []).filter((r) => r[0] >= st.start && r[0] <= st.end);
+    const hit = hits.reduce((x, r) => (!x || r[1] > x[1] ? r : x), null);
+    const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), marks: () => hits, range: () => [st.start, st.end] });
 
-    side.appendChild(h(`<div class="callout">シャトルは「打つ人の足元」と「着地点」を通る<b>縦の面</b>の中を飛ぶとして計算します。<br>動画を動かして、それぞれの位置を<b>床の上で</b>クリックしてください。</div>`));
+    side.appendChild(h(`<div class="callout">シャトルは「打つ人の足元」と「着地点」を通る<b>縦の面</b>の中を飛ぶとして計算します。<br>動画を動かして、それぞれの位置を<b>床の上で</b>クリックしてください。
+      <div class="small" style="margin-top:6px"><b>①はていねいに</b>（1 m ずれると、速さが 1 割近く変わることがあります）。②は<b>飛んだ向き</b>が合っていれば、落ちた所がだいたいでもかまいません。</div></div>`));
     const card = h(`<div class="card"><h2>位置を決める</h2>
       <div class="stack" style="margin-top:10px">
         <button class="btn block" data-t="hitter"></button>
         <button class="btn block" data-t="landing"></button>
       </div>
       <div class="row small" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" id="autohit">① を選手の立ち位置から入れる</button>
-        <span class="muted">打った瞬間のコマに動かしてから押します（数秒〜20 秒ほどかかります）</span></div>
+        <span class="muted">${hit ? "打った音の瞬間のコマを出しています。違っていれば、" : ""}打った瞬間のコマに動かしてから押します（数秒〜20 秒ほどかかります）</span></div>
       <div id="dia" style="margin-top:12px"></div>
       <details class="adv"><summary>数値で入力する（コート座標 m）</summary>
         <p class="muted small">原点はネット直下のコート中央、打つ人の側が x &lt; 0。</p>
@@ -334,7 +403,7 @@ App.views.plane = {
     $("#roiclr", roiCard).onclick = async () => { await App.save({ roi: null }); refresh(); fv.redraw(); };
     $("#next", card).onclick = () => (st.hitter && st.landing) ? go("analyze") : toast("2 か所とも決めてください", "bad");
     refresh(); await updateProj();
-    tl.seek(st.start != null ? +st.start : 0);
+    tl.seek(hit ? hit[0] : st.start != null ? +st.start : 0);
   },
 };
 
@@ -383,7 +452,12 @@ App.views.analyze = {
     const sel = $("#imp", g); sel.value = st.impact_method || "auto";
     const showImp = () => { $("#impd", g).textContent = IMPACT.find((x) => x[0] === sel.value)[2]; $("#manual", g).classList.toggle("hidden", sel.value !== "manual"); };
     sel.onchange = () => { App.save({ impact_method: sel.value }); showImp(); }; showImp();
-    $("#impt", g).onchange = (e) => App.save({ impact_time: e.target.value ? +e.target.value : null });
+    $("#impt", g).onchange = (e) => {
+      const v = typedNumber(e.target.value);
+      if (Number.isNaN(v)) { e.target.value = App.state.impact_time ?? ""; return toast("打点時刻は、秒の数で入れてください（例 12.34）", "bad"); }
+      e.target.value = v ?? "";
+      App.save({ impact_time: v });
+    };
     const seg = (id, key, def) => { const s = $(id, g); const set = (v) => { $$("button", s).forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }; set(st[key] || def); $$("button", s).forEach((b) => b.onclick = () => { App.save({ [key]: b.dataset.v }); set(b.dataset.v); }); };
     seg("#det", "detector", "baseline"); seg("#ci", "ci", "jacobian");
     const ovl = $("#ovl", g); ovl.checked = st.overlay !== false; ovl.onchange = () => App.save({ overlay: ovl.checked });
@@ -399,13 +473,14 @@ App.views.analyze = {
     el.appendChild(runCard);
     const errBox = h(`<div></div>`);
     el.appendChild(errBox);
-    $("#run", runCard).onclick = () => { errBox.innerHTML = ""; Task.start("analyze", {}, async (okk, id) => {
-      await App.save({ last_result_ok: okk });
-      if (okk) { toast("解析が終わりました", "ok"); go("result"); return; }
-      // 失敗の理由（[エラー]）と対処（[対処]）をログから取り出して、画面に出す
-      const lines = ((await api.get(`/api/task/${id}?since=0`)).lines || []);
-      const msg = lines.filter((l) => l.startsWith("[エラー]")).map((l) => l.slice(5).trim());
-      const hints = lines.filter((l) => l.startsWith("[対処]")).map((l) => l.slice(4).trim());
+    $("#run", runCard).onclick = () => { errBox.innerHTML = ""; const video = App.meta.path; Task.start("analyze", {}, async (okk, id, status) => {
+      if (App.meta.path !== video) return Task.finished(okk, "result", "analyze");       // 解析の間に別の動画を開いた
+      App.state = (await api.get("/api/state")).state;
+      refreshNav();
+      if (okk) { toast("解析が終わりました", "ok"); Task.finished(true, "result", "analyze"); return; }
+      if (status === "cancelled") return;
+      const why = (await api.get(`/api/task/${id}`)).why || {};
+      const msg = why.message ? [why.message] : [], hints = why.hints || [];
       errBox.appendChild(h(`<div class="callout bad" style="margin-top:16px"><b>解析できませんでした。</b>
         ${msg.length ? `<p style="margin:6px 0">${esc(msg.join(" "))}</p>` : `<p style="margin:6px 0">画面の下の「ログを表示」で詳細を確認してください。</p>`}
         ${hints.length ? `<b>次のことを試してください</b><ol style="margin:6px 0 0;padding-left:20px">${hints.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}</div>`));
@@ -428,12 +503,17 @@ App.views.result = {
     const R = r.row;
     const ciOk = R.speed_initial_ci_low_kmh != null;
     const quality = [];
+    const doubt = resultDoubt(R);
+    if (doubt === "odd") quality.push(["bad", `初速 ${fmt(R.speed_initial_kmh, 0)} km/h は<b>ありえない速さ</b>なので、使わないでください。シャトルではない物を追ったか、打つ人の足元・着地点がずれています。手順 3 を見直してから、もう一度解析してください`]);
+    else if (doubt === "wide") quality.push(["warn", ciOk
+      ? `初速が<b>はっきりしません</b>（95% の範囲が ${fmt(R.speed_initial_ci_low_kmh, 0)}〜${fmt(R.speed_initial_ci_high_kmh, 0)} km/h と広い）。打つ人の足元・着地点を直すと、狭くなることがあります`
+      : "初速がどのくらい確かかを求められませんでした。目安として見てください"]);
     if (R.rms_px > 10) quality.push(["bad", "画面上のずれが大きい（" + fmt(R.rms_px, 1) + " px）。シャトルの検出かコートの合わせ込みを確認してください"]);
     else if (R.rms_px > 4) quality.push(["warn", "画面上のずれがやや大きい（" + fmt(R.rms_px, 1) + " px）"]);
     else quality.push(["ok", "画面上のずれは小さい（" + fmt(R.rms_px, 1) + " px）"]);
     if (R.n_frames_used < 6) quality.push(["bad", `使えたコマが ${R.n_frames_used} 個と少ない。手順 3 の「打つ人の足元」「着地点」を正確に指定し直すか、「検出する範囲」で打った後にシャトルが飛ぶ範囲を囲むと拾いやすくなります`]);
     else quality.push(["ok", `${R.n_frames_used} コマを使って計算`]);
-    const impName = { audio: "打球音", crossing: "軌道の交点", hitter_position: "打つ人の位置", first_frame: "最初に写ったコマ", manual: "手動" }[R.impact_method] || R.impact_method;
+    const impName = esc(IMPACT_NAMES[R.impact_method] || R.impact_method);
     quality.push([R.impact_method === "audio" || R.impact_method === "manual" ? "ok" : "warn", `打った瞬間は「${impName}」から推定（±${fmt(R.impact_sigma_s * 1000, 1)} ms）`]);
 
     el.appendChild(h(`<div class="kpis">
@@ -444,12 +524,21 @@ App.views.result = {
       <div class="kpi"><div class="l">飛行時間・距離</div><div class="v">${fmt(R.flight_time_s, 3)}<small>秒</small></div><div class="s">${fmt(R.path_length_m, 2)} m を飛行</div></div></div>`));
     const q = h(`<div class="card" style="margin-top:16px"><h2>結果の信頼性</h2><div class="stack" style="margin-top:8px"></div>
       <p class="muted small" style="margin:10px 0 0">参考：単純に 2 コマの間の距離から計算すると ${fmt(R.naive_first_interval_kmh, 1)} km/h（低い fps ほど実際より小さく出ます）。</p></div>`);
-    for (const [k, t] of quality) $(".stack", q).appendChild(h(`<div class="row"><span class="badge ${k}">${k === "ok" ? "✓ 良好" : k === "warn" ? "注意" : "要確認"}</span><span>${esc(t)}</span></div>`));
-    for (const l of r.log) $(".stack", q).appendChild(h(`<div class="row"><span class="badge">メモ</span><span class="muted">${esc(l)}</span></div>`));
+    for (const [k, t] of quality) $(".stack", q).appendChild(h(`<div class="row"><span class="badge ${k}">${k === "ok" ? "✓ 良好" : k === "warn" ? "注意" : "要確認"}</span><span>${t}</span></div>`));
+    if (r.log.length) q.appendChild(h(`<details class="adv"><summary>計算のくわしいメモ（${r.log.length} 件）</summary>
+      <ul class="muted small" style="margin:6px 0 0;padding-left:20px">${r.log.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>`));
+    // 今の動画のいまの結果を見ているときだけ、次にすることを出す（「結果の一覧」で開いた古い結果では、今の手順 1・3 とは別のもの）
+    if (App.meta && r.current) {
+      const poor = quality.some(([k]) => k !== "ok");
+      const next = h(`<div class="row" style="margin-top:12px"><button class="btn${poor ? " primary" : ""}" id="fix">打つ人と着地点を直す</button><button class="btn${poor ? "" : " primary"}" id="another">同じ動画の別のスマッシュを測る</button></div>`);
+      $("#fix", next).onclick = () => go("plane");
+      $("#another", next).onclick = () => go("clip");
+      q.appendChild(next);
+    }
     el.appendChild(q);
     const figs = [["image_fit", "画面上の当てはめ"], ["speed_time", "速さの変化"], ["trajectory", "飛んだ軌道（横・上から）"], ["overlay", "結果を描き込んだ動画"]].filter(([k]) => r.files[k]);
     const fc = h(`<div class="card" style="margin-top:16px"><div class="tabs"></div><div id="fig"></div>
-      <div class="row" style="margin-top:10px"><button class="btn sm" id="folder">結果のフォルダを開く</button><button class="btn sm" id="csv">CSV を開く</button><span class="spacer" style="flex:1"></span><button class="btn sm" onclick="go('list')">ほかの結果を見る</button></div></div>`);
+      <div class="row" style="margin-top:10px"><button class="btn sm pc-only" id="folder">結果のフォルダを開く</button><button class="btn sm" id="csv">CSV を開く</button><span class="spacer" style="flex:1"></span><button class="btn sm" onclick="go('list')">ほかの結果を見る</button></div></div>`);
     el.appendChild(fc);
     const show = (k) => {
       $$(".tabs button", fc).forEach((b) => b.classList.toggle("on", b.dataset.k === k));
@@ -457,8 +546,8 @@ App.views.result = {
     };
     for (const [k, l] of figs) { const b = h(`<button data-k="${k}">${l}</button>`); b.onclick = () => show(k); $(".tabs", fc).appendChild(b); }
     if (figs.length) show(figs[0][0]);
-    $("#folder", fc).onclick = () => api.post("/api/open", { path: r.dir });
-    $("#csv", fc).onclick = () => api.post("/api/open", { path: r.files.csv });
+    $("#folder", fc).onclick = () => openPath(r.dir);
+    $("#csv", fc).onclick = () => openPath(r.files.csv);
   },
 };
 
@@ -467,24 +556,70 @@ App.views.result = {
 // =====================================================================
 App.views.list = {
   title: "結果の一覧",
-  async render(el) {
-    const r = await api.get("/api/results");
-    const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">これまでの解析（${r.rows.length} 件）</h2>
-      <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm" id="open">出力フォルダを開く</button></div>
-      <div style="overflow:auto"><table class="tbl"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th></tr></thead><tbody></tbody></table></div></div>`);
+  // 動画 1 本ずつの解析（基礎打ち・ショットの一覧）
+  async sessions(el) {
+    const r = await api.get("/api/sessions");
+    const rows = r.rows || [];
+    const c = h(`<div class="card"><h2>動画ごとの解析（${rows.length} 件）</h2>
+      <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>動画</th><th>解析</th><th>内容</th><th>解析した日時</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
     el.appendChild(c);
     const tb = $("tbody", c);
-    if (!r.rows.length) tb.appendChild(h(`<tr><td colspan="8" class="muted">まだありません</td></tr>`));
-    for (const R of r.rows) {
-      const ci = R.speed_initial_ci_low_kmh != null ? `${fmt(R.speed_initial_ci_low_kmh, 0)}–${fmt(R.speed_initial_ci_high_kmh, 0)}` : "—";
-      const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
-      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b></td><td class="r"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r">${ci}</td><td class="r">${fmt(R.speed_mean_path_kmh, 1)}</td>
-        <td class="r">${fmt(R.capture_fps, 0)}</td><td>${esc(R.impact_method || "")}</td><td class="r"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
-      tr.onclick = () => go("result", { dir: R.dir });
+    if (!rows.length) tb.appendChild(h(`<tr><td colspan="5" class="muted">まだありません。「基礎打ちの解析」か「ショットの一覧」で解析すると、ここに並びます</td></tr>`));
+    for (const R of rows) {
+      const what = R.kind === "drill"
+        ? [R.label, R.n != null ? `${R.n} 本` : "", R.longest ? `最長 ${R.longest} 本続いた` : ""]
+        : [R.n != null ? `${R.n} 本` : "", R.n_rallies != null ? `ラリー ${R.n_rallies} 回` : "", R.fastest ? `スマッシュの最高 ${fmt(R.fastest, 0)} km/h` : ""];
+      const tr = h(`<tr><td><b>${esc(R.name)}</b>${R.video_exists ? "" : `<div class="muted small">動画が元の場所にありません</div>`}</td>
+        <td>${R.kind === "drill" ? "基礎打ち" : "ショットの一覧"}</td><td>${esc(what.filter(Boolean).join("・"))}</td>
+        <td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td>
+        <td class="r" style="white-space:nowrap"><button class="btn sm" data-a="open" ${R.video_exists ? "" : "disabled"}>開く</button>
+          <button class="btn sm ghost" data-a="rep" ${R.report ? "" : "disabled"}>レポート</button></td></tr>`);
+      $("[data-a=open]", tr).onclick = async () => { if (await openVideo(R.video)) go(R.kind); };
+      $("[data-a=rep]", tr).onclick = () => window.open(`/report/saved?dir=${encodeURIComponent(R.dir)}`, "_blank");
       tb.appendChild(tr);
     }
-    $("#sum", c).onclick = () => Task.start("summarize", {}, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/summary.csv" }), "集計表を作成");
-    $("#open", c).onclick = () => api.post("/api/open", { path: App.state.out_root });
+    foldRows($("table", c), this, "sessions");
+  },
+  async render(el) {
+    await this.sessions(el);
+    const r = await api.get("/api/results");
+    const hidden = r.rows.filter((R) => R.hidden), showHidden = this.showHidden && hidden.length > 0;
+    const list = showHidden ? hidden : r.rows.filter((R) => !R.hidden);
+    const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">スマッシュ 1 本ずつの解析（${showHidden ? "一覧から外したもの " : ""}${list.length} 件）</h2>
+      <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm pc-only" id="open">出力フォルダを開く</button></div>
+      <div class="seg" id="srt" style="margin-bottom:8px"><button data-v="new">新しい順</button><button data-v="speed" title="ありえない速さのものは最後に並べます">速い順</button></div>
+      ${hidden.length ? `<button class="btn sm ghost" id="hid" style="margin-bottom:8px">${showHidden ? "一覧に戻る" : `一覧から外した ${hidden.length} 件を見る`}</button>` : ""}
+      <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
+    el.appendChild(c);
+    const tb = $("tbody", c);
+    if (!list.length) tb.appendChild(h(`<tr><td colspan="9" class="muted">${hidden.length ? "すべて一覧から外してあります" : "まだありません"}</td></tr>`));
+    if (hidden.length) $("#hid", c).onclick = () => { this.showHidden = !showHidden; go("list"); };
+    const sort = this.sort || "new";
+    $$("#srt button", c).forEach((b) => { b.classList.toggle("on", b.dataset.v === sort); b.onclick = () => { this.sort = b.dataset.v; go("list"); }; });
+    const speed = (R) => R.speed_initial_kmh == null ? -2 : speedDoubt(R.speed_initial_kmh, 0, 0) === "odd" ? -1 : R.speed_initial_kmh;
+    if (sort === "speed") list.sort((a, b) => speed(b) - speed(a));
+    for (const R of list) {
+      const ci = R.speed_initial_ci_low_kmh != null ? `${fmt(R.speed_initial_ci_low_kmh, 0)}–${fmt(R.speed_initial_ci_high_kmh, 0)}` : "—";
+      const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
+      const doubt = { odd: ' <span class="badge bad">ありえない速さ</span>', wide: ` <span class="badge warn">${R.speed_initial_ci_low_kmh == null ? "確かさ不明" : "幅が広い"}</span>`, "": "" }[resultDoubt(R)];
+      // まとめて解析したスマッシュは名前が「smash_01_2.1s」なので、どの動画のものか（入っているフォルダ）も出す
+      const from = (/[\\/]([^\\/]+)_smashes[\\/]/.exec(R.dir || "") || [])[1];
+      const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r" data-l="初速 km/h"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r" data-l="95% の範囲">${ci}${doubt}</td><td class="r" data-l="平均 km/h">${fmt(R.speed_mean_path_kmh, 1)}</td>
+        <td class="r inl" data-l="fps">${fmt(R.capture_fps, 0)}</td><td class="inl" data-l="打点">${esc(IMPACT_NAMES[R.impact_method] || R.impact_method || "")}</td><td class="r inl" data-l="ずれ px"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td>
+        <td class="r"><button class="btn sm ghost" title="${R.hidden ? "一覧と集計表に戻します" : "結果のファイルは消しません。いつでも戻せます"}">${R.hidden ? "戻す" : "外す"}</button></td></tr>`);
+      tr.onclick = () => go("result", { dir: R.dir });
+      $("button", tr).onclick = async (e) => {
+        e.stopPropagation();
+        const q = await api.post("/api/results/hide", { dir: R.dir, hide: !R.hidden });
+        if (!q.ok) return toast(q.error, "bad");
+        toast(R.hidden ? "一覧に戻しました" : "一覧と集計表から外しました（ファイルは残してあります。「一覧から外した…件を見る」で戻せます）", "ok");
+        go("list");
+      };
+      tb.appendChild(tr);
+    }
+    foldRows($("table", c), this, "smashes");
+    $("#sum", c).onclick = () => Task.start("summarize", {}, (okk) => okk && openPath(App.state.out_root + "/summary.csv"), "集計表を作成");
+    $("#open", c).onclick = () => openPath(App.state.out_root);
   },
 };
 
@@ -519,24 +654,24 @@ App.views.tools = {
     $("#go", lowOpt).onclick = () => {
       if (!App.meta) return toast("先に動画を開いてください", "bad");
       const fps = $$("[data-f]", lowOpt).filter((c) => c.checked).map((c) => +c.dataset.f);
-      Task.start("lowfps", { fps, blur: $("#blur", lowOpt).checked, labels: App.state.low_labels }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/lowfps" }), "疑似低 fps 動画を作成");
+      Task.start("lowfps", { fps, blur: $("#blur", lowOpt).checked, labels: App.state.low_labels }, (okk) => okk && openPath(App.state.out_root + "/lowfps"), "疑似低 fps 動画を作成");
     };
 
     const val = h(`<div class="stack"><div class="row"><div class="field"><label>合成データの本数</label><input class="input num" id="n" value="100"></div><button class="btn" id="vs" style="margin-top:20px">合成データで検証（数分）</button></div></div>`);
     val.appendChild(pathField("実データの一覧 CSV（README 参照）", "val_index", "file", { label: "CSV", pattern: "*.csv" }));
     val.appendChild(pathField("スピードガンなどの値（任意）", "val_ref", "file", { label: "CSV", pattern: "*.csv" }));
     const vd = h(`<button class="btn">実データで検証</button>`); val.appendChild(vd);
-    card("精度検証", "fps ごとに初速の誤差を比べ、表・Bland–Altman 図を作ります（研究の中核）。", val);
-    $("#vs", val).onclick = () => Task.start("validate_synthetic", { n: +$("#n", val).value }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/validation_synthetic" }), "精度検証（合成データ）");
-    vd.onclick = () => App.state.val_index ? Task.start("validate_dataset", { index: App.state.val_index, reference: App.state.val_ref }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/validation" }), "精度検証（実データ）") : toast("一覧 CSV を選んでください", "bad");
+    card("精度検証", "fps ごとに初速の誤差を比べ、表・Bland–Altman 図を作ります。", val);
+    $("#vs", val).onclick = () => Task.start("validate_synthetic", { n: +$("#n", val).value }, (okk) => okk && openPath(App.state.out_root + "/validation_synthetic"), "精度検証（合成データ）");
+    vd.onclick = () => App.state.val_index ? Task.start("validate_dataset", { index: App.state.val_index, reference: App.state.val_ref }, (okk) => okk && openPath(App.state.out_root + "/validation"), "精度検証（実データ）") : toast("一覧 CSV を選んでください", "bad");
 
     const tn = h(`<div class="stack"></div>`);
     tn.appendChild(pathField("データ一覧 CSV", "exp_index", "file", { label: "CSV", pattern: "*.csv" }));
     const tnb = h(`<div class="row"><button class="btn">TrackNetV3 の形式で書き出す</button><button class="btn ghost">Colab 用ノートブックを開く</button></div>`); tn.appendChild(tnb);
     card("TrackNetV3 の学習データ", "ラベル付きの動画を撮影セッション単位で学習 / テストに分けて書き出します。学習は Google Colab で行います。", tn);
     const [b1, b2] = $$("button", tnb);
-    b1.onclick = () => App.state.exp_index ? Task.start("export_tracknet", { index: App.state.exp_index }, (okk) => okk && api.post("/api/open", { path: App.state.out_root + "/tracknet_dataset" }), "学習データを書き出し") : toast("一覧 CSV を選んでください", "bad");
-    b2.onclick = async () => { const s = await api.get("/api/state"); api.post("/api/open", { path: s.project_root + "/notebooks" }); };
+    b1.onclick = () => App.state.exp_index ? Task.start("export_tracknet", { index: App.state.exp_index }, (okk) => okk && openPath(App.state.out_root + "/tracknet_dataset"), "学習データを書き出し") : toast("一覧 CSV を選んでください", "bad");
+    b2.onclick = async () => { const s = await api.get("/api/state"); openPath(s.project_root + "/notebooks"); };
   },
 };
 
@@ -545,11 +680,34 @@ App.views.tools = {
 // =====================================================================
 App.views.settings = {
   title: "設定",
+  async storage(card) {
+    const r = await api.get("/api/storage");
+    if (!r.ok) { $("#st-msg", card).textContent = r.error; return; }
+    const size = (b) => b >= 1e9 ? `${fmt(b / 1e9, 1)} GB` : `${fmt(b / 1e6, 0)} MB`;
+    $("#st-msg", card).innerHTML = `全部で <b>${size(r.total)}</b>。` + (r.n_audio
+      ? `そのうち <b>${size(r.audio)}</b> は、解析のときに動画から取り出した音（${r.n_audio} 個）です。消しても結果は変わらず、次に解析するときに作り直されます。`
+      : "消してよい音のファイルはありません。");
+    $("#st-sent", card).innerHTML = r.n_uploads
+      ? `ほかに、スマホなどから送った動画が <b>${r.n_uploads} 本・${size(r.uploads)}</b> あります。いらなくなったら、フォルダを開いて動画を消してください（解析した結果は残りますが、動画がないと場面は見られません）。<br>
+        <span class="muted small">場所：${esc(r.uploads_dir)}</span> ${App.remote ? "" : `<button class="btn sm" id="st-open">フォルダを開く</button>`}`
+      : "";
+    if ($("#st-open", card)) $("#st-open", card).onclick = () => openPath(r.uploads_dir);
+    if (!r.n_audio) return;
+    const b = card.appendChild(h(`<button class="btn sm" style="margin-top:10px">音のファイルを消す（${size(r.audio)}）</button>`));
+    b.onclick = async () => {
+      if (!confirm(`解析のときに取り出した音のファイル ${r.n_audio} 個（${size(r.audio)}）を消しますか？\n元には戻せませんが、結果・コート合わせ・動画はそのまま残ります。`)) return;
+      const d = await api.post("/api/storage/clear_audio");
+      toast(d.ok ? `${d.n} 個（${size(d.freed)}）を消しました` : d.error, d.ok ? "ok" : "bad");
+      b.remove();
+      this.storage(card);
+    };
+  },
   async render(el) {
     const c = h(`<div class="card"><h2>保存先と詳細設定</h2><div class="stack" style="margin-top:10px"></div></div>`);
     $(".stack", c).appendChild(pathField("結果の保存先フォルダ", "out_root", "dir"));
     $(".stack", c).appendChild(pathField("上書き用の設定ファイル（YAML・任意）", "config", "file", { label: "YAML", pattern: "*.yaml" }));
     el.appendChild(c);
+    this.storage(el.appendChild(h(`<div class="card"><h2>保存先の大きさ</h2><p class="desc" id="st-msg" style="margin:0">調べています…</p><p class="desc" id="st-sent" style="margin:8px 0 0"></p></div>`)));
     el.appendChild(h(`<div class="card"><h2>詳細設定について</h2>
       <p class="desc">終端速度・シャトル検出の感度などは YAML ファイルで変えます。<code>configs/default.yaml</code> は直接書き換えず、変えたい項目だけを書いたファイルを作って上で指定してください。</p>
       <pre class="mono" style="background:#f6f8fa;padding:10px;border-radius:8px;margin:0">physics:

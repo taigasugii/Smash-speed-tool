@@ -18,12 +18,13 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import re
 import subprocess
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import IO, Any, Callable, Generator, Iterator
@@ -449,8 +450,12 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
     from smash_speed.pipeline import _camera_for_video, _select_tracks
 
     out = Path(o.out_dir).resolve()  # GUI のサーバーは作業フォルダが違うので、保存するパスは絶対パスにする
-    (out / "thumbs").mkdir(parents=True, exist_ok=True)
-    (out / "det").mkdir(parents=True, exist_ok=True)
+    # 探し直しを途中で止めても、前の一覧の写真・シャトルの位置が書きかわらないように、別の所に書いて最後に入れかえる
+    new = out / "_new"
+    for d in (out, new):
+        (d / "thumbs").mkdir(parents=True, exist_ok=True)
+        (d / "det").mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
     meta = probe(o.video, o.capture_fps, cfg)
     check_video(meta, progress)
     camera, _ = load_calibration(o.calib)
@@ -537,16 +542,19 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
             # 詳しい解析では、サムネイルに描いたのと同じ軌道（ここで選んだ軌道）だけを使う
             # （打つ人の位置が変わると、検出の全候補から別の軌道が選ばれてしまうことがあるため）
             rel = f"det/{c.label}.csv"
-            out_tr.to_csv(out / rel, index=False)
-            det.to_csv(out / f"det/{c.label}_all.csv", index=False)
+            out_tr.to_csv(new / rel, index=False)
+            rel_all = f"det/{c.label}_all.csv"
+            det.to_csv(new / rel_all, index=False)
+            written.extend([rel, rel_all])
             c.detections = rel
             # サムネイル：打った 2 コマ後の画像に、使ったシャトルの位置を描く
             idx = {i: g for i, _, g in frames}
             f_show = int(out_tr.frame.iloc[min(2, len(out_tr) - 1)])
             if f_show in idx:
                 rel_t = f"thumbs/{c.label}.jpg"
-                _thumbnail(idx[f_show], out_tr[["x_px", "y_px"]].to_numpy(), scale, out / rel_t)
+                _thumbnail(idx[f_show], out_tr[["x_px", "y_px"]].to_numpy(), scale, new / rel_t)
                 c.thumb = rel_t
+                written.append(rel_t)
         msg = f"{c.rough_kmh:.0f} km/h" if c.rough_kmh is not None else c.note
         progress(f"[進行] {done}/{len(cands)}  {c.t_onset:7.2f} s  {msg}")
 
@@ -564,12 +572,15 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
 
     info: dict[str, Any] = {"players": None}  # 探し直したとき、前の回の要約を残さない
     if o.players:
-        info["players"] = players_step(o, cfg, meta, camera, cands, progress=progress)
+        info["players"] = players_step(replace(o, out_dir=new), cfg, meta, camera, cands, progress=progress)
 
     # 速い順に上位 n_select 個（スマッシュらしいもの）を最初から選んでおく
     ranked = sorted([c for c in cands if c.status == "ok" and c.smash_like], key=lambda c: -(c.rough_kmh or 0))
     for c in ranked[:o.n_select]:
         c.selected = True
+    for rel in written:
+        if (new / rel).exists():
+            os.replace(new / rel, out / rel)
     save_candidates(out, cands, {"video": str(Path(o.video).resolve()), "calib": str(Path(o.calib).resolve()),
                                  "capture_fps": o.capture_fps,
                                  "n_onsets": len(ons), "fps": meta.capture_fps, "roi": o.roi,
@@ -725,6 +736,16 @@ def load_candidates(out_dir: Path) -> tuple[list[Candidate], dict[str, Any]]:
     return [Candidate(**c) for c in data["candidates"]], data.get("info", {})
 
 
+def _save_result(out_dir: Path, c: Candidate) -> None:
+    """1 個の結果だけを書き足す。解析の間に画面で直した、ほかの候補の印・位置は消さない。"""
+    cands, _ = load_candidates(out_dir)
+    cur = next(x for x in cands if x.id == c.id)
+    cur.result = c.result
+    if (cur.hitter, cur.landing) != (c.hitter, c.landing):
+        cur.result = {**(c.result or {}), "stale": True}       # 解析の間に位置が変わった：この結果は直す前の値
+    save_candidates(out_dir, cands)
+
+
 def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None = None,
                      overlay: bool = True, progress: Callable[[str], None] = print) -> list[Candidate]:
     """選んだ候補を、確認した打つ人・着地点で詳しく解析し、結果を ``candidates.json``・``ranking.csv``・``shots.csv`` に書く。"""
@@ -735,10 +756,12 @@ def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None =
     todo = [c for c in cands if (c.id in ids if ids else c.selected) and c.status == "ok"]
     if not todo:
         raise AnalysisError("詳しく解析する候補が選ばれていません。", ["候補の一覧で「詳しく解析する」に印をつけてください。"])
-    for k, c in enumerate(todo, 1):
+    for k, cid in enumerate([c.id for c in todo], 1):
+        c = next(x for x in load_candidates(out_dir)[0] if x.id == cid)     # 解析の間に画面で直した値を使う
         progress(f"[進行] {k}/{len(todo)}  {c.t_onset:.2f} s を解析しています")
         if not (c.hitter and c.landing):
             c.result = {"error": "打つ人・着地点がありません"}
+            _save_result(out_dir, c)
             continue
         def run(detections: Path | None) -> dict[str, Any]:
             o = AnalyzeOptions(video=Path(info["video"]), calib=Path(info["calib"]), out_dir=out_dir / c.label,
@@ -779,7 +802,8 @@ def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None =
         except AnalysisError as e:
             c.result = {"error": e.message, "hints": e.hints}
             progress(f"[進行] {c.t_onset:.2f} s → 解析できませんでした（{e.message}）")
-        save_candidates(out_dir, cands)
+        _save_result(out_dir, c)
+    cands, _ = load_candidates(out_dir)
     write_ranking(out_dir, cands)
     from smash_speed.shots import export_batch
     export_batch(out_dir, PhysicsParams.from_config(cfg))  # ショットの形（shots.csv）でも書き出す
