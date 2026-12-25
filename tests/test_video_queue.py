@@ -207,8 +207,20 @@ def test_home_drill_highlights(tmp_path, monkeypatch):
     assert client.get("/api/home").get_json()["drill"]["highlights"].endswith("highlights.mp4")
 
 
-def test_time_guess_learns_from_past_runs(tmp_path):
+def test_time_guess_without_a_gpu(tmp_path, monkeypatch):
+    """GPU のない PC では、人とモデルに何倍も時間がかかるので、最初の目安も長くする。"""
+    monkeypatch.setenv("SMASH_SPEED_DEVICE", "cpu")
+    assert not vq.on_gpu()
+    assert vq.drill_speed(tmp_path) == vq.CPU_DRILL_FRAMES_PER_S
+    assert vq.drill_speed(tmp_path, model=True) == vq.CPU_DRILL_MODEL_FRAMES_PER_S
+    assert vq.shots_speed(model=True) < vq.shots_speed() == vq.SHOTS_FRAMES_PER_S
+    it = vq.QueueItem("v.mp4", "v.mp4", 1.0, 0.0, False, True, False, ["shots"])
+    assert vq.minutes_for(it, 7200, 20.0, vq.shots_speed(model=True)) == 30.0
+
+
+def test_time_guess_learns_from_past_runs(tmp_path, monkeypatch):
     """時間の目安は、この PC の前の解析の速さから出す。短い動画・壊れた記録は使わない。まだの解析の分だけ足す（N33）。"""
+    monkeypatch.setattr(vq, "on_gpu", lambda: True)
     assert vq.drill_speed(tmp_path) == vq.DRILL_FRAMES_PER_S
     for name, text in {"a": '{"n_frames": 18000, "elapsed_s": 900}', "short": '{"n_frames": 300, "elapsed_s": 1}',
                        "old": '{"elapsed_s": 5}', "bad": "{"}.items():

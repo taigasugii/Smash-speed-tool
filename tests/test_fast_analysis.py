@@ -134,7 +134,9 @@ def test_model_input_is_the_same_without_targets(tmp_path):
     data = ClipData(tmp_path)
     assert np.array_equal(data.inputs([0, 2]), data.batch([0, 2])[0])
     heat = np.zeros((3, 8, HEIGHT, WIDTH), np.uint8)
-    _fill_heat(heat, data, 2, lambda x: x[:, 3:11])
+    said: list[str] = []
+    _fill_heat(heat, data, 2, lambda x: x[:, 3:11], said.append)
+    assert said and said[-1].endswith("100%") and len(said) <= 11
     want = np.stack([(data.batch([k])[0][0, 3:11] * 255).round().astype(np.uint8) for k in range(3)])
     assert np.array_equal(heat, want)
 
