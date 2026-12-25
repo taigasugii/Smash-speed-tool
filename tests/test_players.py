@@ -248,3 +248,25 @@ def test_foot_noise_is_larger_for_the_far_player():
     near = foot_noise_m(_box_track(cam, t, [pts[0]]), cam)[0]
     far = foot_noise_m(_box_track(cam, t, [pts[-1]]), cam)[0]
     assert far > near
+
+
+def test_fill_gaps_interpolates_only_short_gaps():
+    """M6：選んだ点の間の抜けを補う（``_fill_gaps``）。``max_gap_s`` より長い抜けは補わず、補った行に印を付ける。"""
+    from smash_speed.players import _fill_gaps
+
+    cols = ["x", "y", "u", "v", "x0", "y0", "x1", "y1"]
+    frames = np.arange(60)
+    frame_t = pd.Series(frames / FPS, index=frames)
+    f = frames[np.r_[0:10, 20:30, 50:60]]     # 10 コマ（0.33 秒）と 20 コマ（0.67 秒）の抜け
+    track = pd.DataFrame({"frame": f, "t": f / FPS, "score": 0.9})
+    for i, c in enumerate(cols):
+        track[c] = f * 2.0 + i
+    out = _fill_gaps(track.sample(frac=1.0, random_state=0), frame_t, PlayerOptions())
+    assert out["frame"].tolist() == list(range(30)) + list(range(50, 60))
+    assert out.index.tolist() == list(range(len(out)))
+    filled = out[out["interpolated"]]
+    assert filled["frame"].tolist() == list(range(10, 20))
+    assert filled["score"].isna().all() and not out.loc[~out["interpolated"], "score"].isna().any()
+    # 前後の位置から直線で補う
+    for i, c in enumerate(cols):
+        assert np.allclose(out[c], out["frame"] * 2.0 + i)
