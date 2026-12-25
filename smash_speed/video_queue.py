@@ -178,8 +178,11 @@ def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:
     return [item_for(p, out_root) for p in sorted(vids, key=lambda p: (p.stat().st_mtime, p.name))]
 
 
-DRILL_FRAMES_PER_S = 30.0    # 基礎打ちの解析が 1 秒に進むコマ数の目安（今の検出。4K 30fps の IMG_5287 で 42）
-DRILL_MODEL_FRAMES_PER_S = 15.0    # 学習したモデルで探すとき（IMG_5287・5289 の 4K 30fps で 15〜19）
+# 基礎打ちの解析が 1 秒に進むコマ数の目安（人を探す時間も入れて、4K 30fps の IMG_5287 で、今の検出 24・学習したモデル 20）
+DRILL_FRAMES_PER_S = 24.0
+DRILL_MODEL_FRAMES_PER_S = 20.0
+DRILL_PEOPLE_FRAMES_PER_S = 56.0    # そのうち人を探す分（``drill_detect.json`` の時間には入っていない）
+DRILL_SIDES = "drill_sides.json"    # 人を探した解析にある（``drill.SIDES_INFO_FILE``）
 SHOTS_FRAMES_PER_S = 12.0    # ショットの一覧（動画の長さの約 2.5 倍。docs/speed.md）
 MIN_FRAMES_TO_LEARN = 3000   # これより短い動画の速さは、準備の時間が混ざるので使わない
 
@@ -196,6 +199,8 @@ def drill_speed(out_root: Path, model: bool = False) -> float:
             n, s = float(j["n_frames"]), float(j["elapsed_s"])
             if (j.get("detector") == "tracknet") != model:
                 continue
+            if p.with_name(DRILL_SIDES).exists():
+                s += n / DRILL_PEOPLE_FRAMES_PER_S
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if n >= MIN_FRAMES_TO_LEARN and s > 0:
