@@ -17,7 +17,7 @@
   ``react_mps`` を上回り続けていた始めまで戻って時刻にする（``react_factor``。S3）。
 - **移動**：相手が打ってから自分が打つまでの移動距離と最高の速さ（``movement`` と同じならし方。足元の揺れが床の上で
   大きい奥の選手（``players.foot_noise_m``）ほど最高の速さを強くならす。K3）。ならしで削れた山の分は
-  ``peak_restore`` で戻す（S1）。
+  ``peak_restore`` で戻す（S1）。移動距離は、ならしで窓の両端が内側へ寄った分を ``_end_gain`` で足す（S5）。
 - **準備の時間**：打つ所（打った時の足元）から ``arrive_m`` 以内に着いてから打つまで [s]。
 - **戻り**：打った時の足元から、そのラリーでいちばん長くいた所（``base``。ラリーの間の足元の中央値）までの距離と、
   次に相手が打つまでに ``recover_m`` 以内へ戻るのにかかった時間 [s]（戻れなければ空欄）。
@@ -110,6 +110,11 @@ class FootworkOptions:
     # ``react_mps`` を超えて打つ所へ向かう最初のコマを探す。0 で使わない
     react_refine_sigma_s: float = 0.03
     react_refine_max_s: float = 0.1
+    # 移動距離の窓の端の戻し（S5）：ならした位置（標準偏差 σ = ``dist_sigma_s``）は、窓の端（相手が打った所・打つ所）の
+    # 曲がり角で内側へ σ²/2 × 加速度ほど寄り、1 本ごとの移動距離が 0.16〜0.24 m 短く出る。端の位置をその
+    # ``dist_end_k`` 倍だけ戻した分のうち、動きの向きに沿って道のりを延ばす分を足す。0 で使わない
+    dist_end_k: float = 0.8
+    dist_end_dir_s: float = 0.15     # 端の動きの向きを見る長さ [s]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -213,6 +218,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
         tr = pd.DataFrame({"t": t, "x": s["x"].to_numpy(float), "y": s["y"].to_numpy(float),
                            "speed": s["speed"].to_numpy(float), "peak_speed": s["peak_speed"].to_numpy(float),
                            "peak_sigma_s": s["peak_sigma_s"].to_numpy(float),
+                           "dist_sigma_s": s["dist_sigma_s"].to_numpy(float),
                            "segment": s["segment"].to_numpy(int), "lift": lift, "jump_lift": jlift,
                            "jump_depth": jdepth})
         # 動き出しは弱くならした位置の速度で見る（強くならすと動き出しが 0.1 秒ほど早く出る）
@@ -231,6 +237,9 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                 px[k] = _smooth(fixed["x"].to_numpy(float)[k], fps, mo2.median_s, o.react_refine_sigma_s)
                 py[k] = _smooth(fixed["y"].to_numpy(float)[k], fps, mo2.median_s, o.react_refine_sigma_s)
             tr["vx_fine"], tr["vy_fine"] = _velocity(tr.assign(x=px, y=py))
+        # ならした位置の加速度（移動距離の窓の端の戻しに使う。S5）
+        vx, vy = _velocity(tr)
+        tr["ax"], tr["ay"] = _velocity(tr.assign(x=vx, y=vy))
         # 区間ごとの位置の揺れ（動き出しの確かめに使う。S3）
         tr["jitter_m"] = np.nan
         for _, idx in tr.groupby("segment").groups.items():
@@ -296,6 +305,39 @@ def _distance(w: pd.DataFrame) -> float:
         if len(s) > 1:
             total += float(np.hypot(np.diff(s["x"].to_numpy(float)), np.diff(s["y"].to_numpy(float))).sum())
     return total
+
+
+def _end_gain(tr: pd.DataFrame, w: pd.DataFrame, t1: float, o: FootworkOptions) -> float:
+    """窓 ``w``（打つ時刻 ``t1`` まで）の両端で、ならしで内側へ寄った分の道のり [m]（S5）。
+
+    ガウスでならした位置は、もとの位置から σ²/2 × 加速度ほどずれる。端の位置をその ``dist_end_k`` 倍だけ戻し、
+    戻した分のうち窓の外へ道のりを延ばす向き（始めは動きと逆、終わりは動きの向き）の成分だけを足す。
+    打つ前後に高く浮いた本の終わりの端（跳んだ所で足元が飛ぶ）、ならしていない位置（``truth_track``）は戻さない。
+    """
+    if o.dist_end_k <= 0 or len(w) < 2 or "ax" not in w or "dist_sigma_s" not in w:
+        return 0.0
+    t = w["t"].to_numpy(float)
+    xy = w[["x", "y"]].to_numpy(float)
+    seg = w["segment"].to_numpy(int)
+    shift = -o.dist_end_k * (w["dist_sigma_s"].to_numpy(float) ** 2 / 2)[:, None] * w[["ax", "ay"]].to_numpy(float)
+    jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
+    jumped = bool(np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m)
+    gain = 0.0
+    for end in (0, -1):
+        if end == -1 and jumped:
+            continue
+        e = shift[end]
+        if end == 0:
+            j = min(int(np.searchsorted(t, t[0] + o.dist_end_dir_s)), len(t) - 1)
+            u, sgn = xy[j] - xy[0], -1.0
+        else:
+            j = int(np.searchsorted(t, t[-1] - o.dist_end_dir_s))
+            u, sgn = xy[-1] - xy[j], 1.0
+        n = float(np.hypot(*u))
+        if seg[j] != seg[end] or n <= 1e-6 or not np.isfinite(e).all():
+            continue
+        gain += max(0.0, sgn * float(e @ u) / n)
+    return gain
 
 
 def _r(v: Any, nd: int = 3) -> float | None:
@@ -463,7 +505,7 @@ def shot_footwork(tr: pd.DataFrame, t_hit: float, t_prev: float | None, t_next: 
     t0 = t_prev if t_prev is not None else t_hit - o.no_prev_s
     react = reaction_time(tr, t_prev, t_hit, target, o) if t_prev is not None and target is not None else None
     w = _window(tr, t0, t_hit)
-    dist = _distance(w) if len(w) > 1 else None
+    dist = _distance(w) + _end_gain(tr, w, t_hit, o) if len(w) > 1 else None
     peak = peak_restore(tr, t0, t_hit, o)
     prep = None
     if target is not None and len(w):
