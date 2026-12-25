@@ -8,6 +8,8 @@ App.views.fastest = {
   editing: null,
   moved: false,            // ② で動かした後、まだ「この位置で決定」を押していない
   unsaved() { return !!this.editing && this.moved; },
+  /** スマッシュらしいのに、まだ詳しく解析していない候補。 */
+  rest() { return this.cands.filter((c) => c.status === "ok" && (c.smash_like || c.too_fast) && !c.result); },
 
   async render(el) {
     if (!requireVideo(el) || !requireCalib(el)) return;
@@ -67,6 +69,16 @@ App.views.fastest = {
     // 95% の範囲が広い（初速の 4 割より広い）結果は、たまたま大きく出ただけのことがある
     const isWide = (R) => resultDoubt(R) === "wide";
     const sure = top && isWide(top.result) ? done.find((c) => !isWide(c.result)) : null;
+    // 解析していない候補のうち、だいたいの初速の誤差（±30% ほど）を見ると 1 位に届くかもしれないもの
+    const rest = this.rest(), best = sure || top;
+    const reach = rest.filter((c) => !best || c.too_fast || (c.rough_kmh ?? 0) * 1.3 >= best.result.kmh), toAdd = reach.filter((c) => !c.selected);
+    const nDone = this.cands.filter((c) => c.result).length;
+    const restText = !rest.length ? "スマッシュらしい候補は、すべて解析しました。"
+      : `スマッシュらしい候補があと <b>${rest.length} 個</b>、まだ解析していません。`
+        + (!reach.length ? "だいたいの初速の誤差を見ても、1 位に届きそうなものはありません。調べたいものがあれば、下の一覧で「詳しく解析する」に印を付けてください。"
+          : `そのうち ${reach.length} 個は、1 位より速いかもしれません。`
+            + (toAdd.length ? `<div class="row" style="margin-top:8px"><button class="btn sm" id="more">その ${toAdd.length} 個に印を付ける</button><span class="muted small">付けた後、下の「③」を押すと解析します。1 個ずつ選ぶときは、下の一覧で「詳しく解析する」に印を付けます。</span></div>`
+              : "もう印が付いているので、下の「③」を押すと解析します。"));
     const card = h(`<div class="card"><h2>③ 詳しく解析した結果（速い順）</h2>
       ${top ? `<div class="hero-num" style="margin:8px 0 12px"><span class="muted small">いちばん速いスマッシュ</span>
         <div style="font-size:30px;font-weight:800">${fmt(top.result.kmh, 1)} <span style="font-size:16px">km/h</span>
@@ -80,18 +92,27 @@ App.views.fastest = {
       ${top && done[1] && overlap(top.result, done[1].result) ? `<div class="callout warn" style="margin-top:10px">1 位と 2 位は、<b>差が誤差の範囲内</b>で、どちらが速いかははっきりしません（${fmt(top.t_onset, 2)} 秒と ${fmt(done[1].t_onset, 2)} 秒）。</div>` : ""}
       ${odd.length ? `<div class="callout bad" style="margin-top:10px"><b>ありえない速さになった候補（順位から外しました）</b>：${odd.map((c) => `${fmt(c.t_onset, 2)} 秒（${fmt(c.result.kmh, 0)} km/h）`).join("、")}。
         打つ人の足元・着地点がずれているか、使えたコマが少ない可能性があります。下の一覧の「確認する」で見直してから、もう一度 ③ を押してください。</div>` : ""}
+      <div class="callout" id="rest" style="margin-top:10px">${top ? `この順位は、<b>詳しく解析した ${nDone} 個の中</b>でのものです。` : ""}${restText}</div>
       ${failed.length ? `<p class="muted small" style="margin:8px 0 0">解析できなかった候補 ${failed.length} 個：${failed.map((c) => `${fmt(c.t_onset, 2)} 秒（${esc(c.result.error)}）`).join("、")}</p>` : ""}</div>`);
     const tb = $("tbody", card);
     done.forEach((c, k) => {
       const R = c.result, q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
       const ci = R.ci_low_kmh != null && Number.isFinite(R.ci_low_kmh) ? `${fmt(R.ci_low_kmh, 0)}–${fmt(R.ci_high_kmh, 0)}` : "—";
       const tr = h(`<tr><td><b>${k + 1}</b></td><td>${c.thumb_path ? `<img src="${fileUrl(c.thumb_path)}" style="width:120px;border-radius:6px;display:block">` : ""}</td>
-        <td>${fmt(c.t_onset, 2)} s</td><td class="r"><b>${fmt(R.kmh, 1)}</b></td><td class="r">${ci}${isWide(R) ? '<br><span class="badge warn">幅が広い</span>' : ""}</td><td class="r">${R.n_frames ?? "—"}</td>
+        <td style="white-space:nowrap">${fmt(c.t_onset, 2)} 秒</td><td class="r"><b>${fmt(R.kmh, 1)}</b></td><td class="r">${ci}${isWide(R) ? '<br><span class="badge warn">幅が広い</span>' : ""}</td><td class="r">${R.n_frames ?? "—"}</td>
         <td class="r"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td>${R.confirmed ? '<span class="badge ok">確認済み</span>' : '<span class="badge warn">推定のまま</span>'}</td>
         <td><button class="btn sm">詳しく見る</button></td></tr>`);
       $("button", tr).onclick = () => go("result", { dir: R.dir });
       tb.appendChild(tr);
     });
+    if ($("#more", card)) $("#more", card).onclick = async () => {
+      const r = await api.post("/api/batch/update", { updates: toAdd.map((c) => ({ id: c.id, selected: true })) });
+      if (!r.ok) return toast(r.error, "bad");
+      toast(`${toAdd.length} 個に印を付けました。下の「③」を押すと解析します`, "ok");
+      await go("fastest");
+      await Promise.all($$("#content img").map((i) => i.decode().catch(() => {})));      // 写真が出そろうまで、ボタンの位置が決まらない
+      if (App.current === "fastest" && $("#run")) $("#run").scrollIntoView({ block: "center" });
+    };
     stackOnPhone($("table", card));
     el.appendChild(card);
   },
@@ -103,10 +124,13 @@ App.views.fastest = {
     const card = h(`<div class="card"><div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
         <h2 style="margin:0;flex:1">① 見つかった候補（だいたいの初速が速い順）</h2>
         <div class="seg" id="flt"><button data-v="smash">スマッシュらしいもの</button><button data-v="ok">軌道が見つかったもの</button><button data-v="all">すべての打球音</button></div></div>
-      <p class="desc">「詳しく解析する」に印をつけた候補だけを ③ で解析します。<b>確認する</b>を押すと、打つ人の足元と着地点を動画の上で確かめて直せます。</p>
+      <p class="desc">「詳しく解析する」に印をつけた候補だけを ③ で解析します。<b>確認する</b>を押すと、打つ人の足元と着地点を動画の上で確かめて直せます。
+        ${this.cands.some((c) => c.too_fast) ? "だいたいの初速が「？」のものは、本当に速い球か、見つけ間違いかを ③ で確かめます。" : ""}</p>
+      <p class="desc">見たいスマッシュがここにないときは、上を「軌道が見つかったもの」に切り替えて印を付けます。それでもないときは、<button class="btn sm" id="byhand">スマッシュを選ぶ</button> で動画の中の場所を決めて、1 本だけ解析できます。</p>
       <div style="overflow:auto"><table class="tbl"><thead><tr><th>詳しく<br>解析する</th><th></th><th>時刻</th><th class="r">だいたいの<br>初速 km/h</th><th>状態</th><th></th></tr></thead><tbody></tbody></table></div>
       <div class="row" style="margin-top:14px;flex-wrap:wrap"><button class="btn primary big" id="run"></button><button class="btn sm" id="again">済んだものもやり直す</button>
-        <span class="muted small"><span id="eta"></span>打つ人・着地点を確認していない候補は、推定値のまま解析します。</span></div></div>`);
+        <span class="muted small"><span id="eta"></span><span id="off"></span>打つ人・着地点を確認していない候補は、推定値のまま解析します。</span></div></div>`);
+    $("#byhand", card).onclick = () => go("clip");
     $$("#flt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.filter); b.onclick = () => { this.filter = b.dataset.v; go("fastest"); }; });
     // 印を付けたときは、画面を作り直さずに本数だけ直す
     const count = () => {
@@ -115,6 +139,8 @@ App.views.fastest = {
       $("#run", card).textContent = n || !old ? `③ 選んだ ${n} 個を詳しく解析する` : "③ 選んだ候補はどれも解析済みです";
       $("#again", card).classList.toggle("hidden", !old);
       $("#eta", card).textContent = (n ? `目安 ${minutesText(n * 20 / 60)}。` : "") + (n && old ? `ほかの ${old} 個は解析済みです。` : "");
+      const off = this.rest().filter((c) => !c.selected).length;
+      $("#off", card).textContent = off ? `印のないスマッシュらしい候補 ${off} 個は、解析しません。` : "";
     };
     count();
     const tb = $("tbody", card);
@@ -129,7 +155,7 @@ App.views.fastest = {
           c.doubtful ? `<div class="muted small">${esc(c.note)}</div>` : ""].join(" ");
       const tr = h(`<tr><td><input type="checkbox" ${c.selected ? "checked" : ""} ${c.status === "ok" ? "" : "disabled"}></td>
         <td>${c.thumb_path ? `<img src="${fileUrl(c.thumb_path)}" style="width:160px;border-radius:6px;display:block">` : ""}</td>
-        <td>${fmt(c.t_onset, 2)} s</td><td class="r"><b>${c.too_fast ? "？" : c.rough_kmh != null ? fmt(c.rough_kmh, 0) : "—"}</b></td><td>${st}</td>
+        <td style="white-space:nowrap">${fmt(c.t_onset, 2)} 秒</td><td class="r"><b>${c.too_fast ? "？" : c.rough_kmh != null ? fmt(c.rough_kmh, 0) : "—"}</b></td><td>${st}</td>
         <td>${c.status === "ok" ? `<button class="btn sm ${this.editing === c.id ? "primary" : ""}">確認する</button>` : ""}</td></tr>`);
       $("input", tr).onchange = async (e) => { await api.post("/api/batch/update", { id: c.id, selected: e.target.checked }); c.selected = e.target.checked; count(); };
       const btn = $("button", tr);

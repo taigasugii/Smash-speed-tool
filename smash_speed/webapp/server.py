@@ -1680,6 +1680,7 @@ def _fastest_status() -> dict[str, Any]:
         return {"done": False}
     kmh = [v for v in kmh if v <= MAX_PLAUSIBLE_KMH]
     return {"done": bool(kmh), "n_candidates": sum(bool(c.get("smash_like") or c.get("too_fast")) for c in cands), "n_done": len(kmh), "best_kmh": max(kmh, default=None),
+            "n_rest": sum(c.get("status") == "ok" and bool(c.get("smash_like") or c.get("too_fast")) and not c.get("result") for c in cands),
             "runs": [{k: r.get(k) for k in ("kmh", "ci_low_kmh", "ci_high_kmh", "same_low_kmh", "same_high_kmh")} for r in done]}
 
 

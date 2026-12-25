@@ -277,3 +277,11 @@ def test_a_finished_video_is_shown_when_coming_back_from_another_screen():
     assert "scrollIntoView" in js["core.js"].split("finished(okk, view", 1)[1].split("\n  },", 1)[0]
     for name, spot in (("drill.js", "hlopen"), ("shots.js", "xopen"), ("shots.js", "hopen"), ("views.js", "hs-hlopen")):
         assert re.search(rf'Task\.finished\(okk, "\w+", "\w+", "#{spot}"\)', js[name]) and f'id="{spot}"' in js[name], (name, spot)
+
+
+def test_the_fastest_ranking_says_what_was_not_analyzed():
+    """順位は詳しく解析したものの中だけ。残りの数・1 位より速いかもしれない数と、手で足す方法を画面に書く。"""
+    js = _js("fastest.js")
+    assert "個の中</b>でのものです" in js and "まだ解析していません" in js and "個に印を付ける" in js
+    assert "c.too_fast || (c.rough_kmh ?? 0) * 1.3 >= best.result.kmh" in js      # だいたいの初速の誤差（±30% ほど）を見る
+    assert 'id="byhand"' in js and 'go("clip")' in js and "F.n_rest" in _js("views.js")
