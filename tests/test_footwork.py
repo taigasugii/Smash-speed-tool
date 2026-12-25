@@ -234,6 +234,42 @@ def test_reaction_time_is_not_early_on_jittery_synthetic_players():
     assert calm["reaction_s"] == synthetic_benchmark(n_sessions=1, n_rallies=4, noise_scale=0.0, o=before)["reaction_s"]
 
 
+def test_reaction_time_refined_with_less_smoothed_speed():
+    """S4：ならした速さが 2 コマ早く 1 m/s を超えても、弱くならした速さで本当に超えたコマまで詰める（``react_refine_max_s`` まで）。"""
+    import pytest
+
+    from smash_speed.footwork import reaction_time
+
+    o = FootworkOptions()
+    target = np.array([3.0, 0.0])
+    k = np.arange(90)
+    # ならした速さは 1.3 秒から、弱くならした速さは 1.366 秒から 1 m/s を超える
+    tr = _react_track(np.where(k >= 39, 2.0, 0.0)).assign(vx_fine=np.where(k >= 41, 2.0, 0.0), vy_fine=0.0)
+    assert reaction_time(tr, 1.0, 2.5, target, o) == pytest.approx(0.3 + 2 / FPS, abs=1e-6)
+    # 詰めるのは react_refine_max_s（0.1 秒 = 3 コマ）まで。その中で超えなければ、見つけた時刻のまま
+    late = tr.assign(vx_fine=np.where(k >= 45, 2.0, 0.0))
+    assert reaction_time(late, 1.0, 2.5, target, o) == pytest.approx(0.3, abs=1e-6)
+    # 打つ所と逆へ向かう弱くならした速さは数えない
+    away = tr.assign(vx_fine=np.where(k >= 41, 2.0, np.where(k >= 39, -2.0, 0.0)))
+    assert reaction_time(away, 1.0, 2.5, target, o) == pytest.approx(0.3 + 2 / FPS, abs=1e-6)
+    # 使わない設定・弱くならした速さがない（古い形）なら前のとおり
+    assert reaction_time(tr, 1.0, 2.5, target, FootworkOptions(react_refine_max_s=0.0)) == pytest.approx(0.3, abs=1e-6)
+    assert reaction_time(tr.drop(columns=["vx_fine", "vy_fine"]), 1.0, 2.5, target, o) == pytest.approx(0.3, abs=1e-6)
+
+
+def test_reaction_time_not_early_on_clean_lunge():
+    """S4：揺れのない枠で、最小躍度の踏み込みの動き出しが、正解（ならさない足元）より 1 コマを超えて早く出ない。"""
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": _lunge([2.0, -1.0], [4.5, 1.5], 1.25, 0.9)}
+    cam = rally_camera(CFG)
+    target = np.array([4.5, 1.5])
+    truth = shot_footwork(truth_track(T, feet["o"]), 2.6, 1.0, None, target)["reaction_s"]
+    after = shot_footwork(player_tracks(_quiet(feet, camera=cam), cam)[("o", 0)], 2.6, 1.0, None, target)["reaction_s"]
+    o = FootworkOptions(react_refine_max_s=0.0)
+    before = shot_footwork(player_tracks(_quiet(feet, camera=cam), cam, o=o)[("o", 0)], 2.6, 1.0, None, target, o)["reaction_s"]
+    assert before < truth - 1.5 / FPS        # 詰めないと 2 コマほど早い
+    assert abs(after - truth) <= 1.01 / FPS, (truth, before, after)
+
+
 def _lunge(a, b, t0, dur):
     """``t0`` から ``dur`` 秒かけて ``a`` → ``b`` へ最小躍度で動く足元（本当の最高の速さは 1.875 × 距離 ÷ 長さ）。"""
     k = np.clip((T - t0) / dur, 0, 1)

@@ -105,6 +105,11 @@ class FootworkOptions:
     # 合成の揺れ 2〜3 倍（0.05〜0.14 m）で、揺れの速さの山を動き出しとして 0.1〜0.15 秒早く出していた
     react_jitter_ref_m: float = 0.04
     react_max_factor: float = 2.0
+    # 動き出しの時刻の詰め（S4）：ならした速さ（``peak_smooth_s``）は動き出しの前へ広がり、1 m/s を 1〜2 コマ早く超える。
+    # 見つけた時刻から ``react_refine_max_s`` まで後ろへ、弱くならした位置（標準偏差 ``react_refine_sigma_s``）の速さが
+    # ``react_mps`` を超えて打つ所へ向かう最初のコマを探す。0 で使わない
+    react_refine_sigma_s: float = 0.03
+    react_refine_max_s: float = 0.1
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -219,6 +224,13 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             px[k] = _smooth(fixed["x"].to_numpy(float)[k], fps, mo2.median_s, mo2.peak_smooth_s)
             py[k] = _smooth(fixed["y"].to_numpy(float)[k], fps, mo2.median_s, mo2.peak_smooth_s)
         tr["vx"], tr["vy"] = _velocity(tr.assign(x=px, y=py))
+        # 動き出しの時刻の詰めに使う、弱くならした位置の速度（S4）
+        if o.react_refine_sigma_s > 0:
+            for _, idx in tr.groupby("segment").groups.items():
+                k = np.asarray(idx)
+                px[k] = _smooth(fixed["x"].to_numpy(float)[k], fps, mo2.median_s, o.react_refine_sigma_s)
+                py[k] = _smooth(fixed["y"].to_numpy(float)[k], fps, mo2.median_s, o.react_refine_sigma_s)
+            tr["vx_fine"], tr["vy_fine"] = _velocity(tr.assign(x=px, y=py))
         # 区間ごとの位置の揺れ（動き出しの確かめに使う。S3）
         tr["jitter_m"] = np.nan
         for _, idx in tr.groupby("segment").groups.items():
@@ -389,8 +401,27 @@ def reaction_time(tr: pd.DataFrame, t_prev: float, t_hit: float, target: np.ndar
             while k > 0 and ok[k - 1]:
                 k -= 1
             # 探す範囲の始め（相手が打つ ``react_lead_s`` 前）から動いていたら、前の動きの続きで、動き出しは分からない
-            return None if k == 0 else float(t[k] - t_prev)
+            if k == 0:
+                return None
+            return float(_refine_onset(w, k, d, dist, o) - t_prev)
     return None
+
+
+def _refine_onset(w: pd.DataFrame, k: int, d: np.ndarray, dist: np.ndarray, o: FootworkOptions) -> float:
+    """見つけた動き出し（``w`` の k 番目のコマ）を、弱くならした速さが ``react_mps`` を超えて打つ所へ向かう
+    最初のコマまで後ろへ詰めた時刻（``react_refine_max_s`` まで。S4）。弱くならした速さがなければそのまま。"""
+    t = w["t"].to_numpy(float)
+    if o.react_refine_max_s <= 0 or "vx_fine" not in w:
+        return float(t[k])
+    v = w[["vx_fine", "vy_fine"]].to_numpy(float)
+    sp = np.hypot(*v.T)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cos = (v * d).sum(axis=1) / (sp * dist)
+    ok = (sp >= o.react_mps) & (np.nan_to_num(cos) >= o.toward_cos)
+    j = k
+    while j < len(t) - 1 and not ok[j] and t[j + 1] - t[k] <= o.react_refine_max_s + 1e-9:
+        j += 1
+    return float(t[j]) if ok[j] else float(t[k])
 
 
 def react_factor(w: pd.DataFrame, o: FootworkOptions) -> float:
