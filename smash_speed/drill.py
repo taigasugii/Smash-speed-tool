@@ -746,6 +746,10 @@ class SegmentOptions:
     blank_factor: float = 1.3
     blank_gap_factor: float = 2.0  # 見えない間で区切るのは、打球の間も ``tempo`` のこの倍より長いときだけ（相手が画面の外で打つ間は見えない）
     same_side_factor: float = 1.0
+    # 「同じ人が続けて打った」は、間の相手の打球を 1 本見落としただけのことが多い（合成のこの理由の余分な区切り 58 か所のうち 46 か所）。間が ``tempo`` の
+    # この倍より短く、シャトルが床の近く（``floor`` の高さより画像の高さのこの割合だけ上）まで落ちていなければ、区切らずに見落としとみなす
+    same_miss_factor: float = 2.5   # 0 なら、いつも区切る
+    same_low_margin: float = 0.1
     edge_frac: float = 0.03         # 画面の端とみなす幅（画像の幅・高さに対する割合）
     # シャトルが床の近くまで落ちた所で区切る：打球の間の中でいちばん下に写った高さが、短い間（``tempo`` 以下。ほぼ打ち合いの中）の
     # この割合の位置より下で、間が ``tempo`` の ``floor_gap_factor`` 倍より長いとき（0 なら使わない）
@@ -813,7 +817,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     - 間が ``hard_gap_s`` より長い（``gap``）
     - 間が ``max_gap_s`` より長く、その間シャトルがあまり見えていない（``gap``）
     - 間がふだんより長く、その間シャトルが ``blank_s`` より長く続けて見えない（``blank``。落ちて拾い、球を出し直した）
-    - 同じ人が続けて打ったと出て（G3 の打った側）、間が ``same_side_gap_s`` より長い（``same_side``）
+    - 同じ人が続けて打ったと出て（G3 の打った側）、間が ``same_side_gap_s`` より長い（``same_side``。ただし間がふだんの 2 つ分ほどで、
+      シャトルが高いままなら、相手の打球の見落としとみて区切らない）
     - 間がふだんより長く、その間シャトルがふだんより低い所（床の近く）まで落ちた（``floor``）
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
     区切った後、打ち合いの端にある「シャトルが動いていない打球音」（``_silent_sound``）は打ち合いに入れない（それだけの打ち合いは消える）。
@@ -872,7 +877,9 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
                 reason = "blank"
         elif gap > max_gap:
             reason = "gap"
-        if not reason and a.side and a.side == b.side and gap > same_gap:
+        missed = (gap < o.same_miss_factor * tempo and low is not None and np.isfinite(floor_y)
+                  and low < floor_y - o.same_low_margin * height)
+        if not reason and a.side and a.side == b.side and gap > same_gap and not missed:
             reason = "same_side"
         if not reason and low is not None and low > floor_y and gap > o.floor_gap_factor * tempo:
             reason = "floor"
@@ -1019,12 +1026,13 @@ class TempoRepair:
     既定値は合成（G1）の 4 種類 × 2 場面 × 乱数 0・1・2 で選び、乱数 3・4・7 で確かめた。実動画 4 本の正解の区間のまとめが
     悪くならないものだけから選んだ（打った側の誤りが多い実動画では、``same_side_factor`` 1.6 や ``miss_factor_alt`` 2.1 は
     テンポの差を広げた。1.8 と 2.0 は合成で同じだったので、実動画の前半の区間で差の小さい 2.0 にした）。JOURNAL 2026-12-23。
+    打球の見つけ方（G2f）と区切り方（N3）を直して側の誤りが減ったので、``same_side_factor`` は 1.6 に戻した（JOURNAL 2026-12-25）。
     """
 
     enabled: bool = True
     miss_factor: float = 0.0        # 間が ``m`` のこの倍以上なら、見落とした打球があるとみなし、``round(dt / m)`` 個の間に分ける（0 なら使わない）
     miss_factor_alt: float = 2.3    # 短い間と長い間が交互の練習（長い間は ``m`` の 2 倍近くある）で使う倍
-    same_side_factor: float = 2.0   # 間の両端が同じ側の打球で、間が ``m`` のこの倍以上なら、見落としとみなして 2 つ以上に分ける（0 なら使わない）
+    same_side_factor: float = 1.6   # 間の両端が同じ側の打球で、間が ``m`` のこの倍以上なら、見落としとみなして 2 つ以上に分ける（0 なら使わない）
     extra_factor: float = 0.4       # 間が ``m`` のこの倍より短く、
     extra_sum: float = 1.2          # となりの間との和が ``m`` のこの倍以下なら、間の打球は見つけすぎとみなし、1 つの間にまとめる（0 なら使わない）
     n_iter: int = 3

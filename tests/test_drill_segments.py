@@ -66,6 +66,20 @@ def test_same_side_twice_after_a_pause_splits():
     assert seg.n_hits.tolist() == [3, 3] and seg.reason.iloc[0] == "same_side"
 
 
+def test_one_missed_hit_of_the_partner_does_not_split():
+    # 相手の打球を 1 本見落として同じ人が続いて見えても、間が 2 本分ほどでシャトルが高いままなら続いている。床の近くまで落ちれば区切る
+    t = np.r_[1.0 + 0.7 * np.arange(7), 5.2 + 1.4 + 0.7 * np.arange(6)]
+    sides = list("hohohoh") + list("hohoho")
+    det = _det(t[-1] + 1, [(0.9, t[-1] + 0.5)])
+    mid = det.timestamp.between(5.2, 6.6)
+    det.loc[mid, "y_px"] = 500.0
+    seg = split_streaks(_hits(t, sides), det, W, H)
+    assert seg.n_hits.tolist() == [13]
+    assert len(split_streaks(_hits(t, sides), det, W, H, SegmentOptions(same_miss_factor=0.0))) == 2
+    det.loc[mid, "y_px"] = 1000.0
+    assert split_streaks(_hits(t, sides), det, W, H).n_hits.tolist() == [7, 6]
+
+
 def test_end_kind_in_view_and_out_of_view():
     t = 1.0 + 0.6 * np.arange(4)
     det = _det(5.0, [(0.9, t[-1] + 0.8)])
