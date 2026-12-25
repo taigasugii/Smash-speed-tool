@@ -12,9 +12,10 @@
 3. ショットの種類の割合（横の棒）と、種類ごとの本数・平均と最高の初速の表（打った側ごとにも）
 4. ラリーの長さ（本数）の分布（棒）
 5. 着地点の分布図（``rally_stats.landing_svg``）
-6. 選手の動き（選手の位置も出したときだけ。``movement`` の移動距離・速さの表と、いた場所の分布図）
-7. ダブルス（1 側に 2 人の選手がいたときだけ。``doubles`` の選手ごとの本数・陣形・ローテーション・落とされた所）
-8. 速いショット 10 本と、ラリーの一覧の表
+6. 打った人ごとの配球と、何のあとに何を打つか（``shot_patterns``。本数が足りるときだけ）
+7. 選手の動き（選手の位置も出したときだけ。``movement`` の移動距離・速さの表と、いた場所の分布図）
+8. ダブルス（1 側に 2 人の選手がいたときだけ。``doubles`` の選手ごとの本数・陣形・ローテーション・落とされた所）
+9. 速いショット 10 本と、ラリーの一覧の表
 
 基礎打ちの出力先（``drill``）には、``build_drill_report`` で「基礎打ち」の節のレポートを書く（G5）。
 
@@ -32,8 +33,11 @@ from typing import Any
 import numpy as np
 
 from smash_speed.movement import MOVEMENT_SVG, load_movement
-from smash_speed.rally_stats import END_REASON_LABELS, landing_svg, landing_types, rally_stats
+from smash_speed.rally_stats import END_REASON_LABELS, MAX_RUN_MPS, landing_svg, landing_types, rally_stats
+from smash_speed.session_change import consistency_section
+from smash_speed.shot_patterns import patterns_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
+from smash_speed.speed_range import reliable
 
 REPORT_FILE = "report.html"
 SHOT_LIST_FILE = "shot_list.json"   # shot_list.SHOT_LIST_FILE と同じ（読み込みの循環を避けて、ここにも書く）
@@ -133,9 +137,12 @@ def _span(info: dict[str, Any]) -> str:
 
 def movement_section(movement: dict[str, Any], svg: str = "") -> str:
     """選手の動きの節（``movement.json`` の中身と ``movement.svg``）。選手がいなければ空文字。"""
+    def mixed(p: dict[str, Any]) -> bool:
+        return (p.get("max_speed_mps") or 0) > MAX_RUN_MPS
+
     rows = [[SIDE_NAMES.get(p["side"], p["side"]) + (f"・{p['player'] + 1} 人目" if p["player"] else ""),
              _f(p["seconds"]), _f(p["distance_m"]), _f(p["distance_per_min_m"]),
-             _f(p.get("rally_mean_distance_m"), "{:.1f}"), _f(p["max_speed_mps"], "{:.1f}"),
+             _f(p.get("rally_mean_distance_m"), "{:.1f}"), _f(None if mixed(p) else p["max_speed_mps"], "{:.1f}"),
              _f(None if p["moving_share"] is None else 100 * p["moving_share"])]
             for p in movement.get("players", {}).values()]
     if not rows:
@@ -156,6 +163,8 @@ def movement_section(movement: dict[str, Any], svg: str = "") -> str:
     return ('<section><h2>選手の動き</h2>'
             + _table(["選手", "時間 秒", "移動距離 m", "1 分あたり m", "1 ラリーあたり m", "最高の速さ m/s",
                       "動いていた割合 %"], rows, {1, 2, 3, 4, 5, 6})
+            + ('<p class="note">最高の速さが「—」の人は、別の人の位置が混ざっているとみられます（人が出せない速さになった）。'
+               '移動距離も実際より長く出ています。</p>' if any(map(mixed, movement["players"].values())) else "")
             + (f'<div>{svg}</div>' if svg else "")
             + (f'<details><summary>いた場所の割合（ネットからの深さ）</summary>{zones}</details>' if zones else "")
             + '<p class="note">足元の位置をならしてから測った目安です（揺れを強くならすほど短く出ます）。'
@@ -234,7 +243,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
                         f"作成 {datetime.now().strftime('%Y-%m-%d %H:%M')}",
                         info.get("calib_note")) if x]
 
-    fastest = max((s for s in shots if s.speed_kmh is not None), key=lambda s: s.speed_kmh, default=None)
+    fastest = max(reliable(shots), key=lambda s: s.speed_kmh, default=None)
     rs, sec = st["rally_shots"], st["rally_seconds"]
     tiles = [("ラリー", f"{st['n_rallies']}", f"最長 {_f(rs['max'])} 本" if rs["n"] else ""),
              ("ショット", f"{st['n_shots']}", f"初速が出たもの {st['n_shots_with_speed']} 本"),
@@ -250,6 +259,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     share_bars = bars_html([(v["label"], v["share"] or 0.0, f"{v['n']} 本（{100 * (v['share'] or 0):.0f}%）")
                           for _, v in known])
     unknown = types.get("unknown", {}).get("n", 0)
+    n_low = sum(v.get("n_low_confidence", 0) for _, v in known)
     speed_rows = [[v["label"], str(v["n"]), _f(v["mean_kmh"]), _f(v["max_kmh"])] for _, v in known]
     side_rows = []
     for side in ("h", "o"):
@@ -265,7 +275,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     wins = "、".join(f"{SIDE_NAMES[k]} {n}" for k, n in sorted(st["points_won"].items()))
 
     land = "".join(f"<div>{landing_svg(shots, court, columns=1, types=[k])}</div>" for k in landing_types(shots))
-    top10 = sorted((s for s in shots if s.speed_kmh is not None), key=lambda s: -s.speed_kmh)[:10]
+    top10 = sorted(reliable(shots), key=lambda s: -s.speed_kmh)[:10]
     top_rows = [[f"{s.t_hit_s:.2f}", SHOT_TYPE_LABELS[s.shot_type], _f(s.speed_kmh),
                  f"{s.rally_id or '—'}・{s.index_in_rally or '—'}", SIDE_NAMES.get(s.side, s.side)] for s in top10]
     rally_rows = [[str(r.rally_id), f"{r.t_start_s:.1f}", str(r.n_shots),
@@ -285,6 +295,8 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
         + (f'<details><summary>打った側ごと</summary>'
            + _table(["打った側", "種類", "本数", "平均 km/h", "最高 km/h"], side_rows, {2, 3, 4}) + '</details>'
            if side_rows else "")
+        + (f'<p class="note">初速の確かさが低いショット {n_low} 本は、平均と最高に入れていません（大きく外れた 1 本が最高になるのを防ぐため）。</p>'
+           if n_low else "")
         + '</section>',
     ]
     if hist_bars:
@@ -296,11 +308,15 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
                      + (f"ラリーの外の打球 {st['n_shots_outside_rallies']} 本（選手の動きから、ラリーの間に拾って返した・"
                         "となりのコートのシャトルとみなしたもの）は、ラリーに入れていません。"
                         if st["n_shots_outside_rallies"] else "") + '</p></section>')
+    consistency = consistency_section(shots, {"h": "h の側", "o": "o の側"})
+    if consistency:
+        parts.append(consistency)
     if land:
         parts.append('<section><h2>着地点</h2><div class="courts">' + land + '</div>'
                      + '<p class="note">コートを上から見た図（左が h の側、右が o の側）。点は 1 本ずつの着地点'
                        '（打ち返されたショットは、そのまま飛んだら落ちた所）。色が濃い区画ほど多く落ちています。</p>'
                        '</section>')
+    parts.append(patterns_section(shots, court, SIDE_NAMES))
     if movement:
         parts.append(movement_section(movement, movement_svg))
     if doubles:
@@ -372,7 +388,7 @@ def trend_svg(trend: list[dict[str, Any]], key: str, label: str, fmt: str = "{:.
     grid = "".join(f'<line x1="{L}" x2="{W - R}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="var(--grid)"/>'
                    f'<text x="{L - 6}" y="{Y(v) + 4:.1f}" text-anchor="end" font-size="14" fill="var(--muted)">'
                    f'{escape(fmt.format(v))}</text>' for v in np.linspace(lo + pad, hi - pad, 3))
-    xt = "".join(f'<text x="{X(m):.1f}" y="{H - 8}" text-anchor="middle" font-size="14" fill="var(--muted)">'
+    xt = "".join(f'<text x="{min(X(m), W - 22):.1f}" y="{H - 8}" text-anchor="middle" font-size="14" fill="var(--muted)">'
                  f'{m:.0f} 分</text>' for m in np.unique(np.round(np.linspace(0, x_max, 5))))
     return (f'<figure style="margin:0 0 10px"><figcaption class="note">{escape(label)}</figcaption>'
             f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="{escape(label)}">'
@@ -416,7 +432,7 @@ def drill_section(stats: dict[str, Any]) -> str:
             + '</section><section><h2>時間の中の変化</h2>'
             + "".join(f"<p>{escape(w)}。</p>" for w in words)
             + (charts or '<p class="note">短い動画なので、変化は出していません。</p>')
-            + '<p class="note">言葉は、はじめと終わりの 3 分の 1 ずつを比べたものです。</p></section>')
+            + '<p class="note">言葉は、続いた打ち合いを順に並べて、はじめと終わりの 3 分の 1 ずつを比べたものです。打ち合いごとの揺れで説明できる差は「変わった」と言いません。</p></section>')
 
 
 def build_drill_report(stats: dict[str, Any], title: str | None = None) -> str:
@@ -434,10 +450,20 @@ def build_drill_report(stats: dict[str, Any], title: str | None = None) -> str:
             f'<body><main>{"".join(parts)}</main></body></html>')
 
 
+def _with_summary_link(html: str, summary: Path) -> str:
+    """レポートの見出しの下に、同じフォルダに書いた 1 枚の練習まとめへのリンクを足す。"""
+    return html.replace("</header>", f'<p class="meta"><a href="{summary.name}">1 枚の練習まとめ（印刷用）</a></p></header>', 1)
+
+
 def write_drill_report(out_dir: str | Path, stats: dict[str, Any]) -> Path:
     """基礎打ちの出力先に ``report.html`` を書く。"""
     path = Path(out_dir) / REPORT_FILE
-    path.write_text(build_drill_report(stats), encoding="utf-8")
+    html = build_drill_report(stats)
+    from smash_speed.practice_summary import DRILL_STATS_FILE, write_summary
+
+    if (Path(out_dir) / DRILL_STATS_FILE).exists():
+        html = _with_summary_link(html, write_summary(out_dir, drill=True))
+    path.write_text(html, encoding="utf-8")
     return path
 
 
@@ -459,8 +485,12 @@ def write_report(out_dir: str | Path, court: dict[str, Any] | None = None, shots
     from smash_speed.doubles import load_doubles
 
     doubles = load_doubles(out_dir) if (info.get("players") or {}).get("doubles") else None
-    path.write_text(build_report(shots, rallies, info, court, movement=movement, movement_svg=svg, doubles=doubles),
-                    encoding="utf-8")
+    html = build_report(shots, rallies, info, court, movement=movement, movement_svg=svg, doubles=doubles)
+    from smash_speed.practice_summary import write_summary
+
+    if (out_dir / SHOTS_FILE).exists():
+        html = _with_summary_link(html, write_summary(out_dir, court))
+    path.write_text(html, encoding="utf-8")
     return path
 
 

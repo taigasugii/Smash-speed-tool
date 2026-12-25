@@ -75,6 +75,7 @@ def test_drill_opens_previous_analysis_and_changes_kind(web):
     assert abs(r["stats"]["tempo"]["median_s"] - 0.6) < 0.01
     page = client.get("/report/drill")
     assert page.status_code == 200 and "<h2>基礎打ち</h2>" in page.get_data(as_text=True)
+    assert "練習まとめ" in client.get("/report/drill_summary.html").get_data(as_text=True)
     # 練習の種類だけ変える（検出はし直さない）
     assert not client.post("/api/drill/kind", json={"kind": "tennis"}).get_json()["ok"]
     assert client.post("/api/drill/kind", json={"kind": "other"}).get_json()["kind"] == "other"

@@ -35,6 +35,7 @@ import argparse
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -214,8 +215,9 @@ def build_video(video: Path, out: Path, start_s: float | None = None, end_s: flo
     背景は区間から等間隔に選んだ ``N_BG`` コマの中央値。
     """
     from smash_speed.config import load_config
+    from smash_speed.detection.fast_read import read_into
     from smash_speed.train.agent_labels import _video_path
-    from smash_speed.video_io import VideoReader, probe
+    from smash_speed.video_io import probe
 
     path = _video_path(str(video))
     meta = probe(path, None, load_config(None))
@@ -230,15 +232,12 @@ def build_video(video: Path, out: Path, start_s: float | None = None, end_s: flo
     frames = np.lib.format.open_memmap(out / "frames.npy", mode="w+", dtype=np.uint8,
                                        shape=(n_clips * seq_len, HEIGHT, WIDTH, 3))
     t0 = time.time()
-    k = 0
-    with VideoReader(meta) as reader:
-        for i, _, img in reader.iter_range(float(ts[i0]) - 1e-6, float(ts[i1]) + 1e-6):
-            frames[k] = _to_input(img)
-            k += 1
-            if k % 600 == 0:
-                progress(f"{k}/{n_frames} コマ（{time.time() - t0:.0f} 秒）")
+    k = read_into(meta, i0, i1, _to_input, frames,
+                  progress=lambda k: progress(f"{k}/{n_frames} コマ（{time.time() - t0:.0f} 秒）"))
     if k == 0:
         raise OSError(f"{path} を読めません")
+    if n_frames - k > max(5, 0.01 * n_frames):
+        progress(f"[注意] 動画の {ts[i0 + k]:.1f} 秒から先（{n_frames - k} コマ）を読めませんでした。そこの打球は見つかりません。")
     frames[k:] = frames[k - 1]   # 読めなかった分・割り切れない分は最後のコマで埋める
     frames.flush()
     bg_idx = np.unique(np.linspace(0, k - 1, N_BG).round().astype(int))
@@ -275,19 +274,33 @@ class ClipData:
     def __len__(self) -> int:
         return len(self.clips)
 
+    def _images(self, i: int) -> np.ndarray:
+        """背景と区間 ``i`` のコマ（0〜255 の float32）。"""
+        n = self.seq_len
+        return np.concatenate([self.bgs[self.clips[i, 0]][None], self.frames[i * n:(i + 1) * n]]).astype(np.float32)
+
+    @staticmethod
+    def _to_x(imgs: np.ndarray) -> np.ndarray:
+        x = np.clip(imgs / 255.0, 0, 1).transpose(0, 3, 1, 2).reshape(-1, HEIGHT, WIDTH)
+        return np.ascontiguousarray(x, np.float32)
+
+    def inputs(self, idx) -> np.ndarray:
+        """推論の入力だけ（``batch(idx)[0]`` と同じ値。正解の熱の地図は作らない）。"""
+        return np.stack([self._to_x(self._images(int(i))) for i in idx])
+
     def item(self, i: int, rng: np.random.Generator | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """区間 ``i`` の入力（27×288×512、0〜1）・熱の地図・数える所。``rng`` があれば左右反転・明るさを変える。"""
         n = self.seq_len
-        imgs = np.concatenate([self.bgs[self.clips[i, 0]][None], self.frames[i * n:(i + 1) * n]]).astype(np.float32)
+        imgs = self._images(i)
         tg = self.targets[i].copy()
         if rng is not None:
             if rng.random() < 0.5:
                 imgs = imgs[:, :, ::-1]
                 tg[:, 1] = WIDTH - 1 - tg[:, 1]
             imgs = imgs * rng.uniform(0.8, 1.2) + rng.uniform(-20, 20)
-        x = np.clip(imgs / 255.0, 0, 1).transpose(0, 3, 1, 2).reshape(-1, HEIGHT, WIDTH)
+        x = self._to_x(imgs)
         ys, ms = zip(*(target_and_mask(int(k), float(px), float(py)) for k, px, py in tg))
-        return np.ascontiguousarray(x, np.float32), np.stack(ys), np.stack(ms)
+        return x, np.stack(ys), np.stack(ms)
 
     def batch(self, idx, rng=None):
         xs, ys, ms = zip(*(self.item(int(i), rng) for i in idx))
@@ -402,6 +415,21 @@ def train(data_dir: Path, out_dir: Path, epochs: int = 20, batch: int = 2, lr: f
     return hist
 
 
+def _fill_heat(heat: np.ndarray, data: ClipData, batch: int, run: Callable[[np.ndarray], np.ndarray]) -> None:
+    """全部の区間の熱の地図を ``heat`` に入れる。入力の用意と書き込みは先に・後から進めて、GPU を待たせない（``run_ahead``）。
+
+    組の分け方と順番は変えないので、結果は 1 組ずつ進めたときと同じ。
+    """
+    from smash_speed.run_ahead import run_ahead
+
+    def store(idx: list[int], y: np.ndarray) -> None:
+        heat[idx] = (y * 255).round().astype(np.uint8)
+
+    for _ in run_ahead((list(range(b, min(b + batch, len(data)))) for b in range(0, len(data), batch)),
+                       data.inputs, run, store):
+        pass
+
+
 def predict(data_dir: Path, ckpt: Path, out: Path | None = None, batch: int = 2, prefer: str | None = None) -> Path:
     """書き出したデータのすべての区間の熱の地図（区間 × コマ × 288 × 512、0〜255 の uint8）を ``.npy`` に書く。"""
     import torch
@@ -417,10 +445,7 @@ def predict(data_dir: Path, ckpt: Path, out: Path | None = None, batch: int = 2,
     out = out or ckpt.with_name(ckpt.stem + "_pred.npy")
     heat = np.lib.format.open_memmap(out, mode="w+", dtype=np.uint8, shape=(len(data), data.seq_len, HEIGHT, WIDTH))
     with torch.no_grad():
-        for b in range(0, len(data), batch):
-            idx = list(range(b, min(b + batch, len(data))))
-            x = torch.from_numpy(data.batch(idx)[0]).to(device)
-            heat[idx] = (model(x).cpu().numpy() * 255).round().astype(np.uint8)
+        _fill_heat(heat, data, batch, lambda x: model(torch.from_numpy(x).to(device)).cpu().numpy())
     heat.flush()
     return out
 
@@ -448,6 +473,8 @@ def heatmap_point(hm: np.ndarray, threshold: float = 0.5, center: str | None = N
     if center not in POINT_CENTERS:
         raise ValueError(f"塊の中心の取り方は {', '.join(POINT_CENTERS)} のどれかにしてください: {center!r}")
     scale = 255.0 if hm.dtype == np.uint8 else 1.0
+    if hm.max() < threshold * scale:         # シャトルのないコマ（3 割ほど）は、塊を探すまでもない
+        return None
     binary = (hm >= threshold * scale).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
     if n <= 1:
@@ -463,21 +490,29 @@ def heatmap_point(hm: np.ndarray, threshold: float = 0.5, center: str | None = N
 
 def predictions_table(data_dir: Path, heat: np.ndarray, threshold: float = 0.5, center: str | None = None):
     """熱の地図を、フォルダーごとの元の解像度の予測（frame, x_px, y_px, visible）にする（点は ``heatmap_point``）。"""
+    from concurrent.futures import ThreadPoolExecutor
+
     import pandas as pd
 
     meta = json.loads((Path(data_dir) / "meta.json").read_text(encoding="utf-8"))
     clips = np.load(Path(data_dir) / "clips.npy")
     n = int(meta["seq_len"])
-    rows = []
-    for k, (di, s) in enumerate(clips):
+
+    def clip_rows(k: int) -> list[dict[str, Any]]:
+        di, s = clips[k]
         dm = meta["dirs"][int(di)]
         sx, sy = dm["width"] / WIDTH, dm["height"] / HEIGHT
+        rows = []
         for j in range(n):
             hm = np.asarray(heat[k, j])
             pt = heatmap_point(hm, threshold, center)
             rows.append({"dir": int(di), "frame": int(s) + j, "visible": int(pt is not None),
                          "x_px": pt[0] * sx if pt else np.nan, "y_px": pt[1] * sy if pt else np.nan,
                          "peak": float(hm.max()) / (255.0 if hm.dtype == np.uint8 else 1.0)})
+        return rows
+
+    with ThreadPoolExecutor(4) as ex:      # 区間どうしは関係しない（OpenCV は計算の間 GIL を放す）
+        rows = [r for part in ex.map(clip_rows, range(len(clips))) for r in part]
     # 答え合わせ用の最後の区間は前と重なることがあるので、後の方を使う
     return pd.DataFrame(rows).drop_duplicates(["dir", "frame"], keep="last")
 
@@ -659,10 +694,7 @@ def predict_onnx(data_dir: Path, onnx: Path, out: Path | None = None, batch: int
     name = sess.get_inputs()[0].name
     out = out or Path(onnx).with_name(Path(onnx).stem + "_pred.npy")
     heat = np.lib.format.open_memmap(out, mode="w+", dtype=np.uint8, shape=(len(data), data.seq_len, HEIGHT, WIDTH))
-    for b in range(0, len(data), batch):
-        idx = list(range(b, min(b + batch, len(data))))
-        y = sess.run(None, {name: data.batch(idx)[0]})[0]
-        heat[idx] = (y * 255).round().astype(np.uint8)
+    _fill_heat(heat, data, batch, lambda x: sess.run(None, {name: x})[0])
     heat.flush()
     return out
 

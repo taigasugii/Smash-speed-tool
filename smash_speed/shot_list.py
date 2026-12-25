@@ -63,10 +63,12 @@ from smash_speed.fit_batch import gate_session
 from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_map, abandon_pool, fit_shots, iter_done,
                                   joint_job, pool_active, pool_executor, resolve_backend, shot_fits_to_shots, worker_env,
                                   worker_pool)
+from smash_speed.speed_range import reliable
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                write_shots)
-from smash_speed.video_io import VideoMeta, extract_audio, load_wav, probe
+from smash_speed.slow_motion import warn_if_slow
+from smash_speed.video_io import VideoMeta, check_video, extract_audio, load_wav, probe
 
 SHOT_LIST_FILE = "shot_list.json"
 DETECTIONS_FILE = "detections.csv"
@@ -692,7 +694,7 @@ def summarize(shots: list[Shot]) -> dict[str, Any]:
         mine = [s for s in shots if s.shot_type == k]
         if not mine:
             continue
-        v = [s.speed_kmh for s in mine if s.speed_kmh is not None]
+        v = [s.speed_kmh for s in reliable(mine)]
         out[k] = {"label": SHOT_TYPE_LABELS[k], "n": len(mine),
                   "mean_kmh": round(float(np.mean(v)), 1) if v else None,
                   "max_kmh": round(float(np.max(v)), 1) if v else None}
@@ -717,8 +719,9 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
 
     out = Path(o.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    camera, _ = load_calibration(o.calib)        # まちがいは、時間のかかる動画の読み込みの前に知らせる
     meta = probe(o.video, o.capture_fps, cfg)
-    camera, _ = load_calibration(o.calib)
+    check_video(meta, progress)
     camera = _camera_for_video(camera, meta)
     phys = PhysicsParams.from_config(cfg)
     lap("probe")
@@ -738,6 +741,7 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
         tracknet, det_path = None, o.detections
     if det_path is not None:
         det = load_detections(det_path, meta, o.start_s, o.end_s)
+        warn_if_slow(det, meta, progress)
     else:
         det = detect_all(meta, cfg, o.start_s, o.end_s, o.roi, o.n_tracks, exclusive=False, progress=progress)
     lap("shuttle_detect")
@@ -782,7 +786,7 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     info = {
         "video": str(Path(o.video).resolve()), "calib": str(Path(o.calib).resolve()), **provisional_fields(o.calib),
         "capture_fps": o.capture_fps, "fps": meta.capture_fps, "width": meta.width, "height": meta.height,
-        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "recorded_at": recorded_at(meta),
+        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "video_warnings": meta.warnings, "recorded_at": recorded_at(meta),
         "audio": str(Path(o.audio).resolve()) if o.audio else None,
         "detector": "tracknet" if tracknet is not None else ("file" if o.detections is not None else "baseline"),
         "detections": str(Path(det_path).resolve()) if det_path is not None else None,

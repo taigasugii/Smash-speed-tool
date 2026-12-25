@@ -10,7 +10,12 @@ import numpy as np
 
 from smash_speed.calibration.solve import CalibrationResult
 from smash_speed.camera import Camera
+from smash_speed.errors import AnalysisError
 from smash_speed.repro import run_metadata
+
+
+class CalibrationFileError(AnalysisError, ValueError):
+    """コート合わせのファイルが読めないときの例外。"""
 
 
 def save_calibration(result: CalibrationResult, path: str | Path, video: str | None = None,
@@ -87,8 +92,14 @@ def provisional_fields(calib: str | Path) -> dict[str, Any]:
 
 def load_calibration(path: str | Path) -> tuple[Camera, dict[str, Any]]:
     """JSON からカメラと保存内容全体を読み込む。"""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    return Camera.from_dict(data["camera"]), data
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+        return Camera.from_dict(data["camera"]), data
+    except (ValueError, KeyError, TypeError) as e:
+        raise CalibrationFileError(f"コート合わせのファイル {Path(path).name} を読めません。",
+                                   ["コート合わせ（calibrate）で保存した JSON のファイルかを確かめてください。",
+                                    "壊れているときは、コートを合わせ直して保存してください。"]) from e
 
 
 def load_points(path: str | Path) -> dict[str, tuple[float, float]]:

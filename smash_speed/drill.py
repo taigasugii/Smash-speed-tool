@@ -24,11 +24,13 @@ import pandas as pd
 
 from smash_speed.errors import AnalysisError
 from smash_speed.hits import Hit, find_hits, match_hits
+from smash_speed.session_change import drill_change_words, drill_changes, streak_rows
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, ShotListOptions, TrackFilter, choose_tracknet,
                                    detect_all, hit_onsets, load_detections, one_per_frame, recorded_at, select_tracks,
                                    tracknet_detections, tracknet_hint)
+from smash_speed.slow_motion import warn_if_slow
 from smash_speed.synth_drill import DrillOptions
-from smash_speed.video_io import probe
+from smash_speed.video_io import check_video, probe
 
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
@@ -318,6 +320,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     out = Path(o.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     meta = probe(o.video, o.capture_fps, cfg)
+    check_video(meta, progress)
     lap("probe")
     onsets = hit_onsets(meta, cfg, out, o.audio, o.start_s, o.end_s) if o.use_audio else None
     if onsets is not None:
@@ -341,6 +344,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     hint = None
     if det_path is not None:
         det = load_detections(det_path, meta, o.start_s, o.end_s)
+        warn_if_slow(det, meta, progress)
     else:
         # 既定のモデルのファイルはあるのに、この PC で動かせないとき（torch も .onnx もない）は、書き出し方を出す（K1）
         hint = tracknet_hint(cfg)
@@ -361,7 +365,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     lap("hits")
     t_lo = float(det.timestamp.min())
     minutes = max((float(det.timestamp.max()) - t_lo) / 60.0, 1e-9)
-    info = {"video": str(o.video), "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
+    info = {"video": str(o.video), "video_warnings": meta.warnings, "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
             "n_visible": n_vis, "n_tracks": int(tab.selected.sum()), "n_onsets": None if onsets is None else len(onsets),
             "n_hits": len(hits), "hits_per_min": round(len(hits) / minutes, 2),
             "detector": "tracknet" if tracknet is not None else ("detections" if det_path is not None else "baseline"),
@@ -1101,17 +1105,6 @@ def _tempo(dt: np.ndarray) -> dict[str, Any]:
             "iqr_s": round(float(q3 - q1), 3), "cv": round(float(np.std(dt) / mean), 3) if mean > 0 else None}
 
 
-def _change_words(name: str, first: float | None, last: float | None, unit_up: str, unit_down: str,
-                  min_pct: float = 3.0) -> str | None:
-    """はじめと終わりの比べを 1 行の言葉にする（変わりが ``min_pct`` % 未満なら「あまり変わらない」）。"""
-    if first is None or last is None or first == 0:
-        return None
-    pct = 100.0 * (last - first) / abs(first)
-    if abs(pct) < min_pct:
-        return f"{name}は、はじめと終わりであまり変わらない（{pct:+.0f}%）"
-    return f"後半は{name}が {abs(pct):.0f}% {unit_up if pct > 0 else unit_down}"
-
-
 def join_maybe_miss(segments: pd.DataFrame) -> pd.DataFrame:
     """``drill_segments.csv`` の、打球の見落としだけかもしれない区切り（``maybe_miss``）をつないだ表（列は同じ）。"""
     seg = segments.sort_values("t_start").reset_index(drop=True)
@@ -1198,27 +1191,11 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
                           "break_rate": round(len(sg) / max(int(((hits.t >= a) & (hits.t < b)).sum()), 1), 3)
                           if len(sg) else None})
     stats["trend"] = trend
-    stats["trend_words"] = _trend_words(trend)
+    # はじめと終わりの比べは、打ち合いごとの揺れより大きい変化だけを「変わった」と言う（session_change）
+    stats["change"] = drill_changes(iv, seg.t_start, n)
+    stats["trend_words"] = drill_change_words(stats["change"])
+    stats["streaks"] = streak_rows(iv, seg.t_start, n)          # 前回の同じ練習との比べに使う（session_compare）
     return stats
-
-
-def _trend_words(trend: list[dict[str, Any]]) -> list[str]:
-    """はじめと終わりの 3 分の 1 ずつの比べ（テンポ・続いた本数・とぎれる割合）を言葉にする。"""
-    def part(key: str, lo: int, hi: int) -> float | None:
-        v = [b[key] for b in trend[lo:hi] if b[key] is not None]
-        return float(np.median(v)) if v else None
-
-    k = len(trend)
-    if k < 2:
-        return []
-    m = max(1, k // 3)
-    words = [_change_words("打つ間隔", part("tempo_s", 0, m), part("tempo_s", k - m, k), "長くなった（テンポが落ちた）",
-                           "短くなった（テンポが上がった）"),
-             _change_words("続いた本数", part("streak_hits_median", 0, m), part("streak_hits_median", k - m, k),
-                           "増えた", "減った", min_pct=10.0),
-             _change_words("とぎれる割合", part("break_rate", 0, m), part("break_rate", k - m, k), "増えた", "減った",
-                           min_pct=10.0)]
-    return [w for w in words if w]
 
 
 def load_drill_kind(video_stem: str, path: Path = DRILL_TYPES_FILE) -> str | None:

@@ -43,6 +43,7 @@ from smash_speed.geometry import FlightPlane
 from smash_speed.physics import (MAX_FIT_SPEED_MPS, MPS_TO_KMH, FitOptions, FitResult, Observations, PhysicsParams, fit_trajectory,
                                  simulate, simulate_until_ground)
 from smash_speed.shots import Shot, side_of
+from smash_speed.speed_range import fit_range
 
 # 平面の当たりをつける格子（ネットを横切る位置 [m] と、コートの x 軸からの向き [deg]）
 GRID_Y_M = (-2.0, 0.0, 2.0)
@@ -1028,10 +1029,11 @@ def shot_fits_to_shots(fits: list[ShotFit], phys: PhysicsParams, source: str = "
             out.append(Shot(t_hit_s=sf.t_hit, side=sf.side, source=source, note=sf.message))
             continue
         kmh = f.speed0 * MPS_TO_KMH
-        lo, hi = (None, None) if f.speed0_ci is None else (f.speed0_ci[0] * MPS_TO_KMH, f.speed0_ci[1] * MPS_TO_KMH)
+        rng = None if f.ci_method in (None, "none") else fit_range(f, sf.obs, phys)     # 当てはめの幅だけでは狭すぎる
+        lo, hi = (None if rng is None or v is None else v * MPS_TO_KMH for v in (rng or (None, None))[:2])
+        conf = None if rng is None else rng[2]
         tr = simulate_until_ground(f.p0, f.v0, f.t_ref, f.phys(phys), n_dense=2)
         t_land = float(tr["t_land"]) if np.isfinite(tr["t_land"]) else None
-        conf = None if lo is None else float(np.clip(1.0 - (hi - lo) / kmh, 0.0, 1.0))
         out.append(Shot(
             t_hit_s=sf.t_hit, side=sf.side or side_of(float(f.p0[0])), speed_kmh=kmh,
             speed_ci_low_kmh=lo, speed_ci_high_kmh=hi,
