@@ -80,7 +80,7 @@ App.views.home = {
     // 基礎打ちの見どころ：長く続いた打ち合いの上位 3 本（シャトルの通り道・打球の印・続いた本数を重ねる）
     if ($("#hs-hl", card)) $("#hs-hl", card).onclick = () => Task.start("drill_highlights", { n: 3 }, (okk) => {
       toast(okk ? "見どころを書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
-      if (App.current === "home") go("home");
+      Task.finished(okk, "home", "home", "#hs-hlopen");
     }, "基礎打ちの見どころを書き出しています");
     if ($("#hs-hlopen", card)) $("#hs-hlopen", card).onclick = () =>
       openPath(D.highlights);

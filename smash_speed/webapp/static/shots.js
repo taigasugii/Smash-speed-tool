@@ -86,14 +86,14 @@ App.views.shots = {
     $("#xgo", card).onclick = () => {
       const data = { mode: "video", guess_min: (part ? Math.max(0, +$("#x1", card).value - +$("#x0", card).value) : dur) * 0.7 / 60 };
       if (part) { data.start = +$("#x0", card).value; data.end = +$("#x1", card).value; }
-      Task.start("overlay", data, (okk) => { toast(okk ? "動画を書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots"); },
+      Task.start("overlay", data, (okk) => { toast(okk ? "動画を書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots", "shots", "#xopen"); },
         "速さを重ねた動画を書き出しています");
     };
     $("#hgo", card).onclick = () => {
       const top = +$("#htop", card).value || 0, rallies = +$("#hral", card).value || 0;
       if (top + rallies <= 0) return toast("本数を 1 本以上にしてください", "bad");
       Task.start("overlay", { mode: "highlights", type: $("#htype", card).value, top, rallies },
-        (okk) => { toast(okk ? "見どころの動画を作りました" : "作れませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots"); },
+        (okk) => { toast(okk ? "見どころの動画を作りました" : "作れませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots", "shots", "#hopen"); },
         "見どころの動画を作っています");
     };
     if (files.overlay) $("#xopen", card).onclick = () => open(files.overlay);

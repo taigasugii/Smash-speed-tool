@@ -365,9 +365,9 @@ const Task = {
   },
   /**
    * 処理が終わったときに、結果の画面 ``view`` を出す。始めたときの画面 ``from`` を見ていなければ、見ている画面は変えず、下の帯に行くボタンを出す
-   * （長い解析の間にほかの作業をしていて、書きかけの画面が急に消えないように）。
+   * （長い解析の間にほかの作業をしていて、書きかけの画面が急に消えないように）。``spot`` を渡すと、そのボタンで移ったときに、画面のその場所を出す。
    */
-  finished(okk, view, from = view) {
+  finished(okk, view, from = view, spot = "") {
     const same = !this.video || !App.meta || App.meta.path === this.video;
     const v = App.views[App.current];
     if (App.current === from && same && !(v.unsaved && v.unsaved())) return go(view);     // 決める前の位置などがあれば、消さない
@@ -376,7 +376,9 @@ const Task = {
     b.onclick = async () => {
       b.classList.add("hidden");
       if (video && App.meta && App.meta.path !== video && !(await openVideo(video))) return;
-      go(view);
+      await go(view);
+      const e = spot && App.current === view && $(spot);
+      if (e) e.scrollIntoView({ block: "center" });
     };
     b.classList.remove("hidden");
   },
