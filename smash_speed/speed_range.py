@@ -45,7 +45,8 @@ MIN_CONFIDENCE = 0.25      # 確かさがこれより低い初速は、平均・
 MAX_HIT_X_M = 8.2          # エンドライン（6.7）の 1.5 m 後ろ
 MAX_HIT_Y_M = 4.55         # サイドライン（3.05）の 1.5 m 外
 HIT_Z_M = (0.0, 3.4)
-IMPOSSIBLE_CONFIDENCE = 0.2     # そのときの確かさの上限
+IMPOSSIBLE_CONFIDENCE = 0.2     # そのときと、当てはめから範囲が出ないときの、確かさの上限
+UNRELIABLE = "jacobian(unreliable)"     # コマが少なすぎる・誤差が初速より大きいなどで、範囲が出なかった当てはめ
 # 1 本のショットの誤差の大きさ：log(大きさ) = 定数 + 係数 × log(手がかり)（``shot_sigma``）
 C_CONST, C_CAUSE, C_FREE = 0.697, 0.354, 0.570
 C_GAP, C_NO_GAP = 0.721, -0.186    # 前のショットがない（ラリーの最初など）ときは C_NO_GAP だけ足す
@@ -133,8 +134,10 @@ def join_gap(prev, sf, phys) -> float | None:
     """前のショット ``prev`` の軌道が、次に打たれた時刻に来る点と、次のショット ``sf`` の打点の距離 [m]。
 
     同じシャトルなので本当は 0。どちらかの当てはめが外れていると大きくなる。測れないとき（前後がない、ラリーでつないだ
-    当てはめで、つなぎ目を合わせてあるとき）は None。
+    当てはめで、つなぎ目を合わせてあるとき、前のショットがネットなどで途中で終わったとき）は None。
     """
+    if getattr(prev, "t_cut", None) is not None:        # 途中で終わった時刻（``ShotFit.t_cut``。まだない版もある）
+        return None
     if prev is None or sf is None or prev.fit is None or sf.fit is None or "joint" in (prev.fit.message, sf.fit.message):
         return None
     v = float(np.linalg.norm(_path(prev.fit, prev.fit.phys(phys), np.array([sf.t_hit]))[0] - sf.fit.p0))
@@ -151,18 +154,19 @@ def shot_sigma(cause: float, free: float, gap: float | None) -> float:
 def shot_ranges(fits: list, phys) -> list[tuple[float | None, float | None, float] | None]:
     """1 ラリー分の当てはめ（``shot_fit.ShotFit``、打った順）の、95% の範囲 [m/s] と確かさ。
 
-    範囲が広すぎるとき・打点がありえない所のときは、下と上が None。範囲を頼まない当てはめ・計算できないものは全体が None。
+    範囲が広すぎるとき・打点がありえない所のとき・当てはめから範囲が出ないときは、下と上が None。範囲を頼まない当てはめ・計算できないものは全体が None。
     """
     out: list[tuple[float | None, float | None, float] | None] = []
     for i, sf in enumerate(fits):
         cause = None if sf.fit is None or sf.fit.ci_method in (None, "none") else cause_sigma(sf.fit, sf.obs, phys)
+        bad = sf.fit is not None and sf.fit.ci_method == UNRELIABLE
         if cause is None:
-            out.append(None)
+            out.append((None, None, 0.0) if bad else None)      # 確かさが空だと、平均・最高に使われてしまう
             continue
         s = shot_sigma(cause, free_sigma(sf.fit, sf.obs, phys), join_gap(fits[i - 1] if i else None, sf, phys))
-        if possible_hit(sf.fit.p0):
+        if possible_hit(sf.fit.p0) and not bad:
             out.append((*(range_of(sf.fit.speed0, s) or (None, None)), confidence_of(s)))
-        else:                               # 奥行きを取り違えた当てはめ。範囲は出さず、確かさを低くする
+        else:       # 奥行きを取り違えたか、コマが少なすぎてずれが小さく見える当てはめ。範囲は出さず、確かさを低くする
             out.append((None, None, min(confidence_of(s), IMPOSSIBLE_CONFIDENCE)))
     return out
 

@@ -142,3 +142,29 @@ def test_hits_where_nobody_can_reach_are_not_trusted():
     fit.p0 = fit.p0 - np.array([0.0, 0.0, 4.0])
     lo, hi, conf = shot_ranges([sf], phys)[0]
     assert lo is None and hi is None and conf <= IMPOSSIBLE_CONFIDENCE
+
+
+def test_fits_without_a_range_and_shots_after_the_net():
+    """範囲の出ない当てはめは確かさを低くする（空のままだと最高に使われる）。ネットで終わったショットは、つなぎ目に使わない。"""
+    from smash_speed import shot_fit
+    from smash_speed.physics import FitOptions
+    from smash_speed.speed_range import MIN_CONFIDENCE, is_reliable
+    from smash_speed.synth_rally import make_rally, observe_rally, rally_camera
+
+    cfg = load_config()
+    phys, cam = PhysicsParams.from_config(cfg), rally_camera(cfg)
+    s = make_rally(np.random.default_rng(5), phys, n_shots=3)
+    det, s = observe_rally(s, cam, 60.0, phys, np.random.default_rng(6)), s.segments
+    fits = shot_fit.fit_shots(det, [x.t_hit for x in s], cam, phys, [x.side for x in s], FitOptions.from_config(cfg), backend="batch")
+    assert join_gap(fits[0], fits[1], phys) is not None
+    alone = shot_ranges(fits[1:], phys)[0]
+    fits[0].t_cut = fits[0].t_end
+    assert join_gap(fits[0], fits[1], phys) is None and shot_ranges(fits, phys)[1] == alone
+    assert alone[2] > MIN_CONFIDENCE
+    f = fits[1].fit
+    f.speed0_ci, f.ci_method = None, "jacobian(unreliable)"
+    lo, hi, c = shot_ranges(fits, phys)[1]
+    assert lo is None and hi is None and c < MIN_CONFIDENCE
+    fits[1].obs = None                              # 誤差を見積もれないときも、確かさは空にしない
+    assert shot_ranges(fits, phys)[1] == (None, None, 0.0)
+    assert not is_reliable(shot_fit.shot_fits_to_shots(fits, phys)[1])
