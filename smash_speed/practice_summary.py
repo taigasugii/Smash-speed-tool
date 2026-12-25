@@ -29,6 +29,7 @@ from smash_speed.session_change import SPEED_TYPES, _usable, shot_consistency
 from smash_speed.session_compare import compare_with_previous
 from smash_speed.shot_patterns import shot_patterns
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
+from smash_speed.speed_range import range_text
 
 SUMMARY_FILE = "summary.html"
 DRILL_SUMMARY_FILE = "drill_summary.html"
