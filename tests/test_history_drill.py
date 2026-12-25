@@ -206,3 +206,14 @@ def test_old_drill_stats_without_alternating_still_read(tmp_path):
     assert [r["tempo_basis"] for r in rows[1:]] == ["mean", "mean"]
     _, _, html_path = write_history(tmp_path)
     assert "基礎打ち 3 回" in html_path.read_text(encoding="utf-8")
+
+
+def test_page_says_when_the_way_of_counting_changed(three_months):
+    """打球の数え方が違う版の結果が混ざっていたら、そのまま比べられないと書く。"""
+    root, _ = three_months
+    words = "打球の数え方を直す前に解析したものです"
+    assert words not in write_history(root)[2].read_text(encoding="utf-8")
+    f = root / "drills" / "IMG_22" / DETECT_INFO_FILE                 # いちばん新しい月のドライブ
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "hits_version": 2}), encoding="utf-8")
+    html = write_history(root)[2].read_text(encoding="utf-8")
+    assert "11 回は、" + words in html and "5 回は、" + words in html

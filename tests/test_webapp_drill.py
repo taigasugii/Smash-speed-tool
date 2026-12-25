@@ -393,5 +393,8 @@ def test_compares_with_the_previous_practice_of_the_same_kind(web):
     r = client.get("/api/drill/previous").get_json()
     assert r["previous"]["video"] == "last.mp4" and r["previous"]["tempo_s"] == 0.60 and r["n_before"] == 2
     assert r["now"]["tempo_s"] == 0.50 and r["now"]["streak_max"] == 30
+    f = dd / drill.DETECT_INFO_FILE
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "hits_version": drill.HITS_VERSION}), encoding="utf-8")
+    assert client.get("/api/drill/previous").get_json()["previous"] is None           # 前の回は、数え方の違う前の版で解析した
     put(dd, "2026-11-20", "", 0.50, 30)
     assert client.get("/api/drill/previous").get_json()["previous"] is None           # 種類を決めていない
