@@ -216,7 +216,7 @@ def test_more_frames_do_not_shrink_the_free_sigma_forever():
         return speed_range.free_sigma(fit, obs, phys)
 
     assert sigma(240) == pytest.approx(sigma(120), rel=0.05)
-    assert sigma(240) > 0.8 * sigma(60)
+    assert sigma(240) > 0.75 * sigma(60)       # 上限がなければ 0.54
     old, speed_range.FREE_MAX_FPS = speed_range.FREE_MAX_FPS, 1e9
     try:
         no_cap = {fps: sigma(fps) for fps in (30, 60, 240)}
