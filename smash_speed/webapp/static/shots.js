@@ -1,6 +1,8 @@
 // ショットの一覧（動画 1 本のすべてのショットを、種類・初速つきで並べる。ROADMAP B5b）
 "use strict";
 
+const LOW_CONF = 0.25;  // 確かさがこれより低い初速は、平均・最高に入れない（speed_range.MIN_CONFIDENCE と同じ）
+
 App.views.shots = {
   title: "ショットの一覧",
   crumb: () => App.meta ? App.meta.name : "",
@@ -193,6 +195,9 @@ App.views.shots = {
 
   // ---- 種類ごとの本数と速さ
   renderSummary(el, info, shots) {
+    // 動画を開いたときに出しているものは、くり返さない
+    const warn = warnBox([info.camera_moved && info.camera_moved.text, ...(info.video_warnings || []).filter((w) => !(App.meta.warnings || []).includes(w))]);
+    if (warn) el.appendChild(warn);
     const by = info.by_type || {};
     const n = shots.length;
     const nSpeed = shots.filter((s) => s.speed_kmh != null).length;
@@ -255,7 +260,8 @@ App.views.shots = {
     for (const s of shown) {
       const ci = s.speed_ci_low_kmh != null && s.speed_ci_high_kmh != null ? `${fmt(s.speed_ci_low_kmh, 0)}–${fmt(s.speed_ci_high_kmh, 0)}` : "—";
       const c = s.speed_kmh == null ? null : s.confidence;  // 初速が出なかったショットの確かさは出さない
-      const conf = c == null ? '<span class="badge">—</span>' : c >= 0.7 ? '<span class="badge ok">高い</span>' : c >= 0.4 ? '<span class="badge warn">ふつう</span>' : '<span class="badge bad">低い</span>';
+      const conf = c == null ? '<span class="badge">—</span>' : c >= 0.7 ? '<span class="badge ok">高い</span>' : c >= 0.4 ? '<span class="badge warn">ふつう</span>' 
+        : c >= LOW_CONF ? '<span class="badge warn">やや低い</span>' : '<span class="badge bad" title="平均と最高には入れていません">低い</span>';
       const rally = s.rally_id != null ? `${s.rally_id}${s.index_in_rally != null ? `<span class="muted small">（${s.index_in_rally} 本目）</span>` : ""}` : "—";
       const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td class="not-sm">${rally}</td><td class="not-sm">${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
         <td>${s.shot_type === "unknown" ? `<span class="muted">${esc(s.label)}</span>` : `<span class="badge info">${esc(s.label)}</span>`}</td>

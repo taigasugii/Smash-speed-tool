@@ -1,6 +1,7 @@
 """GUI の「基礎打ちの解析」（/api/drill・/api/drill/kind・/api/drill_scene・/report/drill。ROADMAP v2 の G6）のテスト。"""
 
 import json
+import re
 import sys
 import time
 
@@ -8,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from smash_speed.camera import look_at
 from smash_speed import drill
 from smash_speed import video_queue as vq
 from smash_speed.shot_list import DETECTIONS_FILE
@@ -352,10 +354,22 @@ def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_pa
     assert (a["kind"], a["n"], a["longest"], a["label"], a["video_exists"], a["report"]) == ("drill", 14, 8, "スマッシュ", False, True)
     assert (b["kind"], b["n"], b["n_rallies"], b["fastest"], b["video_exists"], b["report"]) == ("shots", 5, 2, 201.5, True, False)
     assert c["name"] == "broken" and not c["video_exists"]
-    assert client.get("/report/saved", query_string={"dir": a["dir"]}).status_code == 200
+    r = client.get("/report/saved", query_string={"dir": a["dir"]})
+    assert r.status_code == 200
+    # 練習まとめへのリンクは、開いている動画ではなく、この結果のものへ行く
+    link = re.search(r'href="([^"]*drill_summary\.html)"', r.get_data(as_text=True))[1].replace("&amp;", "&")
+    page = client.get(link)
+    assert page.status_code == 200 and "synthetic" in page.get_data(as_text=True)
+    assert client.get("/report/saved", query_string={"dir": a["dir"], "file": "drill_stats.json"}).status_code == 404
     (tmp_path / REPORT_FILE).write_text("x", encoding="utf-8")
     for d in (b["dir"], str(tmp_path), a["dir"] + "/../../..", ""):
         assert client.get("/report/saved", query_string={"dir": d}).status_code == 404
+    # 前の版が書いたレポートの「h の側」も、開くときにカメラから見た言葉に直す
+    cam = look_at((-12.0, 0.5, 3.0), (0.0, 0.0, 1.0), 1000.0, 1280, 720)
+    (shots / "c.json").write_text(json.dumps({"camera": cam.to_dict()}), encoding="utf-8")
+    (shots / vq.SHOTS_DONE).write_text(json.dumps({"calib": str(shots / "c.json")}), encoding="utf-8")
+    (shots / REPORT_FILE).write_text("<p>h の側</p>", encoding="utf-8")
+    assert "手前の側" in client.get("/report/saved", query_string={"dir": str(shots)}).get_data(as_text=True)
 
 
 def test_compares_with_the_previous_practice_of_the_same_kind(web):

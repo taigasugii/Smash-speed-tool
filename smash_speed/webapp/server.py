@@ -29,12 +29,12 @@ from collections import OrderedDict
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import cv2
 import numpy as np
 import pandas as pd
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, jsonify, make_response, request, send_file, send_from_directory
 
 from smash_speed.calibration import calibrate, landmark_table, load_calibration, save_calibration
 from smash_speed.calibration.io import (accept_provisional, agent_calibration_path, calib_hints, human_calibration_path)
@@ -477,7 +477,7 @@ def meta_dict(m: VideoMeta) -> dict[str, Any]:
     return {"tag": _video_tag(m), "path": m.path, "name": Path(m.path).name, "width": m.width, "height": m.height,
             "fps": m.fps_meta, "capture_fps": m.capture_fps, "slow": m.time_scale != 1.0,
             "n_frames": m.n_frames, "duration": float(m.timestamps[-1]), "vfr": m.is_vfr,
-            "has_audio": m.has_audio, "timestamps": [round(float(t), 5) for t in m.timestamps]}
+            "has_audio": m.has_audio, "warnings": m.warnings, "timestamps": [round(float(t), 5) for t in m.timestamps]}
 
 
 def load_camera() -> dict[str, Any] | None:
@@ -1897,12 +1897,31 @@ def sessions():
 @app.get("/report/saved")
 def report_saved():
     """前に解析した結果のレポート（``dir`` は ``/api/sessions`` の ``dir``。動画を開いていなくても見られる）。"""
-    from smash_speed.rally_report import REPORT_FILE
+    from smash_speed.practice_summary import DRILL_SUMMARY_FILE, SUMMARY_FILE
+    from smash_speed.rally_report import REPORT_FILE, SHOT_LIST_FILE
+    from smash_speed.side_names import rename
 
-    p = _under_out_root(Path(request.args.get("dir") or "") / REPORT_FILE)
+    name = request.args.get("file") or REPORT_FILE
+    if name not in (REPORT_FILE, SUMMARY_FILE, DRILL_SUMMARY_FILE):
+        abort(404)
+    d = request.args.get("dir") or ""
+    p = _under_out_root(Path(d) / name)
     if p is None:
         abort(404)
-    return _page(p)
+    if name != REPORT_FILE:
+        return _page(p)
+    # 練習まとめへのリンクは、今開いている動画のものではなく、このレポートと同じフォルダのものにする
+    html = p.read_text(encoding="utf-8")
+    for f in (SUMMARY_FILE, DRILL_SUMMARY_FILE):
+        html = html.replace(f'href="{f}"', f'href="/report/saved?dir={quote(d)}&amp;file={f}"')
+    # 前の版が書いたレポートには「h の側」と残っている
+    try:
+        html = rename(html, json.loads((p.parent / SHOT_LIST_FILE).read_text(encoding="utf-8")).get("calib"))
+    except (OSError, ValueError, AttributeError):
+        pass
+    resp = make_response(html)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.get("/api/result")
@@ -2249,7 +2268,8 @@ def drill_result():
             sides = {}
     return ok(done=True, dir=str(d), kinds=kinds, kind=stats.get("kind") or default_kind, stats=stats,
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
-              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes, highlights=_drill_highlights(d))
+              analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"), minutes=minutes,
+              warnings=info.get("video_warnings") or [], highlights=_drill_highlights(d))
 
 
 @app.get("/api/drill/previous")
