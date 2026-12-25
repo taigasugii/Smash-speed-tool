@@ -5,6 +5,8 @@ import sys
 import time
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 
 from smash_speed import video_queue as vq
@@ -243,6 +245,25 @@ def test_time_guess_learns_from_past_runs(tmp_path, monkeypatch):
     broken = tmp_path / "x.mp4"
     broken.write_bytes(b"not a video")
     assert vq.frame_count(broken) is None
+
+
+def test_time_guess_depends_on_the_frame_size(tmp_path, monkeypatch):
+    """4K より小さい動画は 1 コマが早く済む。大きさの違う動画の記録から出しても、目安がずれない。"""
+    monkeypatch.setattr(vq, "on_gpu", lambda: True)
+    assert vq.frame_weight(3840, 2160) == 1.0 and vq.frame_weight(0, 0) == 1.0
+    assert vq.frame_weight(2716, 2158) == pytest.approx(0.707, abs=0.001) and vq.frame_weight(1280, 720) == vq.MIN_FRAME_WEIGHT
+    d = vq.drill_dir(tmp_path, "small")
+    d.mkdir(parents=True)
+    (d / vq.DRILL_DONE).write_text('{"n_frames": 9000, "elapsed_s": 225, "frame_size": [2720, 1524]}', encoding="utf-8")
+    speed = vq.drill_speed(tmp_path)
+    assert speed == pytest.approx(20.0, abs=0.1)
+    it = vq.QueueItem("v.mp4", "v.mp4", 1.0, 0.0, False, True, False, ["drill"])
+    assert vq.minutes_for(it, 12000, speed) == pytest.approx(10.0, abs=0.1)
+    vw = cv2.VideoWriter(str(tmp_path / "v.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 48))
+    for _ in range(5):
+        vw.write(np.zeros((48, 64, 3), np.uint8))
+    vw.release()
+    assert vq.frame_count(tmp_path / "v.mp4") == (5, vq.MIN_FRAME_WEIGHT)
 
 
 def test_queue_uses_the_provisional_calibration_without_a_human_one(tmp_path):

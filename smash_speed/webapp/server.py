@@ -1527,7 +1527,7 @@ def run(kind: str):
             vq.mark_started(root, _name())
         t = start_task("基礎打ちの解析", [args], **again)
         if S.meta is not None and not b.get("sides_only"):
-            t.est_s = [len(S.meta.timestamps) / vq.drill_speed(root, _uses_model(b))]
+            t.est_s = [60 * _drill_minutes(root, _uses_model(b))]
     elif kind == "queue":
         from smash_speed import video_queue as vq
 
@@ -1549,7 +1549,7 @@ def run(kind: str):
         speed, shots, counts = vq.drill_speed(root, _uses_model(b)), vq.shots_speed(_uses_model(b)), [_frame_count(it) for it in items]
         t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
         if all(counts):
-            t.est_s = [60 * vq.minutes_for(it, n, speed, shots) for it, n in zip(items, counts)]
+            t.est_s = [60 * vq.minutes_for(it, n, speed, shots, w) for it, (n, w) in zip(items, counts)]
     elif kind == "propose_calib":
         if S.meta is None:
             return err("動画を開いてください")
@@ -1700,10 +1700,17 @@ def _uses_model(b: dict[str, Any]) -> bool:
     return bool(b.get("model")) and default_tracknet(S.cfg()) is not None
 
 
-_FRAME_COUNTS: dict[tuple, int | None] = {}   # 動画（場所・大きさ・日時）→ コマ数。開いて調べるので覚えておく
+_FRAME_COUNTS: dict[tuple, tuple[int, float] | None] = {}   # 動画（場所・大きさ・日時）→ コマ数と 1 コマの重さ。開いて調べるので覚えておく
 
 
-def _frame_count(it: Any) -> int | None:
+def _drill_minutes(root: Path, model: bool) -> float:
+    """開いている動画の、基礎打ちの解析にかかる分の目安。"""
+    from smash_speed import video_queue as vq
+
+    return len(S.meta.timestamps) * vq.frame_weight(S.meta.width, S.meta.height) / vq.drill_speed(root, model) / 60
+
+
+def _frame_count(it: Any) -> tuple[int, float] | None:
     from smash_speed import video_queue as vq
 
     key = (it.path, it.size_mb, it.mtime)
@@ -1727,7 +1734,7 @@ def queue_times():
             continue
         n = _frame_count(it)
         if n:
-            out[it.path] = round(vq.minutes_for(it, n, speed, shots), 1)
+            out[it.path] = round(vq.minutes_for(it, n[0], speed, shots, n[1]), 1)
     return ok(minutes=out)
 
 
@@ -2265,7 +2272,7 @@ def drill_result():
     from smash_speed.shot_list import default_tracknet, tracknet_hint
 
     kinds = [{"id": k, "label": v} for k, v in drill.DRILL_KINDS.items()]
-    minutes, minutes_model = [round(len(S.meta.timestamps) / vq.drill_speed(out_root(), m) / 60, 1) if S.meta is not None else None
+    minutes, minutes_model = [round(_drill_minutes(out_root(), m), 1) if S.meta is not None else None
                               for m in (False, True)]
     model = default_tracknet(S.cfg()) is not None
     start = dict(kinds=kinds, minutes=minutes, minutes_model=minutes_model, model=model, model_hint=None if model else tracknet_hint(S.cfg()),
