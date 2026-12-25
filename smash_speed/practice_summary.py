@@ -290,7 +290,7 @@ def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rall
             tiles.append(_tile("スマッシュの初速", f"{np.median(smash):.0f} km/h",
                                f"中央値。速い方の 1 割 {np.percentile(smash, 90):.0f}・最高 {max(smash):.0f}"))
         elif top:
-            tiles.append(_tile("いちばん速い初速", f"{top.speed_kmh:.0f} km/h", f"{SHOT_TYPE_LABELS[top.shot_type]}・{top.t_hit_s:.0f} 秒"))
+            tiles.append(_tile("いちばん速い初速", f"{top.speed_kmh:.0f} km/h", f"{SHOT_TYPE_LABELS[top.shot_type]}・{top.t_hit_s:.0f} 秒{range_text(top)}"))
         p, b = shot_points(shots, rallies, court, practice=bool(drill or kind), kind=kind)
         points, better = points + p, better + b
         body += [_types_html(shots), _movement_html(movement)]

@@ -128,4 +128,7 @@ def test_unreliable_speeds_are_marked():
     html = build_report([shot(1, "smash", 250.0, 0.7), shot(3, "smash", 480.0, 0.1), shot(5, "net", 3.0, 0.1)], [])
     assert "<td class=n>2</td><td class=n>1</td><td class=n>250</td><td class=n>250</td>" in html and "480" not in html
     assert "3？" in html and "確かさの低い初速しかなく" in html and "ネット：最高" not in html
+    one = shot(1, "smash", 250.0, 0.7)
+    one.speed_ci_low_kmh, one.speed_ci_high_kmh = 210.0, 298.0
+    assert "95% で 210〜298" in build_report([one], []) and "95% で" not in html            # 1 本だけの値には範囲を添える
     assert "？" not in build_report([shot(1, "smash", 250.0, 0.7)], []).split("種類ごとの初速")[1].split("</section>")[0]

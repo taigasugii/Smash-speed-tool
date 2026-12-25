@@ -181,6 +181,12 @@ def reliable(shots: list) -> list:
     return [s for s in shots if is_reliable(s)] or [s for s in shots if s.speed_kmh is not None and math.isfinite(s.speed_kmh)]
 
 
+def range_text(shot) -> str:
+    """1 本だけの初速に添える文：「・95% で 268〜519」。範囲がなければ空。"""
+    lo, hi = shot.speed_ci_low_kmh, shot.speed_ci_high_kmh
+    return f"・95% で {lo:.0f}〜{hi:.0f}" if lo is not None and hi is not None else ""
+
+
 def widen_ci(fit, obs, phys) -> tuple[float, float] | None:
     """1 本のスマッシュの解析の 95% の範囲（``fit.speed0_ci``）に、音と映像のずれと落ちる速さの分を足す。
 

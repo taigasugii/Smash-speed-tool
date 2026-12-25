@@ -37,7 +37,7 @@ from smash_speed.rally_stats import END_REASON_LABELS, MAX_RUN_MPS, landing_svg,
 from smash_speed.session_change import consistency_section
 from smash_speed.shot_patterns import patterns_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
-from smash_speed.speed_range import reliable
+from smash_speed.speed_range import range_text, reliable
 
 REPORT_FILE = "report.html"
 SHOT_LIST_FILE = "shot_list.json"   # shot_list.SHOT_LIST_FILE と同じ（読み込みの循環を避けて、ここにも書く）
@@ -248,7 +248,7 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
     tiles = [("ラリー", f"{st['n_rallies']}", f"最長 {_f(rs['max'])} 本" if rs["n"] else ""),
              ("ショット", f"{st['n_shots']}", f"初速が出たもの {st['n_shots_with_speed']} 本"),
              ("いちばん速い初速", f"{_f(fastest.speed_kmh if fastest else None)} km/h",
-              f"{SHOT_TYPE_LABELS[fastest.shot_type]}・{fastest.t_hit_s:.1f} 秒" if fastest else ""),
+              f"{SHOT_TYPE_LABELS[fastest.shot_type]}・{fastest.t_hit_s:.1f} 秒{range_text(fastest)}" if fastest else ""),
              ("ラリーの平均", f"{_f(rs['mean'], '{:.1f}')} 本", f"{_f(sec['mean'], '{:.1f}')} 秒" if sec["n"] else "")]
     tiles_html = "".join(f'<div class="tile"><div class="k">{escape(k)}</div><div class="v">{escape(v)}</div>'
                          f'<div class="s">{escape(s)}</div></div>' for k, v, s in tiles)
