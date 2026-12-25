@@ -1243,6 +1243,17 @@ def load_drill_kind(video_stem: str, path: Path = DRILL_TYPES_FILE) -> str | Non
         return None
 
 
+def drill_kind_for(video: Path, out_dir: Path) -> str | None:
+    """ショットの一覧を作る動画が基礎打ちなら、練習の種類。画面で選んだ種類（一覧の出力先のとなりの ``drills/<動画>/`` の
+    ``drill_stats.json``）、なければ弱いラベル。どちらもなければ None（試合かもしれない）。"""
+    p = Path(out_dir).parent / "drills" / Path(video).stem / STATS_FILE
+    try:
+        kind = json.loads(p.read_text(encoding="utf-8")).get("kind")
+    except (OSError, ValueError, AttributeError):
+        kind = None
+    return kind if kind in DRILL_KINDS else load_drill_kind(Path(video).stem)
+
+
 def summarize_dir(out_dir: Path, kind: str | None = None, progress: Callable[[str], None] = print) -> dict[str, Any]:
     """出力先の ``hits.csv``・``drill_segments.csv``（なければ作る）から ``drill_stats.json`` と ``report.html`` を書く。"""
     from smash_speed.rally_report import write_drill_report
