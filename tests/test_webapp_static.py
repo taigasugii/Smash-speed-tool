@@ -1,9 +1,13 @@
 """画面の JavaScript と、サーバー側の言葉・決まりがずれていないかのテスト（ブラウザは使わない）。"""
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "smash_speed" / "webapp" / "static"
@@ -106,8 +110,24 @@ def test_impossible_speed_limit_is_the_same_everywhere():
     from smash_speed.batch import MAX_PLAUSIBLE_KMH
 
     assert float(re.search(r"const MAX_KMH = (\d+);", _js("core.js"))[1]) == MAX_PLAUSIBLE_KMH
-    assert "MAX_KMH =" not in _js("fastest.js") and "speedDoubt(" in _js("fastest.js")
-    assert _js("views.js").count("speedDoubt(R.speed_initial_kmh") >= 2
+    assert "MAX_KMH =" not in _js("fastest.js") and "resultDoubt(" in _js("fastest.js")
+    assert _js("views.js").count("resultDoubt(R)") == 2
+
+
+def test_wide_mark_uses_the_narrow_range_when_there_is_one():
+    """「幅が広い」は、足す前の範囲（same_*）があればそちらで決める。なければ今までどおり、出している範囲で決める。"""
+    core = _js("core.js")
+    funcs = core[core.index("const MAX_KMH"):core.index("/** 入れた数を読む")]
+    cases = """[{kmh: 300, ci_low_kmh: 220, ci_high_kmh: 380}, {kmh: 300, ci_low_kmh: 220, ci_high_kmh: 380, same_low_kmh: 270, same_high_kmh: 330},
+      {kmh: 300, ci_low_kmh: 270, ci_high_kmh: 330}, {kmh: 300, ci_low_kmh: null, ci_high_kmh: null}, {kmh: 460, ci_low_kmh: 450, ci_high_kmh: 470},
+      {speed_initial_kmh: 300, speed_initial_ci_low_kmh: 220, speed_initial_ci_high_kmh: 380},
+      {speed_initial_kmh: 300, speed_initial_ci_low_kmh: 220, speed_initial_ci_high_kmh: 380, same_video_ci_low_kmh: 270, same_video_ci_high_kmh: 330},
+      {speed_initial_kmh: 300, speed_initial_ci_low_kmh: 150, speed_initial_ci_high_kmh: 450, same_video_ci_low_kmh: 200, same_video_ci_high_kmh: 400}]"""
+    if not shutil.which("node"):
+        pytest.skip("node がない")
+    out = subprocess.run(["node", "-e", f"{funcs}\nconsole.log(JSON.stringify({cases}.map(resultDoubt)))"],
+                         capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    assert json.loads(out) == ["wide", "", "", "wide", "odd", "wide", "", "wide"]
 
 
 def test_drill_table_says_why_its_numbers_differ():

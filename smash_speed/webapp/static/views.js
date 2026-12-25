@@ -503,7 +503,7 @@ App.views.result = {
     const R = r.row;
     const ciOk = R.speed_initial_ci_low_kmh != null;
     const quality = [];
-    const doubt = speedDoubt(R.speed_initial_kmh, R.speed_initial_ci_low_kmh, R.speed_initial_ci_high_kmh);
+    const doubt = resultDoubt(R);
     if (doubt === "odd") quality.push(["bad", `初速 ${fmt(R.speed_initial_kmh, 0)} km/h は<b>ありえない速さ</b>なので、使わないでください。シャトルではない物を追ったか、打つ人の足元・着地点がずれています。手順 3 を見直してから、もう一度解析してください`]);
     else if (doubt === "wide") quality.push(["warn", ciOk
       ? `初速が<b>はっきりしません</b>（95% の範囲が ${fmt(R.speed_initial_ci_low_kmh, 0)}〜${fmt(R.speed_initial_ci_high_kmh, 0)} km/h と広い）。打つ人の足元・着地点を直すと、狭くなることがあります`
@@ -601,7 +601,7 @@ App.views.list = {
     for (const R of list) {
       const ci = R.speed_initial_ci_low_kmh != null ? `${fmt(R.speed_initial_ci_low_kmh, 0)}–${fmt(R.speed_initial_ci_high_kmh, 0)}` : "—";
       const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
-      const doubt = { odd: ' <span class="badge bad">ありえない速さ</span>', wide: ` <span class="badge warn">${R.speed_initial_ci_low_kmh == null ? "確かさ不明" : "幅が広い"}</span>`, "": "" }[speedDoubt(R.speed_initial_kmh, R.speed_initial_ci_low_kmh, R.speed_initial_ci_high_kmh)];
+      const doubt = { odd: ' <span class="badge bad">ありえない速さ</span>', wide: ` <span class="badge warn">${R.speed_initial_ci_low_kmh == null ? "確かさ不明" : "幅が広い"}</span>`, "": "" }[resultDoubt(R)];
       // まとめて解析したスマッシュは名前が「smash_01_2.1s」なので、どの動画のものか（入っているフォルダ）も出す
       const from = (/[\\/]([^\\/]+)_smashes[\\/]/.exec(R.dir || "") || [])[1];
       const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r" data-l="初速 km/h"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r" data-l="95% の範囲">${ci}${doubt}</td><td class="r" data-l="平均 km/h">${fmt(R.speed_mean_path_kmh, 1)}</td>

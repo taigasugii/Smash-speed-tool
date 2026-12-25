@@ -547,6 +547,17 @@ function speedDoubt(kmh, low, high) {
   return low == null || high == null || !Number.isFinite(low) || high - low > 0.4 * kmh ? "wide" : "";
 }
 
+/**
+ * 解析の結果 1 つ（result.csv の行か、候補の結果）を speedDoubt で見る。
+ * 「4 割」は、当てはめのばらつきだけの範囲で決めた境目。音のずれなども足して広げた範囲（ci_*）しか見ないと、よい結果にも印が付く。
+ * そこで、足す前の範囲（同じ動画の中で比べるときの範囲）が結果に入っていれば、そちらで決める。画面に出す範囲は ci_* のまま。
+ */
+function resultDoubt(R) {
+  return "speed_initial_kmh" in R
+    ? speedDoubt(R.speed_initial_kmh, R.same_video_ci_low_kmh ?? R.speed_initial_ci_low_kmh, R.same_video_ci_high_kmh ?? R.speed_initial_ci_high_kmh)
+    : speedDoubt(R.kmh, R.same_low_kmh ?? R.ci_low_kmh, R.same_high_kmh ?? R.ci_high_kmh);
+}
+
 /** 入れた数を読む（全角・「12.3 秒」も）。空なら null、読めなければ NaN。 */
 function typedNumber(s) {
   const t = String(s).normalize("NFKC").trim().replace(/\s*(秒|s|fps)$/i, "");

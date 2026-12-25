@@ -63,7 +63,7 @@ App.views.fastest = {
     if (!done.length && !failed.length && !odd.length && !stale.length) return;
     const top = done[0];
     // 95% の範囲が広い（初速の 4 割より広い）結果は、たまたま大きく出ただけのことがある
-    const isWide = (R) => speedDoubt(R.kmh, R.ci_low_kmh, R.ci_high_kmh) === "wide";
+    const isWide = (R) => resultDoubt(R) === "wide";
     const sure = top && isWide(top.result) ? done.find((c) => !isWide(c.result)) : null;
     const card = h(`<div class="card"><h2>③ 詳しく解析した結果（速い順）</h2>
       ${top ? `<div class="hero-num" style="margin:8px 0 12px"><span class="muted small">いちばん速いスマッシュ</span>
