@@ -167,6 +167,15 @@ def test_home_status_follows_the_first_run_order(tmp_path, monkeypatch):
     (sd / "shot_list.json").write_text(json.dumps({"video": str(video), "n_hits": 5, "n_rallies": 1}), encoding="utf-8")
     r = client.get("/api/home").get_json()
     assert r["shots"]["done"] and r["shots"]["n_shots"] == 5 and r["next"] == "view"
+    # いちばん速いスマッシュ：詳しく解析したうちの最高。ありえない速さと、直した後まだ解析していないものは除く
+    assert not r["fastest"]["done"]
+    bd = out / "synthetic_smashes"
+    bd.mkdir()
+    res = lambda kmh, **k: {"smash_like": True, "result": {"kmh": kmh, "dir": str(bd), **k}}
+    (bd / "candidates.json").write_text(json.dumps({"info": {}, "candidates": [
+        res(210.0), res(900.0), res(300.0, stale=True), {"smash_like": True, "result": None}, {"smash_like": False}]}), encoding="utf-8")
+    f = client.get("/api/home").get_json()["fastest"]
+    assert f == {"done": True, "n_candidates": 4, "n_done": 1, "best_kmh": 210.0}
 
 
 def test_home_drill_highlights(tmp_path, monkeypatch):

@@ -1609,7 +1609,7 @@ def home_status() -> dict[str, Any]:
     from smash_speed.shot_list import SHOT_LIST_FILE
 
     out: dict[str, Any] = {"video": None, "calibrated": False, "provisional": False, "drill": {"done": False}, "shots": {"done": False},
-                           "next": "video"}
+                           "fastest": {"done": False}, "next": "video"}
     v = S.state.get("video")
     if S.meta is None or not v:
         return out
@@ -1639,8 +1639,24 @@ def home_status() -> dict[str, Any]:
             info = {}
         same = Path(str(info.get("video") or "")).name.lower() == Path(v).name.lower()
         out["shots"] = {"done": same, "dir": str(sd), "n_shots": info.get("n_hits"), "n_rallies": info.get("n_rallies")}
+    out["fastest"] = _fastest_status()
     out["next"] = "calib" if not out["calibrated"] else ("shots" if not out["shots"]["done"] else "view")
     return out
+
+
+def _fastest_status() -> dict[str, Any]:
+    """「いちばん速いスマッシュ」の進み具合：候補の数と、詳しく解析したうちの最高（ありえない速さと、直した後まだのものは除く）。"""
+    from smash_speed.batch import MAX_PLAUSIBLE_KMH
+
+    d = Path(S.state.get("batch_dir") or str(out_root() / f"{_name()}_smashes"))
+    try:
+        cands = json.loads((d / "candidates.json").read_text(encoding="utf-8"))["candidates"]
+        kmh = [float(c["result"]["kmh"]) for c in cands
+               if (c.get("result") or {}).get("kmh") and not _batch_stale(c["result"], S.state.get("calib"))]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"done": False}
+    kmh = [v for v in kmh if v <= MAX_PLAUSIBLE_KMH]
+    return {"done": bool(kmh), "n_candidates": sum(bool(c.get("smash_like")) for c in cands), "n_done": len(kmh), "best_kmh": max(kmh, default=None)}
 
 
 def _shots_dir_for_video() -> str:

@@ -34,7 +34,10 @@ App.views.home = {
     if (r.out_problem) el.appendChild(h(`<div class="callout bad" style="margin-bottom:16px"><b>${esc(r.out_problem)}</b>
       <p style="margin:6px 0 8px">つながるまで、前に解析した動画も「まだ」に見えます（結果は消えていません）。</p><button class="btn sm" onclick="go('settings')">設定を開く</button></div>`));
     if (!r.ok || !r.video) return;
-    const D = r.drill || {}, S = r.shots || {};
+    const D = r.drill || {}, S = r.shots || {}, F = r.fastest || {};
+    const fastDesc = F.done ? `最高 <b>${fmt(F.best_kmh, 0)} km/h</b>（詳しく解析した ${F.n_done} 本のうち）。`
+      : F.n_candidates ? `候補を ${F.n_candidates} 個見つけてあります。詳しく解析すると、速い順に並びます。`
+        : r.calibrated ? "スマッシュだけを探して、速い順に並べます。" : "コートを合わせると探せます。";
     const next = r.next;
     const row = (key, done, title, desc, btn) => `<div class="hs-row ${done ? "done" : ""} ${next === key ? "next" : ""}" data-k="${key}">
         <span class="hs-mark">${done ? "✓" : next === key ? "→" : "・"}</span>
@@ -61,6 +64,8 @@ App.views.home = {
         prov ? "プログラムが作った「仮の合わせ」があります。線がラインに重なっているか見て、よければボタン 1 つで済みます。" :
         "画面の位置を実際の距離にするために、コートのラインに合わせます（カメラを動かさなければ 1 回だけ）。",
         `<button class="btn sm ${next === "calib" ? "primary" : "ghost"}" id="hs-calib">${r.calibrated ? "確かめる" : prov ? "仮の合わせを確かめる →" : "コートを合わせる →"}</button>`)}
+      ${row("fastest", F.done, "いちばん速いスマッシュ", fastDesc,
+        `<button class="btn sm ghost" id="hs-fast" ${r.calibrated ? "" : "disabled"}>${F.done ? "結果を見る" : F.n_candidates ? "続ける" : "スマッシュを探す"}</button>`)}
       ${row("shots", S.done, "ショットの一覧を作る", shotsDesc,
         `<button class="btn sm ${next === "shots" ? "primary" : "ghost"}" id="hs-shots" ${r.calibrated ? "" : "disabled"}>${S.done ? "一覧を見る" : "ショットの一覧へ →"}</button>`)}
       ${row("view", next === "view", "結果を見る", S.done ? "1 枚のレポート（印刷して PDF にもできます）と、日ごとの記録。" : "ショットの一覧ができると見られます。",
@@ -78,6 +83,7 @@ App.views.home = {
     if ($("#hs-hlopen", card)) $("#hs-hlopen", card).onclick = () =>
       openPath(D.highlights);
     $("#hs-calib", card).onclick = () => calibFor("home");
+    $("#hs-fast", card).onclick = () => go("fastest");
     $("#hs-shots", card).onclick = () => go("shots");
     $("#hs-report", card).onclick = () => window.open("/report/shots", "_blank");
   },
