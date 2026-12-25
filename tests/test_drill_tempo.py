@@ -124,3 +124,20 @@ def test_split_streaks_marks_a_missed_hit_but_keeps_the_split():
     assert seg.n_hits.tolist() == [8, 6, 6] and seg.reason.tolist()[0] == "same_side" and seg.reason.iloc[1]
     assert seg.maybe_miss.tolist() == [True, False, False]
     assert not plain.maybe_miss.any()
+
+
+def test_only_same_side_breaks_of_about_one_missed_hit_are_marked():
+    # 0.6 秒ごと。同じ側が続いても間が 3 本分（1.8 秒）なら、とぎれとみて印を付けない
+    a = 1.0 + 0.6 * np.arange(8)
+    t = np.r_[a, a[-1] + 1.8 + 0.6 * np.arange(6)]
+    hits = [Hit(float(x), side="ho"[k % 2]) for k, x in enumerate(t[:8])]
+    hits += [Hit(float(x), side="ho"[(k + 1) % 2]) for k, x in enumerate(t[8:])]
+    det = _det(t[-1] + 1, [])
+    seg = split_streaks(hits, det, W, H)
+    assert seg.reason.tolist() == ["same_side", ""] and not seg.maybe_miss.any()
+    assert split_streaks(hits, det, W, H, SegmentOptions(join_max_factor=3.5)).maybe_miss.tolist() == [True, False]
+    # 床まで落ちて区切った所（相手が続けて打つ）は、間が短くても印を付けない
+    t = np.r_[a, a[-1] + 1.2 + 0.6 * np.arange(6)]
+    hits = [Hit(float(x), side="ho"[k % 2]) for k, x in enumerate(t)]
+    seg = split_streaks(hits, _det(t[-1] + 1, [(a[-1] + 0.2, a[-1] + 1.0)]), W, H)
+    assert seg.reason.iloc[0] == "floor" and not seg.maybe_miss.any()

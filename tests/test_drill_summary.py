@@ -5,9 +5,10 @@ import json
 import numpy as np
 import pandas as pd
 
-from smash_speed.drill import (DETECT_INFO_FILE, HITS_FILE, SEGMENTS_FILE, STATS_FILE, load_drill_kind, summarize,
+from smash_speed.drill import (DETECT_INFO_FILE, HITS_FILE, HITS_VERSION, SEGMENTS_FILE, STATS_FILE, load_drill_kind, summarize,
                                summarize_dir)
 from smash_speed.rally_report import REPORT_FILE, build_drill_report, trend_svg
+from smash_speed.shot_list import DETECTIONS_FILE
 
 
 def _session(intervals: list[float], n_hits: int = 10, pause: float = 6.0, n_streaks: int = 12):
@@ -96,3 +97,48 @@ def test_alternating_drill_uses_mean_as_headline():
     # ふつうの練習は中央値のまま
     hits2, seg2, dur2 = _session([0.6])
     assert summarize(hits2, seg2, dur2)["tempo"]["alternating"] is False
+
+
+def _with_singles(n: int):
+    """12 回の打ち合い（10 本ずつ）の前に、1 本だけの打球を ``n`` 回（10 秒おき）。"""
+    hits, seg, dur = _session([0.6])
+    shift = 10.0 * n
+    t = 1.0 + 10.0 * np.arange(n)
+    one = seg.iloc[[0] * n].assign(t_start=t, t_end=t, n_hits=1, n_h=1, n_o=0)
+    hits = pd.concat([pd.DataFrame({"t": t, "side": "h"}), hits.assign(t=hits.t + shift)], ignore_index=True)
+    seg = pd.concat([one, seg.assign(t_start=seg.t_start + shift, t_end=seg.t_end + shift)], ignore_index=True)
+    return hits, seg, dur + shift
+
+
+def test_single_hits_are_not_counted_as_streaks():
+    hits, seg, dur = _with_singles(10)
+    st = summarize(hits, seg, dur)
+    assert st["n_single"] == 10 and st["n_streaks"] == 12 and st["n_hits"] == 130
+    assert st["streak_hits"]["median"] == 10 and st["streak_hits"]["share_10_plus"] == 1.0
+    assert len(st["streaks"]) == 12 and sum(v["n"] for v in st["ends"].values()) == 12
+    c = st["change"]["streak_hits"]
+    assert c is None or not c["changed"]                       # 始めの 1 本だけの打球を「短かった」と数えない
+    plain = summarize(*_session([0.6]))
+    assert st["tempo"] == plain["tempo"] and st["active_s"] == plain["active_s"] and plain["n_single"] == 0
+
+
+def test_only_single_hits():
+    hits, seg, dur = _with_singles(3)
+    st = summarize(hits[:3], seg[:3], 30.0)
+    assert st["n_streaks"] == 0 and st["n_single"] == 3 and st["streak_hits"]["median"] is None and st["streaks"] == []
+
+
+def test_summarize_dir_brings_an_older_output_up_to_date(tmp_path):
+    # 種類を変えるなどでまとめだけ書き直しても、区切り・数え方と版がずれない。検出がなければ版は変えない
+    hits, seg, dur = _session([0.6], n_streaks=2)
+    path = tmp_path / DETECT_INFO_FILE
+    hits.to_csv(tmp_path / HITS_FILE, index=False)
+    seg.to_csv(tmp_path / SEGMENTS_FILE, index=False)
+    path.write_text(json.dumps({"duration_s": dur, "frame_size": [1920, 1080], "hits_version": 2}), encoding="utf-8")
+    summarize_dir(tmp_path, progress=lambda s: None)
+    assert json.loads(path.read_text(encoding="utf-8"))["hits_version"] == 2
+    t = np.arange(int(dur * 30)) / 30
+    pd.DataFrame({"frame": np.arange(len(t)), "timestamp": t, "x_px": 900 + 300 * np.sin(np.pi * t), "y_px": 500.0, "visible": 1,
+                  "confidence": 1.0, "track_id": 0}).to_csv(tmp_path / DETECTIONS_FILE, index=False)
+    summarize_dir(tmp_path, progress=lambda s: None)
+    assert json.loads(path.read_text(encoding="utf-8"))["hits_version"] == HITS_VERSION
