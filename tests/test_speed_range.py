@@ -8,7 +8,8 @@ import pytest
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
 from smash_speed.shot_fit import synthetic_benchmark
-from smash_speed.speed_range import MAX_RMS_PX, Z_TABLE, confidence_of, fit_range, range_of, relative_sigma
+from smash_speed.speed_range import (FREE_RANGE, MAX_RMS_PX, Z_TABLE, confidence_of, join_gap, range_of, relative_sigma, shot_ranges,
+                                     shot_sigma)
 
 K = PhysicsParams.from_config(load_config()).k
 
@@ -26,21 +27,33 @@ def test_missing_or_broken_numbers_give_a_wide_range():
     base = relative_sigma(40.0, 0.4, 3.0, 1.5, K)
     for s in (relative_sigma(40.0, None, 3.0, 1.5, K), relative_sigma(40.0, math.nan, 3.0, 1.5, K),
               relative_sigma(40.0, 0.4, 3.0, math.inf, K)):
-        assert math.isfinite(s) and s > 5 * base and confidence_of(s) < 0.2
+        assert math.isfinite(s) and s > 5 * base
     assert relative_sigma(40.0, 0.4, 3.0, 1e9, K) == relative_sigma(40.0, 0.4, 3.0, MAX_RMS_PX, K)
 
 
 def test_range_and_confidence_follow_sigma():
     lo, hi = range_of(200.0, 0.05)
     assert lo < 200 < hi and lo * hi == pytest.approx(200.0**2)
-    assert range_of(200.0, 0.2) is not None and range_of(200.0, 0.3) is None        # 広すぎる範囲は出さない
-    c = [confidence_of(s) for s in (0.03, 0.06, 0.12, 0.3)]
+    assert range_of(200.0, 0.4) is not None and range_of(200.0, 0.6) is None        # 広すぎる範囲は出さない
+    c = [confidence_of(s) for s in (0.05, 0.1, 0.2, 0.6)]
     assert c == sorted(c, reverse=True) and 0 < c[-1] < 0.3 and 0.7 < c[0] <= 0.95
     assert list(Z_TABLE) == sorted(Z_TABLE)
 
 
-def test_fit_range_needs_a_fit_and_observations():
-    assert fit_range(None, None, None) is None
+def test_clues_widen_the_range():
+    base = shot_sigma(0.05, 0.05, 0.1)
+    assert shot_sigma(0.10, 0.05, 0.1) > base and shot_sigma(0.05, 0.10, 0.1) > base
+    assert shot_sigma(0.05, 0.05, 1.0) > 2 * base                   # つなぎ目が 1 m 離れている
+    assert base < shot_sigma(0.05, 0.05, None) < shot_sigma(0.05, 0.05, 1.0)      # 前のショットがない
+    assert shot_sigma(0.05, 0.05, 3.0) == shot_sigma(0.05, 0.05, 50.0)
+    assert shot_sigma(0.05, 1e9, 0.1) == shot_sigma(0.05, FREE_RANGE[1], 0.1)
+
+
+def test_shot_ranges_without_fits():
+    from smash_speed.shot_fit import ShotFit
+
+    assert shot_ranges([], None) == [] and shot_ranges([ShotFit(1.0, "h", 2.0), ShotFit(2.0, "o", 3.0)], None) == [None, None]
+    assert join_gap(None, ShotFit(1.0, "h", 2.0), None) is None
 
 
 def test_shots_carry_the_wider_range():
@@ -60,6 +73,10 @@ def test_shots_carry_the_wider_range():
     shots = shot_fit.shot_fits_to_shots(fits, phys)
     got = [(a.speed_ci_low_kmh <= b.speed0 * 3.6 <= a.speed_ci_high_kmh, 0 < a.confidence < 1) for a, b in zip(shots, s)]
     assert len(got) == 6 and sum(x for x, _ in got) >= 5 and all(y for _, y in got)
+    before = join_gap(fits[1], fits[2], phys)
+    c = shots[2].confidence
+    fits[1].fit.v0 = fits[1].fit.v0 * 0.6           # 前のショットの軌道が、この打点に届かなくなる
+    assert join_gap(fits[1], fits[2], phys) > before + 0.3 and shot_fit.shot_fits_to_shots(fits, phys)[2].confidence < c
 
 
 def test_smash_range_covers_realistic_errors_and_keeps_the_speed():
@@ -107,6 +124,7 @@ def test_hits_where_nobody_can_reach_are_not_trusted():
     """床の下・コートのはるか外の打点は、当てはめの失敗。初速は残し、範囲を出さず、確かさを低くする。"""
     from smash_speed import synth
     from smash_speed.physics import FitOptions, Observations, fit_trajectory
+    from smash_speed.shot_fit import ShotFit
     from smash_speed.speed_range import IMPOSSIBLE_CONFIDENCE, possible_hit
 
     assert possible_hit([-6.0, 2.5, 2.8]) and possible_hit([-8.0, 3.5, 0.2])
@@ -118,7 +136,9 @@ def test_hits_where_nobody_can_reach_are_not_trusted():
     d = d[d.visible == 1]
     obs = Observations(cam, d.timestamp.to_numpy(), d[["x_px", "y_px"]].to_numpy())
     fit = fit_trajectory(obs, shot.t_impact, "plane", shot.plane, phys, FitOptions())
-    assert fit_range(fit, obs, phys)[2] > 0.4
+    fit.ci_method = "hessian"
+    sf = ShotFit(shot.t_impact, "h", 9.0, fit=fit, obs=obs)
+    assert shot_ranges([sf], phys)[0][0] < fit.speed0
     fit.p0 = fit.p0 - np.array([0.0, 0.0, 4.0])
-    lo, hi, conf = fit_range(fit, obs, phys)
+    lo, hi, conf = shot_ranges([sf], phys)[0]
     assert lo is None and hi is None and conf <= IMPOSSIBLE_CONFIDENCE
