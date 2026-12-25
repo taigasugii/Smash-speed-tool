@@ -103,6 +103,16 @@ def test_compare_with_rules_keeps_rallies_together():
         compare_with_rules(table.iloc[:0])
 
 
+def test_compare_by_video_leaves_whole_videos_out():
+    table = pd.concat([label_table(synthetic_labels(4, seed=i, video_name=f"v{i}.mp4")) for i in range(3)], ignore_index=True)
+    # 動画 v0 にしかない種類は、v0 を外して学習したモデルには出てこない
+    table.loc[(table.true == "lob") & (table.video_name != "v0.mp4"), "true"] = "clear"
+    r = compare_with_rules(table, by_video=True)
+    assert r["k"] == 3
+    rows = r["rows"]
+    assert "lob" not in set(rows.model[rows.video_name == "v0.mp4"])
+
+
 def test_synthetic_labels_round_trip(tmp_path, capsys):
     """合成ラベルを shot_labels.csv に書いて読み直し、表にする（打点・速度のないラベルと知らない種類は外す）。"""
     labels = synthetic_labels(n_rallies=3, seed=0)

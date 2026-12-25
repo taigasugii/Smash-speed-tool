@@ -41,6 +41,12 @@ IMG_5288 スマッシュ・IMG_5289 スマッシュレシーブ）。
 打ち合いの中は交互になるように付けている）。続いた打ち合いの区切りは `agent/checks/check_drill_segments.py`
 （`rally` の列と比べる。G4）。
 
+## ショットの種類の仮のラベル（`shot_types_by_model.csv`、B7b）
+
+**人の正解ではない。** AI のモデルが、プログラムの判定を見ないでコマと軌道の図から付けた 201 本（`labeled_by` = `model`）。`certainty` は
+はっきり `sure`・たぶん `likely`・迷う `unsure`。残りの列はショットの一覧の値（`smash_speed/shot_labels.py` の `ShotLabel` と同じ名前）。
+人が画面で付けるラベル（出力の場所の `shot_labels.csv`）とは混ぜない。比べ方は `compare_shot_types.py`。
+
 ## スマッシュの正しい初速（`smash_points.json` → `agent/checks/real_videos_truth.json`）
 
 品質チェックの実動画の基準（`agent/checks/real_videos_baseline.json`）のスマッシュのうち 11 本について、コマを見て
