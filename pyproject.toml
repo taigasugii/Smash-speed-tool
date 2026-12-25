@@ -41,6 +41,9 @@ smash-speed-gui = "smash_speed.webapp.server:main"
 [tool.setuptools.packages.find]
 include = ["smash_speed*"]
 
+[tool.setuptools.package-data]
+smash_speed = ["drill_pick_model.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

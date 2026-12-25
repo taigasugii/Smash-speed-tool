@@ -86,13 +86,27 @@ DRILL_HIT_KWARGS: dict[str, Any] = {
 
 
 def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, frame_size: tuple[int, int],
-               **kw: Any) -> list[Hit]:
+               pick: bool = True, **kw: Any) -> list[Hit]:
     """絞り込んだ検出と打球音から打球を見つける（``hits.find_hits``。コート合わせがないので、打った側は空欄）。
 
     練習は続けて打つので、``rally_gap_s`` は既定のまま。打った側をそろえる単位は G3 で決める。
     見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を、``drop_floor_bounces`` で床に落ちた音を、
     ``drop_weak_hits`` でシャトルの動きのない打球音と飛んでいる途中の弱い変化を外す。
+    最後に、この決まりの打球を手がかりの 1 つにして、候補の並びごと選び直す（``drill_pick``。G2f）。打球音がないとき・打球が
+    少ないとき・``pick`` が偽のときは、決まりの打球をそのまま返す。
     """
+    rule = drill_rule_hits(det, fps, onsets, frame_size, **kw)
+    if not (pick and onsets):
+        return rule
+    from smash_speed.drill_pick import pick_drill_hits
+
+    picked = pick_drill_hits(det, fps, onsets, frame_size, rule)
+    return rule if picked is None else picked
+
+
+def drill_rule_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, frame_size: tuple[int, int],
+                    **kw: Any) -> list[Hit]:
+    """決まりだけで見つけた打球（G2d まで）。"""
     base = dict(DRILL_HIT_KWARGS)
     if not onsets:
         del base["min_track_score"]   # 音がなければ軌道の変化だけが手がかりなので、しきい値を上げない
