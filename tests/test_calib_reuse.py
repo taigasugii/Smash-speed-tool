@@ -54,6 +54,31 @@ def test_finds_the_calibration_made_from_the_same_place(tmp_path):
     assert find_reusable(img, [moved, turned]) is None                                       # 動かしたカメラの合わせは出さない
 
 
+def _video(path, img):
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30, (W, H))
+    for _ in range(3):
+        w.write(img)
+    w.release()
+    return path
+
+
+def test_background_of_the_source_video_decides_when_it_can_be_read(tmp_path):
+    """ラインの多い体育館では、違う位置の合わせのラインも偶然に重なる。合わせを作った動画があれば、背景が重なるかで決める。"""
+    img = _image(_camera())
+    wall = np.random.default_rng(1).integers(0, 255, (18, 96, 3), np.uint8)
+    here, other = img.copy(), img.copy()
+    here[:360] = cv2.resize(wall, (W, 360), interpolation=cv2.INTER_NEAREST)
+    other[:360] = here[:360, ::-1]
+    same = _save(tmp_path / "a_calibration.json", _camera(), str(_video(tmp_path / "a.mp4", here)))
+    far = _save(tmp_path / "b_calibration.json", _camera(), str(_video(tmp_path / "b.mp4", np.roll(other, 200, axis=1))))
+    assert find_reusable(here, [far]) is None                     # ラインは全部重なるが、背景が違う
+    got = find_reusable(here, [far, same])
+    assert got["by"] == "background" and got["path"] == str(same) and got["off_px"] < 3
+    moved = _save(tmp_path / "c_calibration.json", _camera(), "D:/old/a.mp4")
+    assert find_reusable(here, [moved], tmp_path)["by"] == "background"       # 動画を今の動画と同じフォルダに移していても見つける
+    assert find_reusable(here, [moved])["by"] == "lines"                      # 動画がなければ、ラインで決める
+
+
 def test_screen_offers_only_a_matching_calibration(tmp_path, monkeypatch):
     from smash_speed.webapp import server
 

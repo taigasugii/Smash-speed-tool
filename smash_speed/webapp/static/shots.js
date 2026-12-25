@@ -10,7 +10,7 @@ App.views.shots = {
   sort: "time",    // time（時刻の順）| speed（速い順）
 
   async render(el) {
-    if (!requireVideo(el) || !requireCalib(el)) return;
+    if (!requireVideo(el)) return;
     const r = await api.get("/api/shots");
     const same = (a, b) => (a || "").replace(/\\/g, "/").toLowerCase() === (b || "").replace(/\\/g, "/").toLowerCase();
     const base = (p) => (p || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
@@ -21,8 +21,20 @@ App.views.shots = {
     this.notHit = r.not_hit || null;
     this.notHitLabel = r.not_hit_label || "打球ではない";
     this.stats = r.label_stats || null;
-    this.renderStart(el, info, shots.length > 0, !!r.model, r.model_hint);
+    this.center = r.camera_center || null;
+    // コート合わせは解析を始めるときだけ要る。「まとめて解析」が仮の合わせで作った一覧は、合わせる前でも見られるようにする
+    const calibrated = App.calib && !App.calib.error;
+    if (calibrated) this.renderStart(el, info, shots.length > 0, !!r.model, r.model_hint);
+    else if (!mine) { requireCalib(el); return; }
     if (!mine) return;
+    if (info.calib_provisional || !calibrated) {
+      const note = h(`<div class="callout warn" style="margin-bottom:16px"><div>${info.calib_provisional
+        ? "この一覧は、プログラムが作った「仮の合わせ」で解析したものです。速さと位置は目安です。" : "この動画のコート合わせが、今は見つかりません。前に解析した一覧を出しています。"}${calibrated
+        ? "コートを合わせ直したときは、「解析し直す」を押すと新しい合わせで作り直します。" : "コートの合わせを確かめると、解析し直せます。"}</div>
+        ${calibrated ? "" : '<button class="btn sm" style="margin-top:8px">コートの合わせを確かめる →</button>'}</div>`);
+      if (!calibrated) $("button", note).onclick = () => calibFor("shots");
+      el.appendChild(note);
+    }
     this.renderSummary(el, info, shots);
     this.renderExport(el, info, shots, r.files || {});
     if (r.movement) this.renderMovement(el, r.movement, r.files || {});
@@ -300,7 +312,7 @@ App.views.shots = {
 
   // 側（h は x < 0、o は x > 0）を、カメラから見た言葉に直す。ネットの真横から撮った動画は左・右、ほかは手前・奥、カメラの位置が分からなければ片側・反対側
   side(s) {
-    const [cx, cy] = (App.calib && App.calib.camera_center) || [];
+    const [cx, cy] = this.center || (App.calib && App.calib.camera_center) || [];
     if (cx == null) return s === "h" ? "片側" : "反対側";
     if (Math.abs(cx) < 2 && Math.abs(cy) > 3) return (s === "h") === (cy < 0) ? "左" : "右";
     return (s === "h") === (cx < 0) ? "手前" : "奥";
