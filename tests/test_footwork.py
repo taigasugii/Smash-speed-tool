@@ -121,6 +121,23 @@ def test_synthetic_benchmark_small():
     assert r["uncertain_share"] < 0.2
 
 
+def test_errors_against_truth_by_box_noise():
+    """M4：揺れなし・3 倍の揺れで、正解の足元との差を測る（表は docs/footwork.md）。"""
+    calm = synthetic_benchmark(n_sessions=1, n_rallies=4, noise_scale=0.0)
+    rough = synthetic_benchmark(n_sessions=1, n_rallies=4, noise_scale=3.0)
+    # 揺れがなくても、ならすので最高の速さは低く出る（1 本の短い動きの山が削れる）。上には出ない
+    assert -1.5 < calm["move_peak_mps"]["bias"] < 0, calm
+    assert calm["move_distance_m"]["median_abs"] <= 0.35
+    assert calm["recovery_s"]["median_abs"] <= 0.07 and calm["prep_s"]["median_abs"] <= 0.07
+    # 揺れが大きいと、外れ（90% 点）が大きくなる。動き出しは早めに出る
+    for c in ("move_distance_m", "move_peak_mps", "reaction_s"):
+        assert rough[c]["p90_abs"] > calm[c]["p90_abs"], (c, calm[c], rough[c])
+    assert rough["reaction_s"]["bias"] < 0
+    # 倍率 1 は今までの既定の揺れと同じ
+    assert synthetic_benchmark(n_sessions=1, n_rallies=2) == synthetic_benchmark(n_sessions=1, n_rallies=2,
+                                                                                 noise_scale=1.0)
+
+
 def test_foot_noise_and_uncertain_feet_are_used():
     """K3：``foot_noise_m`` の大きい選手は最高の速さを強くならし、「足元が不確か」の多い窓は確かでないとする。"""
     import numpy as np
