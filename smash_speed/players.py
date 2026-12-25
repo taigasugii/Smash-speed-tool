@@ -121,7 +121,7 @@ def ensure_model(name: str = DEFAULT_MODEL, models_dir: str | Path | None = None
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
-    progress(f"[準備] 人の検出のモデル（{name}）を取得中")
+    progress(f"[進行] 人を探すためのデータを取り込んでいます（最初の 1 回だけ）")
     download(_YOLOX_URL.format(name=name), tmp, "人を探すためのデータ")
     digest = _sha256(tmp)
     if digest != MODELS[name]:
