@@ -151,6 +151,11 @@ class Walk:
                   .replace(chr(10), " / ") + "）", flush=True)
         return ok
 
+    def baseline_detector(self) -> None:
+        """学習したモデル（ckpts/shuttle）がある PC では「練習させた見つけ方」が最初から入っているが、合成の動画（白い背景）では
+        シャトルを見つけないので外す（実動画のための見つけ方）。"""
+        self.c.js("(() => { const m = document.querySelector('#model'); if (m && m.checked) m.click(); })()")
+
     def task_id(self) -> str | None:
         return self.c.js("Task.id")
 
@@ -337,6 +342,7 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         w.step("「基礎打ちを解析する」（コート合わせの前にできる）", w.click("基礎打ちを解析する"))
         w.step("「基礎打ちの解析」の画面に練習の種類が出る", w.wait("App.current === 'drill' && document.querySelector('#kinds button')", 15))
         w.click("そのほか", "document.querySelector('#kinds')")
+        w.baseline_detector()
         w.step("「解析する」", w.click("解析する", "document.querySelector('#content')"))
         st = w.wait_task(prev, 900)
         w.step("基礎打ちのまとめが出る", w.wait("App.current === 'drill' && document.querySelector('#content .kpis')", 30), st)
@@ -359,9 +365,7 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         w.step("ショットの一覧の画面", w.wait("App.current === 'shots' && [...document.querySelectorAll('#content button')]"
                                           ".some(b => b.textContent.includes('解析を始める'))", 30))
         w.shot("shots_start")
-        # 学習したモデル（ckpts/shuttle）がある PC では「練習させた見つけ方」が最初から入っているが、合成の動画（白い背景）では
-        # シャトルを見つけないので外す（実動画のための見つけ方）
-        c.js("(() => { const m = document.querySelector('#model'); if (m) m.checked = false; })()")
+        w.baseline_detector()
         prev = w.task_id()
         w.step("「解析を始める」", w.click("解析を始める"))
         st = w.wait_task(prev, 900)
@@ -388,7 +392,7 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         w.wait("document.querySelector('#kinds button')", 15)
         w.click("ドライブ", "document.querySelector('#kinds')")
         w.shot("drill_start")
-        c.js("(() => { const m = document.querySelector('#model'); if (m && m.checked) m.click(); })()")      # 合成の動画では使えない（上と同じ）。まとめて解析も、この選び方のまま
+        w.baseline_detector()      # まとめて解析も、この選び方のまま
         prev = w.task_id()
         w.step("種類を選んで「解析する」", w.click("解析する", "document.querySelector('#content')"))
         st = w.wait_task(prev, 900)

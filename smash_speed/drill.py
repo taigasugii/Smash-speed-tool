@@ -25,9 +25,9 @@ import pandas as pd
 from smash_speed.errors import AnalysisError
 from smash_speed.hits import Hit, find_hits, match_hits
 from smash_speed.session_change import drill_change_words, drill_changes, streak_rows
-from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, ShotListOptions, TrackFilter, choose_tracknet,
-                                   detect_all, hit_onsets, load_detections, one_per_frame, recorded_at, select_tracks,
-                                   tracknet_detections, tracknet_hint)
+from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, TRY_BASELINE_HINT, ShotListOptions, TrackFilter,
+                                   choose_tracknet, detect_all, hit_onsets, load_detections, one_per_frame,
+                                   recorded_at, select_tracks, tracknet_detections, tracknet_hint)
 from smash_speed.slow_motion import warn_if_slow
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import check_video, probe
@@ -372,7 +372,8 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     det.to_csv(out / DETECTIONS_FILE, index=False)
     n_vis = int(det.visible.sum())
     if n_vis < 5:
-        raise AnalysisError("シャトルがほとんど見つかりませんでした。", ["シャトルが写っている動画かを確かめてください。"])
+        raise AnalysisError("シャトルがほとんど見つかりませんでした。", ["シャトルが写っている動画かを確かめてください。"]
+                            + ([TRY_BASELINE_HINT] if tracknet is not None else []))
     progress(f"[進行] シャトルらしい軌道 {int(tab.selected.sum())} / {len(tab)} 本、見えたコマ {n_vis} / {len(det)}")
     lap("shuttle_tracks")
 

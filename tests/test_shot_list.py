@@ -475,6 +475,30 @@ def test_default_tracknet_falls_back_to_the_baseline_detector(rally_video, tmp_p
         analyze_video(ShotListOptions(out_dir=tmp_path / "gone2", **o), CFG, progress=lambda m: None)
 
 
+def test_model_that_finds_nothing_tells_to_try_the_ordinary_detector(rally_video, tmp_path, monkeypatch):
+    """学習したモデルで何も見つからないとき（合成の動画など）は、印を外すことを画面に出す。今の検出のときは出さない。"""
+    from smash_speed import drill, shot_list
+    from smash_speed.errors import AnalysisError
+
+    d, _ = rally_video
+    empty = tmp_path / "none.csv"
+    pd.DataFrame({"frame": np.arange(100), "x_px": np.nan, "y_px": np.nan, "visible": 0}).to_csv(empty, index=False)
+    for m in (drill, shot_list):
+        monkeypatch.setattr(m, "tracknet_detections", lambda *a, **k: empty)
+
+    def run(name, **how):
+        with pytest.raises(AnalysisError) as shots:
+            analyze_video(ShotListOptions(d / "rally.mp4", d / "calibration.json", tmp_path / name, use_audio=False, **how),
+                          CFG, progress=lambda m: None)
+        with pytest.raises(AnalysisError) as hits:
+            drill.detect(drill.DrillDetectOptions(d / "rally.mp4", tmp_path / f"{name}_drill", use_audio=False, **how),
+                         CFG, progress=lambda m: None)
+        return [shot_list.TRY_BASELINE_HINT in e.value.hints for e in (shots, hits)]
+
+    assert run("model", tracknet=tmp_path / "model.pt") == [True, True]
+    assert run("csv", detections=empty) == [False, False]
+
+
 def test_load_detections_checks_columns_and_cuts_the_range(tmp_path):
     from smash_speed.errors import AnalysisError
     from smash_speed.shot_list import load_detections
