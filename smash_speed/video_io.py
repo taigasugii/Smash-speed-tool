@@ -70,6 +70,10 @@ def _run_json(cmd: list[str]) -> dict[str, Any]:
 class VideoFileError(AnalysisError, ValueError):
     """動画ファイルそのものが解析できないときの例外（壊れている・映像がないなど）。"""
 
+    def __str__(self) -> str:
+        """例外を文字にするだけの所（画面の「動画を読み込めませんでした: …」）でも、することが分かるようにする。"""
+        return " ".join([self.message, *self.hints])
+
 
 _REMAKE_HINT = "撮ったスマホから、もう一度コピーし直してください。"
 _CONVERT_HINT = "スマホやパソコンの動画アプリで開けるときは、MP4 で書き出し直した動画を使ってください。"
@@ -80,9 +84,9 @@ def _unreadable(path: Path, detail: str) -> VideoFileError:
     if path.stat().st_size == 0:
         return VideoFileError(f"動画 {path.name} の中身が空です（0 バイト）。", [_REMAKE_HINT])
     if "moov atom not found" in detail:
-        return VideoFileError(f"動画 {path.name} が途中で切れているか、動画のファイルではないため、読めません。",
+        return VideoFileError(f"動画 {path.name} が途中で切れているか、動画のファイルではないため、読めませんでした。",
                               ["コピーや録画が最後まで終わっていないときに起こります。" + _REMAKE_HINT])
-    return VideoFileError(f"{path.name} を動画として読めません。", ["動画のファイルかを確かめてください。" + _REMAKE_HINT, _CONVERT_HINT])
+    return VideoFileError(f"{path.name} を動画として読めませんでした。", ["動画のファイルかを確かめてください。" + _REMAKE_HINT, _CONVERT_HINT])
 
 
 @dataclass

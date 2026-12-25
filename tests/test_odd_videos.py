@@ -164,11 +164,11 @@ def test_unreadable_files_say_why_in_japanese(clips, tmp_path):
     (tmp_path / "text.mp4").write_text("hello", encoding="utf-8")
     ff("-i", clips / "a.wav", "-c:a", "aac", tmp_path / "sound.m4a")
     for path, words in ((clips / "cut_moov.mp4", "途中で切れて"), (tmp_path / "empty.mp4", "空"),
-                        (tmp_path / "text.mp4", "読めません"), (tmp_path / "sound.m4a", "映像トラックがありません"),
+                        (tmp_path / "text.mp4", "読めませんでした"), (tmp_path / "sound.m4a", "映像トラックがありません"),
                         (tmp_path / "ない.mp4", "見つかりません")):
         with pytest.raises(VideoFileError, match=words) as e:
             probe(path)
-        assert isinstance(e.value, AnalysisError) and e.value.hints
+        assert isinstance(e.value, AnalysisError) and e.value.hints and e.value.hints[0] in str(e.value)
 
 
 def test_warnings(clips):
