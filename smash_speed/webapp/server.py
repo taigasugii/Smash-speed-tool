@@ -1589,14 +1589,14 @@ def run(kind: str):
 
 
 def videos_dir() -> str:
-    """まとめて解析する動画のフォルダ（画面で選んだもの。なければ ``.agent/config.json`` の ``videos_dir``）。"""
+    """まとめて解析する動画のフォルダ（画面で選んだもの。なければ ``.agent/config.json`` の ``videos_dir``、それもなければ開いている動画の所）。"""
     if S.state.get("videos_dir"):
         return str(S.state["videos_dir"])
     try:
-        return str(json.loads((PROJECT_ROOT / ".agent" / "config.json").read_text(encoding="utf-8-sig"))
-                   .get("videos_dir") or "")
+        d = str(json.loads((PROJECT_ROOT / ".agent" / "config.json").read_text(encoding="utf-8-sig")).get("videos_dir") or "")
     except (OSError, json.JSONDecodeError):
-        return ""
+        d = ""
+    return d or (str(Path(S.state["video"]).parent) if S.state.get("video") else "")
 
 
 def home_status() -> dict[str, Any]:
@@ -1805,14 +1805,37 @@ def _row(csv: Path) -> dict[str, Any] | None:
 
 @app.get("/api/results")
 def results():
+    from smash_speed.safe_file import is_hidden
+
     rows = []
     for p in sorted(out_root().glob("**/result.csv"), key=lambda p: p.stat().st_mtime, reverse=True):
         r = _row(p)
         if r:
             r["dir"] = str(p.parent)
             r["mtime"] = p.stat().st_mtime
+            r["hidden"] = is_hidden(p)
             rows.append(r)
     return ok(rows=rows)
+
+
+@app.post("/api/results/hide")
+def hide_result():
+    """スマッシュ 1 本の結果を、一覧から外す・戻す。印を置くだけで、結果のファイルは消さない。"""
+    from smash_speed.safe_file import HIDDEN_MARK
+
+    q = request.get_json(force=True)
+    p = _under_out_root(Path(str(q.get("dir") or "")) / "result.csv") if q.get("dir") else None
+    if p is None or not p.is_file():
+        return err("この結果は見つかりませんでした。「結果の一覧」を開き直してください。")
+    mark = p.parent / HIDDEN_MARK
+    try:
+        if q.get("hide"):
+            mark.touch()
+        else:
+            mark.unlink(missing_ok=True)
+    except OSError:
+        return err("保存先に書き込めませんでした。フォルダが読み取り専用でないか、つながっているかを確かめてください。")
+    return ok()
 
 
 @app.get("/api/sessions")

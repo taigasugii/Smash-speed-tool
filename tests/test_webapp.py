@@ -552,3 +552,49 @@ def test_shots_api_movement(client, tmp_path):
     p = g["movement"]["players"]["h0"]
     assert p["distance_m"] > 5 and p["zones"]["grid"] and "heatmap" not in p
     assert g["files"]["movement_svg"].endswith("movement.svg")
+
+
+def test_hide_results_from_the_list(client, tmp_path):
+    """要らない結果を一覧と集計表から外す・戻す（N45）。ファイルは消さない。解析し直したらまた出る。"""
+    import os
+
+    import pandas as pd
+
+    from smash_speed import cli
+    from smash_speed.webapp import server
+
+    out = tmp_path / "hide_out"
+    server.S.state["out_root"] = str(out)
+    for name in ("good", "bad"):
+        (out / name).mkdir(parents=True)
+        pd.DataFrame([{"shot": name, "speed_initial_kmh": 200.0, "speed_mean_path_kmh": 100.0}]).to_csv(out / name / "result.csv", index=False)
+
+    def hidden():
+        return {r["shot"]: r["hidden"] for r in client.get("/api/results").get_json()["rows"]}
+
+    assert hidden() == {"good": False, "bad": False}
+    assert client.post("/api/results/hide", json={"dir": str(out / "bad"), "hide": True}).get_json()["ok"]
+    assert hidden() == {"good": False, "bad": True} and (out / "bad" / "result.csv").exists()
+    assert cli.main(["summarize", "--results", str(out), "--out", str(out / "summary.csv")]) == 0
+    shots = set(pd.read_csv(out / "summary.csv").shot.str.strip())
+    assert "good" in shots and "bad" not in shots
+    later = (out / "bad" / "result.csv").stat().st_mtime + 10
+    os.utime(out / "bad" / "result.csv", (later, later))                       # 同じ場所に解析し直した
+    assert hidden()["bad"] is False
+    client.post("/api/results/hide", json={"dir": str(out / "good"), "hide": True})
+    assert client.post("/api/results/hide", json={"dir": str(out / "good"), "hide": False}).get_json()["ok"]
+    assert hidden()["good"] is False
+    for d in (str(tmp_path), str(out / "none"), "", None):                     # 保存先の外・ない所には印を置かない
+        assert not client.post("/api/results/hide", json={"dir": d, "hide": True}).get_json()["ok"]
+
+
+def test_queue_folder_defaults_to_the_open_video(client, tmp_path, monkeypatch):
+    """「まとめて解析」のフォルダは、まだ選んでいなければ開いている動画の所（N45）。"""
+    from smash_speed.webapp import server
+
+    monkeypatch.setattr(server, "PROJECT_ROOT", tmp_path)
+    server.S.state.pop("videos_dir", None)
+    server.S.state["video"] = str(tmp_path / "movies" / "a.mp4")
+    assert server.videos_dir() == str(tmp_path / "movies")
+    server.S.state["videos_dir"] = str(tmp_path / "other")
+    assert server.videos_dir() == str(tmp_path / "other")

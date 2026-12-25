@@ -34,3 +34,15 @@ def write_text(path: str | Path, text: str) -> None:
                 time.sleep(0.05 * (k + 1))
     finally:
         tmp.unlink(missing_ok=True)
+
+
+HIDDEN_MARK = "hidden_from_list"   # 一覧から外した結果のフォルダに置く印（中身は空。結果は消さない）
+
+
+def is_hidden(result_csv: str | Path) -> bool:
+    """「結果の一覧」から外した結果か。外した後に同じ場所へ解析し直したら、また一覧に出す。"""
+    p = Path(result_csv)
+    try:
+        return (p.parent / HIDDEN_MARK).stat().st_mtime_ns >= p.stat().st_mtime_ns
+    except OSError:
+        return False

@@ -429,7 +429,9 @@ def cmd_synth(a: argparse.Namespace, cfg: dict) -> int:
 def cmd_summarize(a: argparse.Namespace, cfg: dict) -> int:
     from smash_speed.report import summarize
 
-    files = sorted(Path(a.results).glob("**/result.csv"))
+    from smash_speed.safe_file import is_hidden
+
+    files = [p for p in sorted(Path(a.results).glob("**/result.csv")) if not is_hidden(p)]   # 一覧から外したものは集計しない
     if not files:
         print("result.csv が見つかりません", file=sys.stderr)
         return 1

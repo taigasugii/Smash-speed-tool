@@ -577,26 +577,38 @@ App.views.list = {
   async render(el) {
     await this.sessions(el);
     const r = await api.get("/api/results");
-    const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">スマッシュ 1 本ずつの解析（${r.rows.length} 件）</h2>
+    const hidden = r.rows.filter((R) => R.hidden), showHidden = this.showHidden && hidden.length > 0;
+    const list = showHidden ? hidden : r.rows.filter((R) => !R.hidden);
+    const c = h(`<div class="card"><div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">スマッシュ 1 本ずつの解析（${showHidden ? "一覧から外したもの " : ""}${list.length} 件）</h2>
       <button class="btn sm" id="sum">集計表（CSV）を作る</button><button class="btn sm pc-only" id="open">出力フォルダを開く</button></div>
       <div class="seg" id="srt" style="margin-bottom:8px"><button data-v="new">新しい順</button><button data-v="speed" title="ありえない速さのものは最後に並べます">速い順</button></div>
-      <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th></tr></thead><tbody></tbody></table></div></div>`);
+      ${hidden.length ? `<button class="btn sm ghost" id="hid" style="margin-bottom:8px">${showHidden ? "一覧に戻る" : `一覧から外した ${hidden.length} 件を見る`}</button>` : ""}
+      <div style="overflow:auto"><table class="tbl stack-sm"><thead><tr><th>名前</th><th class="r">初速 km/h</th><th class="r">95% の範囲</th><th class="r">平均 km/h</th><th class="r">fps</th><th>打点の求め方</th><th class="r">ずれ px</th><th>日時</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
     el.appendChild(c);
     const tb = $("tbody", c);
-    if (!r.rows.length) tb.appendChild(h(`<tr><td colspan="8" class="muted">まだありません</td></tr>`));
+    if (!list.length) tb.appendChild(h(`<tr><td colspan="9" class="muted">${hidden.length ? "すべて一覧から外してあります" : "まだありません"}</td></tr>`));
+    if (hidden.length) $("#hid", c).onclick = () => { this.showHidden = !showHidden; go("list"); };
     const sort = this.sort || "new";
     $$("#srt button", c).forEach((b) => { b.classList.toggle("on", b.dataset.v === sort); b.onclick = () => { this.sort = b.dataset.v; go("list"); }; });
     const speed = (R) => R.speed_initial_kmh == null ? -2 : speedDoubt(R.speed_initial_kmh, 0, 0) === "odd" ? -1 : R.speed_initial_kmh;
-    if (sort === "speed") r.rows.sort((a, b) => speed(b) - speed(a));
-    for (const R of r.rows) {
+    if (sort === "speed") list.sort((a, b) => speed(b) - speed(a));
+    for (const R of list) {
       const ci = R.speed_initial_ci_low_kmh != null ? `${fmt(R.speed_initial_ci_low_kmh, 0)}–${fmt(R.speed_initial_ci_high_kmh, 0)}` : "—";
       const q = R.rms_px > 10 ? "bad" : R.rms_px > 4 ? "warn" : "ok";
       const doubt = { odd: ' <span class="badge bad">ありえない速さ</span>', wide: ` <span class="badge warn">${R.speed_initial_ci_low_kmh == null ? "確かさ不明" : "幅が広い"}</span>`, "": "" }[speedDoubt(R.speed_initial_kmh, R.speed_initial_ci_low_kmh, R.speed_initial_ci_high_kmh)];
       // まとめて解析したスマッシュは名前が「smash_01_2.1s」なので、どの動画のものか（入っているフォルダ）も出す
       const from = (/[\\/]([^\\/]+)_smashes[\\/]/.exec(R.dir || "") || [])[1];
       const tr = h(`<tr class="click"><td><b>${esc(R.shot)}</b>${from ? `<div class="muted small">${esc(from)}</div>` : ""}</td><td class="r" data-l="初速 km/h"><b>${fmt(R.speed_initial_kmh, 1)}</b></td><td class="r" data-l="95% の範囲">${ci}${doubt}</td><td class="r" data-l="平均 km/h">${fmt(R.speed_mean_path_kmh, 1)}</td>
-        <td class="r inl" data-l="fps">${fmt(R.capture_fps, 0)}</td><td class="inl" data-l="打点">${esc(IMPACT_NAMES[R.impact_method] || R.impact_method || "")}</td><td class="r inl" data-l="ずれ px"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td></tr>`);
+        <td class="r inl" data-l="fps">${fmt(R.capture_fps, 0)}</td><td class="inl" data-l="打点">${esc(IMPACT_NAMES[R.impact_method] || R.impact_method || "")}</td><td class="r inl" data-l="ずれ px"><span class="badge ${q}">${fmt(R.rms_px, 1)}</span></td><td class="muted small">${new Date(R.mtime * 1000).toLocaleString("ja-JP")}</td>
+        <td class="r"><button class="btn sm ghost" title="${R.hidden ? "一覧と集計表に戻します" : "結果のファイルは消しません。いつでも戻せます"}">${R.hidden ? "戻す" : "外す"}</button></td></tr>`);
       tr.onclick = () => go("result", { dir: R.dir });
+      $("button", tr).onclick = async (e) => {
+        e.stopPropagation();
+        const q = await api.post("/api/results/hide", { dir: R.dir, hide: !R.hidden });
+        if (!q.ok) return toast(q.error, "bad");
+        toast(R.hidden ? "一覧に戻しました" : "一覧と集計表から外しました（ファイルは残してあります。「一覧から外した…件を見る」で戻せます）", "ok");
+        go("list");
+      };
       tb.appendChild(tr);
     }
     foldRows($("table", c), this, "smashes");
