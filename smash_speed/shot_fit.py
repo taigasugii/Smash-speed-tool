@@ -84,6 +84,8 @@ class ShotFit:
         hit_point: つないだ打点の位置 [m]（なければ None）
         message: 当てはめられなかった理由など
         obs: 当てはめに使った観測
+        t_cut: ネットに当たって落ちた時刻 [s]（``net_time``。``t_end`` もこの時刻になる。
+            次の打点まで飛んでいないので、次の打点とはつながない）。なければ None
     """
 
     t_hit: float
@@ -94,6 +96,7 @@ class ShotFit:
     hit_point: np.ndarray | None = None
     message: str = ""
     obs: Observations | None = field(default=None, repr=False)
+    t_cut: float | None = None
 
     @property
     def speed_kmh(self) -> float | None:
@@ -124,6 +127,76 @@ def split_observations(det: pd.DataFrame, camera: Camera, t_hits: list[float], m
         m = (t > t0 + margin_s) & (t <= t1)
         out.append(Observations(camera, t[m], uv[m]))
     return out
+
+
+def cut_observations(obs: Observations, t_cut: float) -> Observations:
+    """時刻 ``t_cut`` [s] までの観測。"""
+    m = obs.t <= t_cut + 1e-9
+    return Observations(obs.camera, obs.t[m], obs.uv[m])
+
+
+def net_time(obs: Observations, min_obs: int = 3, min_after: int = 4, min_gain: float = 0.6,
+             max_speed_ratio: float = 0.4, foot_y_m: float = 0.0, same_frac: float = 0.004
+             ) -> tuple[float, float, np.ndarray] | None:
+    """飛行の途中でネットに当たって落ちたときの、当たる前の最後のコマの時刻 [s]・当たった時刻 [s]・当たった点 [m]。
+    当たっていなければ None。
+
+    ネットに当たると、次の打球までの検出に「ネットまでの飛行」と「その場での落下」が入り、1 本の軌道では合わない。
+    前後を別々の滑らかな曲線（時刻の 3 次式・2 次式）にしたときの、ずれの 2 乗の和がいちばん小さい所で分け、分けない
+    3 次式より ``min_gain`` の割合以上減り、画像の上の速さが ``max_speed_ratio`` 倍以下に落ち、落ち始めた点がネットの所
+    （``net_contact``）にあるときだけ返す。前の部分の終わりのコマが落下の曲線の上（画像の幅の ``same_frac`` 倍以内）に
+    あれば、落下の方に入れる。当たった時刻は、前の部分の終わりの速さで落ち始めた点まで進んだ時刻。
+    """
+    n = len(obs.t)
+    if n < min_obs + min_after:
+        return None
+    t = obs.t - obs.t[0]
+
+    def poly(lo: int, hi: int, deg: int) -> tuple[float, np.ndarray]:
+        tt = t[lo:hi] - t[lo]
+        a = np.vander(tt, min(deg, hi - lo - 1) + 1, increasing=True)
+        c = np.linalg.lstsq(a, obs.uv[lo:hi], rcond=None)[0]
+        return float(((a @ c - obs.uv[lo:hi]) ** 2).sum()), c
+
+    whole = poly(0, n, 3)[0]
+    best, k = min((poly(0, k, 3)[0] + poly(k, n, 2)[0], k) for k in range(min_obs, n - min_after + 1))
+    if best > (1.0 - min_gain) * whole:
+        return None
+    fall = poly(k, n, 2)[1]
+    while k > min_obs:
+        back = np.vander([t[k - 1] - t[k]], len(fall), increasing=True)[0] @ fall
+        if np.linalg.norm(back - obs.uv[k - 1]) > same_frac * obs.camera.width:
+            break
+        k -= 1
+        fall = poly(k, n, 2)[1]
+    before = float(np.linalg.norm(obs.uv[k - 1] - obs.uv[k - 2]) / (t[k - 1] - t[k - 2]))
+    if np.linalg.norm(fall[1]) > max_speed_ratio * before:
+        return None
+    p = net_contact(obs.camera, fall[0], foot_y_m)
+    if p is None:
+        return None
+    t_net = obs.t[k - 1] + min(float(np.linalg.norm(fall[0] - obs.uv[k - 1])) / before, t[k] - t[k - 1])
+    return float(obs.t[k - 1]), float(t_net), p
+
+
+def net_contact(camera: Camera, uv: np.ndarray, foot_y_m: float = 0.0, half_width_m: float = 3.3,
+                height_m: tuple[float, float] = (0.3, 1.8), min_dir_x: float = 0.15, max_dx_m: float = 0.8
+                ) -> np.ndarray | None:
+    """画像の点 ``uv`` [px] の視線が、ネットの面（x = 0）と交わる点 [m]（ネットのある所でなければ None）。
+
+    視線がネットの面とほとんど平行なカメラ（横）では交わる点が決まらないので、打つ人の足元の横の位置
+    ``foot_y_m`` での視線がネットから ``max_dx_m`` 以内なら、その点にする。
+    """
+    c, d = camera.rays(np.asarray(uv, float).reshape(1, 2))
+    d = d[0]
+    glancing = abs(d[0]) < min_dir_x
+    if glancing and abs(d[1]) < 1e-6:
+        return None
+    lam = (foot_y_m - c[1]) / d[1] if glancing else -c[0] / d[0]
+    p = c + lam * d
+    if lam <= 0 or abs(p[0]) > max_dx_m or abs(p[1]) > half_width_m or not height_m[0] <= p[2] <= height_m[1]:
+        return None
+    return np.array([0.0, p[1], p[2]])
 
 
 def _x_signs(side: str) -> list[float]:
@@ -334,7 +407,7 @@ def _end_point(sf: ShotFit, phys: PhysicsParams) -> np.ndarray | None:
 
 def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: float = 3.0,
                       feet: list[np.ndarray | None] | None = None, max_foot_m: float = 2.5,
-                      foot_height_m: float = 2.0) -> list[list[np.ndarray]]:
+                      foot_height_m: float = 2.0, max_rms_px: float = np.inf) -> list[list[np.ndarray]]:
     """打点 i の候補（ショット i の始まりとショット i − 1 の終わりから。最初の候補が ``joint_hit_points`` の値）。
 
     ``feet``（ショットごとの打つ人の足元 [m]。なければ None）があれば、足元から水平に ``max_foot_m`` より離れた
@@ -344,6 +417,8 @@ def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: floa
     2 つが ``max_jump_m`` 以上離れていたら（どちらかが外れている）、長く飛んだ方を最初に、もう片方を 2 番目に置く
     （``fit_shots`` が両方で当てはめ直し、画像上のずれの小さい方を使う）。それ以外は、飛行の時間の 2 乗の重みで
     平均した 1 つ（画像上の曲がり方 = 奥行きの決まりやすさは時間の 2 乗に比例する）。
+    画像上のずれが ``max_rms_px`` を超えた（＝当てはまっていない）ショットから出した候補は、ほかの候補があれば使わない。
+    途中で切った飛行（``ShotFit.t_cut``）の終わりは、次の打点ではないので使わない。
     最後の要素は、最後のショットの着地点（床の上）の 1 つ（なければ空）。
     """
     starts = []
@@ -355,9 +430,12 @@ def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: floa
     for i, sf in enumerate(fits):
         cands = []
         if starts[i] is not None:
-            cands.append((starts[i], sf.duration ** 2))
-        if i > 0 and ends[i - 1] is not None and fits[i - 1].t_end >= sf.t_hit - 0.05:
-            cands.append((ends[i - 1], fits[i - 1].duration ** 2))
+            cands.append((starts[i], sf.duration ** 2, sf.fit.rms_px <= max_rms_px))
+        if (i > 0 and ends[i - 1] is not None and fits[i - 1].t_cut is None
+                and fits[i - 1].t_end >= sf.t_hit - 0.05):
+            cands.append((ends[i - 1], fits[i - 1].duration ** 2, fits[i - 1].fit.rms_px <= max_rms_px))
+        if any(c[2] for c in cands):
+            cands = [c for c in cands if c[2]]
         foot = None if feet is None else feet[i]
         if foot is not None:
             near = [c for c in cands if np.hypot(*(c[0][:2] - foot[:2])) <= max_foot_m]
@@ -464,13 +542,15 @@ def choose_hit_points(fits: list[ShotFit], pts: list[list[np.ndarray]],
             continue
         totals = []
         for k in range(len(opts_i)):
-            parts = [best.get((i, "a", k)) if i < len(fits) else None, best.get((i - 1, "b", k)) if i > 0 else None]
+            linked = i > 0 and fits[i - 1].t_cut is None
+            parts = [best.get((i, "a", k)) if i < len(fits) else None, best.get((i - 1, "b", k)) if linked else None]
             parts = [x for x in parts if x is not None]
             totals.append(sum(parts) if parts else np.inf)
         # 片方の候補でしか当てはめられていないショットがあると比べられないので、両方の候補で同じショットが
         # 当てはめられているときだけ比べる
         same = all((best.get((i, "a", k)) is None) == (best.get((i, "a", 0)) is None)
-                   and (best.get((i - 1, "b", k)) is None) == (best.get((i - 1, "b", 0)) is None)
+                   and (i == 0 or fits[i - 1].t_cut is not None
+                        or (best.get((i - 1, "b", k)) is None) == (best.get((i - 1, "b", 0)) is None))
                    for k in range(len(opts_i)))
         if same and np.isfinite(min(totals)):
             chosen[i] = int(np.argmin(totals))
@@ -817,7 +897,8 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
               bad_max_nfev_per_param: int = 30, hitter_xy: list[Any] | None = None,
               hitter_sigma_m: tuple[float, float] = (0.5, 2.0), max_hitter_gap_m: float = 2.5,
               serve_depth_m: tuple[float, float] | None = None, hitter_reach_m: float | None = 1.5,
-              first_max_height_m: float | None = None, first_height_sigma_m: float = 0.3,
+              first_max_height_m: float | None = None, first_height_sigma_m: float = 0.3, net_sigma_m: float = 0.3,
+              net_min_rms_frac: float = 0.25, net_max_rms_frac: float = 0.5,
               receiver_sigma_m: float | None = None,
               joint: Any = None, backend: str = "cpu") -> list[ShotFit]:
     """打球の時刻 ``t_hits`` [s] で分けた飛行ごとに、軌道と初速を当てはめる。
@@ -856,6 +937,10 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
             （低いカメラでは、ロングサーブが打った直後に画面の上へ出て落ちてくる所しか見えず、打点の高さが決まらない。
             ROADMAP v2 の J1）。None なら使わない
         first_height_sigma_m: そのときの高さの不確かさ [m]
+        net_sigma_m: 途中でネットに当たって落ちた飛行（``net_time``）で、当たった点を飛行の終わりの目安にするときの、水平の
+            不確かさ [m]。打つ人の足元が分からないショットでは調べない
+        net_min_rms_frac: 画像の上のずれが ``max_rms_px`` のこの割合以下のショットは、ネットに当たったかを調べない
+        net_max_rms_frac: ネットまでの当てはめは、画像の上のずれが ``max_rms_px`` のこの割合以下のときだけ使う
         receiver_sigma_m: 与えると、次のショットの打つ人の足元（``hitter_xy`` の次）を、このショットの飛行の終わり
             （次の打った時刻）の水平の位置の目安にする（不確かさ [m]。``FitOptions.end_prior``）。飛ぶ向きが奥行きに近い
             カメラ（角・低い所）では、打点の足元だけでは飛行の長さ（＝初速）が決まらない（ROADMAP v2 の J2）。None なら使わない
@@ -885,8 +970,13 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
     feet = [None if h is None or not np.isfinite(np.asarray(h, float)[:2]).all() else np.asarray(h, float)[:2]
             for h in (hitter_xy if hitter_xy is not None else [None] * len(t_hits))]
 
+    seen: dict[int, float] = {}         # ネットに当たって落ちたショット → 当たる前の最後のコマの時刻
+    nets: dict[int, np.ndarray] = {}   # ネットに当たって落ちたショット → 当たった点
+
     def end_prior(i: int) -> tuple[float, np.ndarray, float] | None:
-        """ショット ``i`` の飛行の終わりの目安（次の打つ人の足元）。なければ None。"""
+        """ショット ``i`` の飛行の終わりの目安（ネットに当たった点か、次の打つ人の足元）。なければ None。"""
+        if fits[i].t_cut is not None:
+            return fits[i].t_cut, nets[i][:2], net_sigma_m
         if receiver_sigma_m is None or i + 1 >= len(fits) or feet[i + 1] is None:
             return None
         return fits[i].t_end, feet[i + 1], receiver_sigma_m
@@ -903,30 +993,58 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
             sf = fits[i]
             sf.t_hit, sf.obs, sf.n_obs = times[i], o, len(o.t)
             sf.t_end = times[i + 1] if i + 1 < len(times) else max(t_last, times[i])
+            if sf.t_cut is not None:
+                sf.obs = cut_observations(o, seen[i])
+                sf.n_obs, sf.t_end = len(sf.obs.t), sf.t_cut
+
+    def first_fits(ids: list[int]) -> dict[int, FitResult | None]:
+        """ショット ``ids`` の、打点をつなぐ前の当てはめ（``initial_fit`` を段階ごとに並べたもの）。"""
+        # ``initial_fit`` を、格子の平面ごと（互いに関係しない）と当てはめ直しに分けて並べる。1 本の格子は 9〜18 回の
+        # 当てはめで、実動画では 1 本に 1 分かかることがあり、ほかのプロセスが空いたまま待っていた（ROADMAP F3b）
+        planes = {i: grid_planes(sides[i], feet[i]) for i in ids}
+        grid_jobs = [(i, p) for i in ids for p in planes[i]]
+        grid = run_fits([_grid_job(fits[i].obs, fits[i].t_hit, p, phys, opts) for i, p in grid_jobs], workers, backend)
+        best = {i: best_grid_fit([f for (j, _), f in zip(grid_jobs, grid) if j == i]) for i in ids}
+        loose = [i for i in ids if best[i] is not None]
+        got = run_fits([_loose_job(fits[i].obs, fits[i].t_hit, best[i], phys, opts, feet[i], hitter_sigma_m)
+                        for i in loose], workers, backend)
+        redo = dict(zip(loose, got))
+        first = [None if best[i] is None else (best[i] if redo[i] is None else redo[i]) for i in ids]
+        # 打った側から見てありえない結果だけ、広い向きの格子から当てはめ直す（``initial_fit`` の最後。ROADMAP B3b）
+        retry = [k for k, (i, f) in enumerate(zip(ids, first)) if f is not None and not _plausible_fit(f, sides[i])]
+        wide = wide_fits([(fits[ids[k]].obs, fits[ids[k]].t_hit, sides[ids[k]], first[k], feet[ids[k]])
+                          for k in retry], phys, opts, workers, backend)
+        for k, f in zip(retry, wide):
+            first[k] = f
+        return dict(zip(ids, first))
 
     split(t_hits)
     todo = [i for i, sf in enumerate(fits) if sf.n_obs >= min_obs]
     for sf in fits:
         if sf.n_obs < min_obs:
             sf.message = f"打った後のシャトルが {sf.n_obs} コマしか見えていません"
-    # ``initial_fit`` を、格子の平面ごと（互いに関係しない）と当てはめ直しに分けて並べる。1 本の格子は 9〜18 回の
-    # 当てはめで、実動画では 1 本に 1 分かかることがあり、ほかのプロセスが空いたまま待っていた（ROADMAP F3b）
-    planes = {i: grid_planes(sides[i], feet[i]) for i in todo}
-    grid_jobs = [(i, p) for i in todo for p in planes[i]]
-    grid = run_fits([_grid_job(fits[i].obs, fits[i].t_hit, p, phys, opts) for i, p in grid_jobs], workers, backend)
-    best = {i: best_grid_fit([f for (j, _), f in zip(grid_jobs, grid) if j == i]) for i in todo}
-    loose = [i for i in todo if best[i] is not None]
-    got = run_fits([_loose_job(fits[i].obs, fits[i].t_hit, best[i], phys, opts, feet[i], hitter_sigma_m)
-                    for i in loose], workers, backend)
-    redo = dict(zip(loose, got))
-    first = [None if best[i] is None else (best[i] if redo[i] is None else redo[i]) for i in todo]
-    # 打った側から見てありえない結果だけ、広い向きの格子から当てはめ直す（``initial_fit`` の最後。ROADMAP B3b）
-    retry = [k for k, (i, f) in enumerate(zip(todo, first)) if f is not None and not _plausible_fit(f, sides[i])]
-    wide = wide_fits([(fits[todo[k]].obs, fits[todo[k]].t_hit, sides[todo[k]], first[k], feet[todo[k]])
-                      for k in retry], phys, opts, workers, backend)
-    for k, f in zip(retry, wide):
-        first[k] = f
-    for i, f in zip(todo, first):
+    first = first_fits(todo)
+    # 途中でネットに当たって落ちたショットは、当たるまでで当てはめ直す。ネットまでは数コマしかないことが多いが、打つ人の
+    # 足元とネットに当たった点の両方が分かれば、距離と時間から初速が決まる。合って、打った側から見てありえるときだけ使う
+    cut = {}
+    for i in todo:
+        if feet[i] is None or first[i] is not None and first[i].rms_px <= net_min_rms_frac * max_rms_px:
+            continue
+        hit = net_time(fits[i].obs, foot_y_m=float(feet[i][1]))
+        if hit is not None and np.hypot(*(hit[2][:2] - feet[i])) > 0.3:
+            cut[i] = (*hit, cut_observations(fits[i].obs, hit[0]))
+    foot0 = {i: np.r_[feet[i], 1.2] for i in cut}
+    got = run_fits([(o, fits[i].t_hit, "plane", FlightPlane.from_points(foot0[i], p), phys,
+                     FitOptions(loss=opts.loss, loss_scale_px=opts.loss_scale_px, ci_method="none",
+                                quadratic_priors=True, p0_prior_m=foot0[i], p0_prior_sigma_m=hitter_sigma_m,
+                                end_prior=(t, p[:2], net_sigma_m)), None)
+                    for i, (_, t, p, o) in cut.items()], workers, backend)
+    for (i, (t_seen, t, p, o)), f in zip(cut.items(), got):
+        if f is not None and f.rms_px <= net_max_rms_frac * max_rms_px and _plausible_fit(f, sides[i]):
+            first[i], nets[i] = f, p
+            fits[i].t_cut, fits[i].t_end, fits[i].obs, fits[i].n_obs = t, t, o, len(o.t)
+            seen[i] = t_seen
+    for i, f in first.items():
         fits[i].fit = f
         if f is None:
             fits[i].message = "軌道を当てはめられませんでした"
@@ -944,7 +1062,7 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         if refine_times or moved or any(t is not None for t in t_audio):
             split(times)
         pts = hit_point_options(fits, phys, feet=feet if any(f is not None for f in feet) else None,
-                                max_foot_m=max_hitter_gap_m)
+                                max_foot_m=max_hitter_gap_m, max_rms_px=max_rms_px)
         if serve_depth_m is not None and _ == 0 and fits and fits[0].fit is not None and feet[0] is None:
             # 1 回目だけ（2 回目からは、目安に寄せた打点を事前分布にして当てはめ直した始まりなので、重ねて寄せない）
             pts[0] = [serve_hit_point(a, fits[0].fit, fits[0].side, serve_depth_m) for a in pts[0]]
@@ -952,13 +1070,13 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
             pts[0] = [np.r_[a[:2], min(float(a[2]), first_max_height_m)] for a in pts[0]]
         jobs, args = [], []
         for i, sf in enumerate(fits):
-            if sf.fit is None or sf.n_obs < min_obs:
+            if sf.fit is None or sf.n_obs < (min_obs if sf.t_cut is None else 3):
                 continue
             fo = None
             for ka, a in enumerate(pts[i]):
                 # 足元の真上にした打点（``hit_point_options`` が足元の水平の位置をそのまま入れる）は、不確かさを大きくする
                 on_foot = feet[i] is not None and np.hypot(*(a[:2] - feet[i])) < 1e-9
-                for kb, b in enumerate(pts[i + 1]):
+                for kb, b in enumerate(pts[i + 1] if sf.t_cut is None else [nets[i]]):
                     if np.linalg.norm((b - a)[:2]) < 0.3:
                         continue
                     fo = fo or FitOptions(**{
@@ -983,13 +1101,18 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
             # 選んだ打点の組の当てはめ（なければ、ありえる中で画像上のずれの小さいもの）
             k, f = min(got, key=lambda kf: (kf[0][1:] != (chosen[i], chosen[i + 1]),
                                             not _plausible_fit(kf[1], sf.side), kf[1].rms_px))
+            if f.rms_px > max_rms_px >= sf.fit.rms_px:
+                # 外れたとなりの打点につないだせいで合わなくなった。つなぐ前の当てはめに戻す
+                sf.t_hit = sf.fit.t_ref
+                continue
             sf.fit, sf.hit_point = f, pts[i][k[1]]
 
     # 最後に、平面を決めたまま信頼区間つきで当てはめ直す
     jobs, args = [], []
     for i, sf in enumerate(fits):
         if (sf.fit is None or sf.fit.plane is None or opts.ci_method == "none"
-                or abs(sf.fit.t_ref - sf.t_hit) > 1e-9 or sf.n_obs < min_obs or not sf.fit.rms_px <= max_rms_px):
+                or abs(sf.fit.t_ref - sf.t_hit) > 1e-9
+                or sf.n_obs < (min_obs if sf.t_cut is None else 3) or not sf.fit.rms_px <= max_rms_px):
             continue
         on_foot = (feet[i] is not None and sf.hit_point is not None
                    and np.hypot(*(sf.hit_point[:2] - feet[i])) < 1e-9)

@@ -511,6 +511,9 @@ def joint_fit(fits: list[Any], det: pd.DataFrame, camera: Camera, phys: PhysicsP
             continue
         if sf.n_obs < o.min_obs:
             continue
+        if sf.t_cut is not None:
+            out.cut.append(("shot", i, "ネットに当たった"))   # 次の打点まで飛んでいない
+            continue
         if not base[i].fit.rms_px <= min(max_rms_px, o.max_shot_rms_frac * camera.width):
             out.cut.append(("shot", i, f"ずれ {base[i].fit.rms_px:.0f} px"))
             continue
@@ -702,6 +705,8 @@ def joint_fit(fits: list[Any], det: pd.DataFrame, camera: Camera, phys: PhysicsP
     obs = split_observations(det, camera, final_t, margin_s, t_last)
     for i in range(n):
         sf = out.fits[i]
+        if sf.t_cut is not None:
+            continue
         if not out.joint[i] and not (i + 1 < n and out.joint[i + 1]):
             continue
         t_end = final_t[i + 1] if i + 1 < n else max(t_last, final_t[i])
@@ -824,7 +829,8 @@ def fit_rallies(rallies: list[dict[str, Any]], phys: PhysicsParams, opts: FitOpt
     for (g, i), f in zip(todo, new):
         if f is not None:
             sf = based[g]["fits"][i]
-            based[g]["fits"][i] = ShotFit(sf.t_hit, sf.side, sf.t_end, sf.n_obs, f, sf.hit_point, sf.message, sf.obs)
+            based[g]["fits"][i] = ShotFit(sf.t_hit, sf.side, sf.t_end, sf.n_obs, f, sf.hit_point, sf.message, sf.obs,
+                                             sf.t_cut)
     o2 = JointOptions(**{**o.__dict__, "anchor_sigma_m": 4 * o.anchor_sigma_m})   # 元の打点の目安はずれているので、ゆるめる
     second = run(_joint_job, [(r, phys2, opts, o2, False, None, None) for r in based])
     for res, f in zip(second, first):
