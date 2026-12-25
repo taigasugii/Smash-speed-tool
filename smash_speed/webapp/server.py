@@ -26,7 +26,7 @@ import webbrowser
 import zipfile
 import zlib
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
@@ -142,6 +142,9 @@ class Task:
                 else:
                     keep.restore(self.keep)
                     self.lines.append("解析し直す前の結果に戻しました。")
+        except PermissionError:          # 表を Excel などで開いたまま。写しは残るので、次に結果を見るときに戻す
+            self.lines.append("ほかのアプリで開いているファイルがあり、前の結果をまだ戻せていません。閉じてから、結果の画面を開き直してください。")
+            status = "failed" if status == "done" else status
         except (OSError, zipfile.BadZipFile) as e:
             self.lines.append(f"前の結果の写しを扱えませんでした: {e}")
             status = "failed" if status == "done" else status
@@ -763,6 +766,8 @@ def _probe_cached(path: str, fps: float | None) -> VideoMeta:
     c = d / f"probe_{key}.json"
     try:
         v = json.loads(c.read_text(encoding="utf-8"))
+        if {x.name for x in fields(VideoMeta)} - v.keys():
+            raise ValueError("前の版が残した情報で、足りない項目がある")     # 既定の値で補うと、違うコマが出ることがある
         return VideoMeta(**{**v, "path": str(f), "timestamps": np.array(v["timestamps"], dtype=float)})
     except (OSError, ValueError, KeyError, TypeError):
         pass

@@ -1,5 +1,6 @@
 """画面から始めた処理の動かし方：中止・同時に始めない・画面を開き直しても様子が分かる（N1）。"""
 
+import json
 import os
 import subprocess
 import time
@@ -193,6 +194,34 @@ def test_result_is_settled_after_the_app_died(client, tmp_path):
     keep.keep(d)
     keep.restore(d)
     assert (d / "shots.csv").read_text(encoding="utf-8") == "新しい表"
+
+
+def test_a_file_open_in_another_app_does_not_lose_the_old_result(client, tmp_path, monkeypatch):
+    """戻すときに 1 つでも開かれていて止まっても、写しは残り、閉じた後に見ると全部戻る。"""
+    d = tmp_path / "out" / "A_shots"
+    _old_result(d)
+    keep.keep(d)
+    (d / "shots.csv").write_text("新しい表", encoding="utf-8")
+    (d / "shot_list.json").write_text("新しいまとめ", encoding="utf-8")
+    later = time.time() - 0.5                                               # 最後のファイルまで書いた後に止めた
+    os.utime(d / keep.BEFORE_FILE, (later - 5, later - 5))
+    os.utime(d / "shot_list.json", (later, later))
+    real = os.replace
+
+    def locked(a, b):
+        if str(b).endswith("shots.csv"):
+            raise PermissionError(b)
+        return real(a, b)
+    with monkeypatch.context() as m:
+        m.setattr(keep.os, "replace", locked)
+        with pytest.raises(PermissionError):
+            keep.restore(d)
+        server._settled(d, "shot_list.json")                                # 開いたままでも、写しは消さない
+        assert (d / keep.BEFORE_FILE).exists()
+    server._settled(d, "shot_list.json")
+    assert (d / "shots.csv").read_text(encoding="utf-8") == "前の表"
+    assert json.loads((d / "shot_list.json").read_text(encoding="utf-8")) == {"n_hits": 5}
+    assert not (d / keep.BEFORE_FILE).exists()
 
 
 def test_pc_stays_awake_only_while_running_and_only_when_chosen(client, monkeypatch):

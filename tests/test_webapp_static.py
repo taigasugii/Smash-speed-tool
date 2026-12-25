@@ -84,6 +84,10 @@ def test_reopening_a_video_uses_the_saved_times(tmp_path, monkeypatch):
         f.write_text("{", encoding="utf-8")
     server._probe_cached(str(v), None)
     assert len(calls) == 4
+    for f in (tmp_path / "out" / "web_cache").glob("*.json"):     # 前の版の、項目が足りないファイルも使わない
+        if (s := f.read_text(encoding="utf-8")) != "{":
+            f.write_text(json.dumps({k: x for k, x in json.loads(s).items() if k != "tags"}), encoding="utf-8")
+    assert server._probe_cached(str(v), None).tags == {"model": "x"} and len(calls) == 5
 
 
 def test_choosing_a_candidate_does_not_rebuild_the_page():
