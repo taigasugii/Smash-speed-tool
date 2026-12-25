@@ -54,6 +54,9 @@ GAP_RANGE_M = (0.05, 3.0)  # つなぎ目のずれを丸める範囲（端より
 FREE_RANGE = (0.005, 1.0)
 FREE_P0_M = 0.5            # ``free_sigma``：打点の決まり方 [m]
 FREE_VT = 0.05             # 落ちる速さの決まり方（割合）
+# 隣り合うコマの誤差（打った時刻・レンズ・コート合わせのずれ）は同じ向きなので、コマが増えても、その分だけ確かになるわけではない。
+# ``free_sigma`` では 1 秒にこのコマ数までと数える（合成のラリーで選んだ。ないと 120・240 fps の範囲が狭すぎる。JOURNAL 2026-12-25 T2）
+FREE_MAX_FPS = 90.0
 NEAR = 0.10                # 確かさ：本当の初速が、出した値のこの割合の中にある見込み
 
 
@@ -106,7 +109,7 @@ def free_sigma(fit, obs, phys) -> float:
     """打点（各向き ±0.5 m）・初速・落ちる速さ（±5%）を全部自由にしたときの、初速の標準偏差（初速に対する割合）。
 
     当てはめは飛ぶ平面と打点を決めて解くので、その誤差は当てはめの幅に入らない。カメラ 1 台では、打点の奥行きが少し違うだけで
-    初速が変わる向きから撮ったときに大きくなる。計算できなければ ``FREE_RANGE`` の上の端。
+    初速が変わる向きから撮ったときに大きくなる。コマは 1 秒に ``FREE_MAX_FPS`` 個までと数える。計算できなければ ``FREE_RANGE`` の上の端。
     """
     from smash_speed.physics import PhysicsParams, simulate
 
@@ -120,6 +123,9 @@ def free_sigma(fit, obs, phys) -> float:
     jac = np.stack([(project(x0 + d) - project(x0 - d)) / (2 * h) for d, h in zip(np.diag(step), step)], axis=1)
     jac = jac[np.isfinite(jac).all(axis=1)]
     px = max(fit.rms_px if math.isfinite(fit.rms_px) else MAX_RMS_PX, RMS_REF_PX * obs.camera.width / REF_WIDTH)
+    dt = np.diff(np.unique(obs.t))
+    if len(dt):
+        px /= math.sqrt(min(1.0, FREE_MAX_FPS * float(np.median(dt))))
     prior = np.r_[[1 / FREE_P0_M**2] * 3, [1e-6] * 3, 1 / FREE_VT**2]
     try:
         cov = np.linalg.inv(jac.T @ jac / px**2 + np.diag(prior))
