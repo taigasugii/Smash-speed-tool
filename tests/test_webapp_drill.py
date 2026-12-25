@@ -444,10 +444,12 @@ def test_old_drills_are_recounted_when_opened(web):
     old, other = put(dd.name, 2), put("other", 2)
     found, half = put("found", 1), put("half", 2)               # 打球の見つけ方から違う版・途中で止まった解析
     (half / vq.DRILL_STARTED).write_text("", encoding="utf-8")
+    bare = put("bare", 2)                                       # シャトルの表がなく、区切りを作り直せない
+    (bare / DETECTIONS_FILE).unlink()
     r = client.get("/api/drill").get_json()
     assert r["recounted"] and r["kind"] == "drive"
     n = lambda d: json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8"))["n_streaks"]
-    assert [n(d) == 99 for d in (old, other, found, half)] == [False, False, True, True]
+    assert [n(d) == 99 for d in (old, other, found, half, bare)] == [False, False, True, True, True]
     assert (old / drill.STATS_FILE).stat().st_mtime == 1_700_000_000      # いつの解析かは変えない
     assert json.loads((other / drill.DETECT_INFO_FILE).read_text(encoding="utf-8"))["hits_version"] == drill.HITS_VERSION
     assert not client.get("/api/drill").get_json()["recounted"]           # 知らせるのは 1 回だけ

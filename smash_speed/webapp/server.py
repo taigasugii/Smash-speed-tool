@@ -2415,7 +2415,8 @@ def _recount_old_drills() -> list[Path]:
                 version = int(json.loads(p.read_text(encoding="utf-8")).get("hits_version") or 1)
                 if not drill.SEGMENTS_ONLY_SINCE <= version < drill.HITS_VERSION or _under_out_root(d / drill.HITS_FILE) is None:
                     continue
-                if vq.drill_unfinished(out_root(), d.name):
+                # シャトルの表がないと区切りを作り直せず、版も古いまま残る（開くたびにくり返さない）
+                if vq.drill_unfinished(out_root(), d.name) or not (d / drill.DETECTIONS_FILE).exists():
                     continue
                 st = (d / drill.STATS_FILE).stat()
                 _drill_summary_again(d)
