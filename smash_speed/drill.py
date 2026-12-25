@@ -35,7 +35,7 @@ from smash_speed.video_io import check_video, probe
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
-HITS_VERSION = 2     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+HITS_VERSION = 3     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
 
 
 # =============================================================================
@@ -767,12 +767,14 @@ class SegmentOptions:
     # 打つ人が画面の外にいる本当の打球が端で外れることもある（合成の区切りは少し下がる。JOURNAL 2026-11-29 G4b）
     silent_span: float = 0.05
     silent_window_s: float = 0.5
-    # 見落としらしい区切りの印（G5。区切り方は変えない）：区切った間が ``tempo`` の ``join_max_factor`` 倍以下で、その間シャトルが
+    # 見落としらしい区切りの印（G5。区切り方は変えない）：同じ人が続けて打ったと出て区切った間（``same_side``。間の相手の打球を 1 本
+    # 見落とすとこうなる）が ``tempo`` の ``join_max_factor`` 倍以下（ちょうど 1 本分なら約 2 倍）で、その間シャトルが
     # ``join_frac`` 以上の割合で見えているか、続けて見えなかった時間が ``tempo`` の ``join_blank_factor`` 倍以下で、いちばん下の
     # シャトルが ``floor`` の高さより画像の高さの ``join_low_margin`` 以上は下に落ちていなければ、間の打球を見落としただけかもしれない
     # として ``maybe_miss`` に印を付ける。まとめ（``summarize``）は、印の付いた区切りをつないで続いた本数を数える。
-    # 実動画の練習はとぎれた後すぐ次の球を出す（間が短く、シャトルも見えている）ので、区切りそのものには使わない（JOURNAL 2026-12-23）
-    join_max_factor: float = 3.0
+    # 実動画の練習はとぎれた後すぐ次の球を出す（間が短く、シャトルも見えている）ので、区切りそのものには使わない（JOURNAL 2026-12-23）。
+    # ほかの理由の区切り・もっと長い間は、練習の動画 4 本で見た 14 か所が全部本当のとぎれだったので、印を付けない（N9）
+    join_max_factor: float = 2.1
     join_frac: float = 0.3
     join_blank_factor: float = 1.0
     join_low_margin: float = 0.05
@@ -892,7 +894,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
             reason = "floor"
         if reason:
             reasons.append(reason)
-            joins.append(_maybe_miss(a, b, low))
+            joins.append(reason == "same_side" and _maybe_miss(a, b, low))
             groups.append([b])
         else:
             groups[-1].append(b)
@@ -910,6 +912,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
         if reasons:
             reasons[-1] = ""
             joins[-1] = False
+        # 端の打球を外して間が長くなった所は、1 本の見落としではない
+        joins = [j and b[0].t - a[-1].t <= o.join_max_factor * tempo for j, a, b in zip(joins, groups, groups[1:])] + joins[-1:]
     rows = []
     for k, (g, r, j) in enumerate(zip(groups, reasons, joins)):
         sides = [h.side for h in g]
