@@ -19,6 +19,17 @@ def session(tmp_path_factory):
     return cfg, d, info
 
 
+@pytest.fixture(scope="module")
+def analyzed(session):
+    # 品質チェックは時間のかかるファイルのテストを分けて動かすので、ほかのテストの出力には頼らず、ここで作る
+    cfg, d, info = session
+    out = d / "analyzed"
+    analyze(AnalyzeOptions(video=d / "synthetic.mp4", calib=d / "calibration.json", out_dir=out,
+                           audio_path=d / "synthetic.wav", hitter_xy=tuple(info["hitter_xy"]),
+                           landing_xy=tuple(info["landing_xy"]), overlay=False), cfg)
+    return out
+
+
 @pytest.mark.parametrize("use_audio", [True, False])
 def test_analyze_end_to_end(session, use_audio):
     cfg, d, info = session
@@ -41,9 +52,9 @@ def test_analyze_end_to_end(session, use_audio):
     assert ev["impact"]["t"] == pytest.approx(info["t_impact_video_s"], abs=0.006)
 
 
-def test_analyze_reuses_cached_detections(session):
+def test_analyze_reuses_cached_detections(session, analyzed):
     cfg, d, info = session
-    out = d / "out_True"
+    out = analyzed
     before = (out / "detections.csv").stat().st_mtime
     o = AnalyzeOptions(video=d / "synthetic.mp4", calib=d / "calibration.json", out_dir=out,
                        audio_path=d / "synthetic.wav", hitter_xy=tuple(info["hitter_xy"]),
@@ -74,12 +85,12 @@ def test_analyze_reports_cause_when_shuttle_not_found(session, capsys):
 
 
 @pytest.mark.parametrize("only", [True, False])
-def test_analyze_with_external_candidates(session, tmp_path, only):
+def test_analyze_with_external_candidates(session, analyzed, tmp_path, only):
     # 外の検出（学習したモデルの点など）を候補として渡す：打点から打ち出した軌道の探索・漏れたコマの探し直しは
     # 自前で行うので、外の検出が 3 コマに 1 つしかなく、別の物の軌道が混じっていても、打った後の点を補って選ぶ。
     # only=False（自前の候補に足す）では、保存する candidates.csv は自前の候補のまま
     cfg, d, info = session
-    det = pd.read_csv(d / "out_True" / "detections.csv")
+    det = pd.read_csv(analyzed / "detections.csv")
     det = det[det.visible == 1].drop_duplicates("frame")[["frame", "timestamp", "x_px", "y_px", "visible"]]
     det = det.assign(confidence=1.0, track_id=0)
     sparse = det.iloc[::3]
@@ -106,10 +117,10 @@ def test_analyze_with_external_candidates(session, tmp_path, only):
     assert ev["impact"]["t"] == pytest.approx(info["t_impact_video_s"], abs=0.006)
 
 
-def test_analyze_with_hand_labels(session, tmp_path):
+def test_analyze_with_hand_labels(session, analyzed, tmp_path):
     # 手でつけた位置（打った瞬間の印つき）からも解析できる。打つ前のシャトルは使わない
     cfg, d, info = session
-    det = pd.read_csv(d / "out_True" / "detections.csv")
+    det = pd.read_csv(analyzed / "detections.csv")
     det = det[det.visible == 1].drop_duplicates("frame")[["frame", "timestamp", "x_px", "y_px", "visible"]]
     det = det.assign(event="", source="manual")
     first = det.frame.min()
