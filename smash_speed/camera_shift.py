@@ -104,11 +104,13 @@ def check_camera(meta: Any, calib: str | Path, start_s: float | None = None, end
     """ショットの一覧の解析から呼ぶ。動いていれば ``moved_span`` に文（``text``）を足したもの、動いていなければ None。"""
     import json
 
+    from smash_speed.calibration.io import frame_time_for
+
     data = json.loads(Path(calib).read_text(encoding="utf-8"))
     same = data.get("video") and Path(str(data["video"])).name == Path(meta.path).name
     t0 = float(meta.timestamps[0]) if start_s is None else start_s
     t1 = float(meta.timestamps[-1]) if end_s is None else min(end_s, float(meta.timestamps[-1]))
-    ref = data.get("frame_time_s") if same else None
+    ref = frame_time_for(data, meta) if same else None
     try:
         m = camera_moved(meta.path, sample_times(t0, t1), ref, meta=meta)
     except (cv2.error, OSError, RuntimeError, ValueError):       # 読めないコマがあっても、解析は止めない

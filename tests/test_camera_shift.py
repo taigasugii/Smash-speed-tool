@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from smash_speed.calibration.io import frame_time_for
 from smash_speed.camera_shift import _features, camera_moved, check_camera, frame_shift, moved_span, moved_text, sample_times
 from smash_speed.video_io import probe
 
@@ -71,3 +72,18 @@ def test_check_camera_on_a_video(tmp_path):
     assert check_camera(probe(moved), calib)["until_s"] is None                                # 別の動画の合わせなら、始めのコマと比べる
     m = camera_moved(moved, [0.0, 1.0, 2.0, 3.0, 4.5, 5.5])
     assert (m["after_s"], m["before_s"]) == (3.0, 4.5) and m["shift"] == pytest.approx(np.hypot(40, 10) / W, abs=0.005)
+
+
+def test_capture_fps_entered_after_the_calibration(tmp_path):
+    """スロー動画の撮影 fps を後で入れても、合わせたコマの時刻を読みちがえない（動いた所の知らせが逆にならない）。"""
+    video = _video(tmp_path / "slow.mp4", [(0, 0)] * 40 + [(40, 10)] * 20)
+    plain = probe(video)
+    slow = probe(video, 2 * plain.fps_meta)                                  # 実時間は再生の半分
+    calib = tmp_path / "calib.json"
+    for data in ({"time_scale": 1.0}, {}):                                   # 書いていない前の版の合わせは、始めのコマと比べる
+        calib.write_text(json.dumps({"video": "slow.mp4", "frame_time_s": 2.6, **data}), encoding="utf-8")
+        m = check_camera(slow, calib)
+        assert m["until_s"] is None and m["after_s"] <= 2.0 <= m["before_s"]
+    assert frame_time_for({"frame_time_s": 2.6, "time_scale": 1.0}, slow) == pytest.approx(1.3)
+    assert frame_time_for({"frame_time_s": 1.3, "time_scale": 0.5}, plain) == pytest.approx(2.6)
+    assert frame_time_for({"frame_time_s": 2.6}, slow) is None and frame_time_for({"frame_time_s": 2.6}, plain) == 2.6

@@ -34,7 +34,7 @@ from typing import Any
 import numpy as np
 
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
-from smash_speed.speed_range import reliable
+from smash_speed.speed_range import is_reliable
 
 HISTORY_CSV = "history.csv"
 HISTORY_HTML = "history.html"
@@ -211,8 +211,8 @@ def day_row(date: str, sessions: list[Session]) -> dict[str, Any]:
     rallies = [r for x in sessions for r in x.rallies]
     # 速さが空・NaN（手で直した一覧など）のショットは速さの数字に入れない
     smash = [s for s in shots if s.shot_type == SPEED_TYPE and _num(s.speed_kmh) is not None]
-    sp = [s.speed_kmh for s in reliable(smash)]        # 平均・最高に、確かさの低い初速は入れない
-    with_speed = reliable([s for s in shots if _num(s.speed_kmh) is not None])
+    sp = [s.speed_kmh for s in smash if is_reliable(s)]        # 平均・最高に、確かさの低い初速は入れない（それしかない日は空）
+    with_speed = [s for s in shots if _num(s.speed_kmh) is not None and is_reliable(s)]
     fastest = max(with_speed, key=lambda s: s.speed_kmh, default=None)
     known = [s for s in shots if s.shot_type != "unknown"]
     row: dict[str, Any] = {

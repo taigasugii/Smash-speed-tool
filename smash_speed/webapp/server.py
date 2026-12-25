@@ -37,7 +37,7 @@ import pandas as pd
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 from smash_speed.calibration import calibrate, landmark_table, load_calibration, save_calibration
-from smash_speed.calibration.io import (accept_provisional, agent_calibration_path, calib_hints, human_calibration_path)
+from smash_speed.calibration.io import (accept_provisional, agent_calibration_path, calib_hints, frame_time_for, human_calibration_path)
 from smash_speed.calibration.solve import net_top_curve
 from smash_speed.camera import Camera
 from smash_speed.config import PROJECT_ROOT, load_config
@@ -1183,7 +1183,8 @@ def calib_save():
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     fields = {"net_band": {"image_px": hints["net_band"].tolist(), "error_px": [float(e) for e in res.net_band_px]}} \
         if "net_band" in hints and res.net_band_px is not None else None
-    save_calibration(res, path, video=S.meta.path, frame_time_s=b.get("time"), extra={"view": b.get("view")}, fields=fields)
+    save_calibration(res, path, video=S.meta.path, frame_time_s=b.get("time"), extra={"view": b.get("view")}, fields=fields,
+                     time_scale=S.meta.time_scale)
     S.state.update(calib=path, calib_video=S.meta.path, draft_points={}, draft_auto={}, draft_hints=None)
     S.save()
     return ok(calib=load_camera(), path=path)
@@ -1220,7 +1221,7 @@ def calib_provisional():
         "points": {n: [round(float(v) * k, 1) for v in q["image_px"]] for n, q in pts.items()},
         "errors": {n: q.get("error_px") for n, q in pts.items()}, "n_points": len(pts), "rmse_px": data.get("rmse_px"),
         "hints": calib_hints(data, k), "overlay": project_court(cam2, S.cfg()),
-        "camera_center": cam2.center.round(2).tolist(), "time": data.get("frame_time_s"), "note": data.get("note"),
+        "camera_center": cam2.center.round(2).tolist(), "time": frame_time_for(data, S.meta), "note": data.get("note"),
         "human_exists": human_calibration_path(out_root(), _name()).exists()})
 
 
