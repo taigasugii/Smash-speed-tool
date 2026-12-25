@@ -368,3 +368,32 @@ def test_auto_needs_two_players_on_both_sides(scene):
     each, info = track_sides(people, scene["frame_t"], CFG, PlayerOptions(per_side=0, auto_each_side=True))
     assert info["per_side"] == {"h": 2, "o": 1}
     assert each[each["side"] == "o"].reset_index(drop=True).equals(auto[auto["side"] == "o"].reset_index(drop=True))
+
+
+def test_player_stats_counts_shares_zones_and_movement():
+    """M6：選手ごとのまとめ（``player_stats``）。打った人の分からない球は数えず、打った場所は自分の半面だけ数える。"""
+    from smash_speed.doubles import player_stats
+
+    shots = [Shot(1.0, side="h", shot_type="smash", speed_kmh=250.0, hitter_id="P1", hitter_x_m=-5.5, hitter_y_m=0.0),
+             Shot(2.0, side="h", shot_type="smash", speed_kmh=280.0, hitter_id="P1", hitter_x_m=-1.0, hitter_y_m=-2.5),
+             Shot(3.0, side="h", shot_type="clear", hitter_id="P2", hitter_x_m=0.5, hitter_y_m=0.0),   # 相手の半面
+             Shot(4.0, side="h", shot_type="drive", hitter_id=""),                                   # 打った人が分からない
+             Shot(5.0, side="o", shot_type="drive", speed_kmh=120.0, hitter_id="P3", hitter_x_m=3.0, hitter_y_m=2.5)]
+    movement = {"players": {"h0": {"side": "h", "player": 0, "distance_m": 51.2, "distance_per_min_m": 30.1,
+                                   "max_speed_mps": 4.2,
+                                   "zones": {"grid": [[0.1, 0.1, 0.0], [0.2, 0.1, 0.1], [0.0, 0.3, 0.1]]}}}}
+    st = player_stats(shots, movement)
+    assert list(st) == ["P1", "P2", "P3"]
+    p1, p2, p3 = st["P1"], st["P2"], st["P3"]
+    assert p1["n_shots"] == 2 and p2["n_shots"] == 1 and p3["n_shots"] == 1
+    assert p1["share_of_pair"] == pytest.approx(2 / 3, abs=1e-3) and p3["share_of_pair"] == 1.0
+    assert p1["mean_kmh"] == 265.0 and p1["max_kmh"] == 280.0 and p1["fastest"]["t"] == 2.0
+    assert p2["mean_kmh"] is None and p2["fastest"] is None
+    assert p1["by_type"] == {"smash": {"label": p1["by_type"]["smash"]["label"], "n": 2}}
+    # 後ろ・中央に 1 本、前・y− に 1 本。相手の半面で打った P2 の球は区画に数えない
+    assert p1["zones"][2][1] == 1 and p1["zones"][0][0] == 1 and (p1["n_front"], p1["n_mid"], p1["n_back"]) == (1, 0, 1)
+    assert (p2["n_front"], p2["n_mid"], p2["n_back"]) == (0, 0, 0)
+    # 動きのまとめは P1（h の 0 番）にだけ付く
+    assert p1["distance_m"] == 51.2 and p1["max_speed_mps"] == 4.2
+    assert (p1["time_front"], p1["time_mid"], p1["time_back"]) == (0.2, 0.4, 0.4)
+    assert "distance_m" not in p2
