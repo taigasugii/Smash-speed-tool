@@ -113,7 +113,7 @@ const NAV = [
   { id: "home", num: "⌂", label: "ホーム", sub: "使い方と動画の選択" },
   { group: "動画全体を調べる" },
   { id: "drill", num: "⇄", label: "基礎打ちの解析", sub: "打った数・テンポ・続いた本数" },
-  { id: "fastest", num: "★", label: "いちばん速いスマッシュ", sub: "動画の中をまとめて解析" },
+  { id: "fastest", num: "★", label: "いちばん速いスマッシュ", sub: "動画の中のスマッシュを速い順に" },
   { id: "shots", num: "▤", label: "ショットの一覧", sub: "すべての球の種類と速さ" },
   { id: "queue", num: "⇶", label: "まとめて解析", sub: "新しい動画を順に解析" },
   { id: "form", num: "人", label: "フォームを比べる", sub: "横から撮ったスイング" },

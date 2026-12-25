@@ -108,7 +108,7 @@ App.views.drill = {
         ${sides ? `<li>${sides}</li>` : ""}
         ${sided ? `<li>打った数：${["h", "o"].map((k) => `${sideName[k]} ${r.segments.reduce((a, s) => a + s["n_" + k], 0)} 本`).join("・")}（続いた打ち合いの中）</li>` : ""}
         ${ends ? `<li>終わり方：${ends}</li>` : ""}
-        ${(st.trend_words || []).map((w) => `<li><b>${esc(w)}</b></li>`).join("")}
+        ${(st.trend_words || []).map((w) => `<li>${/なった|増えた|減った/.test(w) ? `<b>${esc(w)}</b>` : esc(w)}</li>`).join("")}
       </ul>
       <p class="muted small" style="margin:8px 0 0">数字は動画から自動で数えた<b>目安</b>です。打った瞬間を見落とすと、打ち合いが途中で切れて短く出ます。</p>
       ${sided ? `<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><button class="btn sm" id="swap">${sideName.h}と${sideName.o}を入れかえる</button>
