@@ -231,7 +231,7 @@ def _types_html(shots: list[Shot]) -> str:
     rows.sort(key=lambda r: -r[0])
     return ('<section><h2>打ったショット</h2>'
             + _table(["種類", "h 本数", "h 初速", "o 本数", "o 初速"], [r for _, r in rows], {1, 2, 3, 4})
-            + '<p class="note">初速は中央値 km/h（3 本から）。</p></section>')
+            + '<p class="note">初速はまん中の値 km/h（3 本から）。</p></section>')
 
 
 def _movement_html(movement: dict[str, Any] | None) -> str:
@@ -268,9 +268,9 @@ def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rall
         alt = bool(t.get("alternating"))
         tiles += [_tile("打球", f"{drill['n_hits']} 本", f"打ち合っていた時間 {_f(drill.get('active_s') and drill['active_s'] / 60, '{:.1f}')} 分"),
                   _tile("続いた打ち合い", f"{drill['n_streaks']} 回", f"ふつう {_f(sh['median'], '{:g}')} 本・最長 {_f(sh['max'])} 本"),
-                  _tile("打つ間隔", f"{_f(t['mean_s' if alt else 'median_s'], '{:.2f}')} 秒", "平均" if alt else "中央値")]
+                  _tile("打つ間隔", f"{_f(t['mean_s' if alt else 'median_s'], '{:.2f}')} 秒", "平均" if alt else "まん中の値")]
         if sh.get("median") is not None and drill["n_streaks"] >= MIN_SHARE_N:
-            now.append(f"続いた本数の中央値 {sh['median']:g} 本" + (
+            now.append(f"続いた本数のまん中の値 {sh['median']:g} 本" + (
                 "" if sh.get("share_10_plus") is None else f"（10 本以上続いたのは {100 * sh['share_10_plus']:.0f}%）"))
         p, b = drill_points(drill)
         points, better = points + p, better + b
@@ -287,9 +287,9 @@ def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rall
             tiles.append(_tile("ラリー", f"{st['n_rallies']} 回", f"平均 {_f(rs['mean'], '{:.1f}')} 本・最長 {_f(rs['max'])} 本"))
         smash = [s.speed_kmh for s in fast if s.shot_type == "smash"]
         if len(smash) >= MIN_SHARE_N:
-            now.append(f"スマッシュの初速の中央値 {np.median(smash):.0f} km/h")
+            now.append(f"スマッシュの初速のまん中の値 {np.median(smash):.0f} km/h")
             tiles.append(_tile("スマッシュの初速", f"{np.median(smash):.0f} km/h",
-                               f"中央値。速い方の 1 割 {np.percentile(smash, 90):.0f}・最高 {max(smash):.0f}"))
+                               f"まん中の値。速い方の 1 割 {np.percentile(smash, 90):.0f}・最高 {max(smash):.0f}"))
         elif top:
             tiles.append(_tile("いちばん速い初速", f"{top.speed_kmh:.0f} km/h", f"{SHOT_TYPE_LABELS[top.shot_type]}・{top.t_hit_s:.0f} 秒{range_text(top)}"))
         p, b = shot_points(shots, rallies, court, practice=bool(drill or kind), kind=kind)

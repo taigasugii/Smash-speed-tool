@@ -113,7 +113,7 @@ const NAV = [
   { id: "home", num: "⌂", label: "ホーム", sub: "使い方と動画の選択" },
   { group: "動画全体を調べる" },
   { id: "drill", num: "⇄", label: "基礎打ちの解析", sub: "打った数・テンポ・続いた本数" },
-  { id: "fastest", num: "★", label: "いちばん速いスマッシュ", sub: "動画の中をまとめて解析" },
+  { id: "fastest", num: "★", label: "いちばん速いスマッシュ", sub: "動画の中のスマッシュを速い順に" },
   { id: "shots", num: "▤", label: "ショットの一覧", sub: "すべての球の種類と速さ" },
   { id: "queue", num: "⇶", label: "まとめて解析", sub: "新しい動画を順に解析" },
   { id: "form", num: "人", label: "フォームを比べる", sub: "横から撮ったスイング" },
@@ -365,9 +365,9 @@ const Task = {
   },
   /**
    * 処理が終わったときに、結果の画面 ``view`` を出す。始めたときの画面 ``from`` を見ていなければ、見ている画面は変えず、下の帯に行くボタンを出す
-   * （長い解析の間にほかの作業をしていて、書きかけの画面が急に消えないように）。
+   * （長い解析の間にほかの作業をしていて、書きかけの画面が急に消えないように）。``spot`` を渡すと、そのボタンで移ったときに、画面のその場所を出す。
    */
-  finished(okk, view, from = view) {
+  finished(okk, view, from = view, spot = "") {
     const same = !this.video || !App.meta || App.meta.path === this.video;
     const v = App.views[App.current];
     if (App.current === from && same && !(v.unsaved && v.unsaved())) return go(view);     // 決める前の位置などがあれば、消さない
@@ -376,7 +376,9 @@ const Task = {
     b.onclick = async () => {
       b.classList.add("hidden");
       if (video && App.meta && App.meta.path !== video && !(await openVideo(video))) return;
-      go(view);
+      await go(view);
+      const e = spot && App.current === view && $(spot);
+      if (e) e.scrollIntoView({ block: "center" });
     };
     b.classList.remove("hidden");
   },
@@ -386,7 +388,7 @@ const Task = {
     $("#task-open").classList.add("hidden");
     this.id = id; this.n = 0; this.onDone = onDone; this.running = true;
     const bar = $("#taskbar");
-    bar.classList.remove("hidden", "done", "failed");
+    bar.classList.remove("hidden", "done", "failed", "known");
     $("#task-title").textContent = title || "処理中…";
     $("#task-status").textContent = "実行中";
     $("#task-time").textContent = "";
@@ -418,6 +420,12 @@ const Task = {
     // 目安より長くかかっているときは、残りを出さない
     return (r.n_items > 1 && r.item ? `${r.item}/${r.n_items} 本目・` : "") + t + (r.left_s >= 60 ? `・あと ${minutesText(r.left_s / 60)}` : "");
   },
+  /** 残りの目安があれば、棒の長さを進んだ割合にする。ないとき・目安より長くかかっているときは、動き続ける棒にする。 */
+  bar(r) {
+    const known = r.left_s > 0 && r.elapsed_s >= 0;
+    $("#taskbar").classList.toggle("known", known);
+    if (known) $("#taskbar .prog").style.setProperty("--p", `${Math.max(2, 100 * r.elapsed_s / (r.elapsed_s + r.left_s)).toFixed(1)}%`);
+  },
   async poll() {
     if (this.polling) return;     // 返事が遅いときに重ねて聞くと、同じログが 2 回出る
     this.polling = true;
@@ -436,6 +444,7 @@ const Task = {
     }
     this.n = r.n;
     $("#task-time").textContent = this.timeText(r);
+    this.bar(r);
     if (r.lines.length) {
       const pre = $("#task-log");
       pre.append(document.createTextNode(r.lines.join("\n") + "\n"));

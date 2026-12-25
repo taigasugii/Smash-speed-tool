@@ -40,7 +40,7 @@ def test_clear_differences_are_found_with_the_right_direction():
     w = "".join(compare_words(c))
     assert "テンポが速くなった" in w and "増えた" in w
     w = "".join(compare_words(compare_streaks(_rows(rng), _rows(rng))))
-    assert w.count("はっきりした差はない") == 2 and "見分けられない" in w
+    assert w.count("違うとは言えない") == 2 and "より大きい差だけ" in w
 
 
 def test_differences_a_camera_move_can_make_are_not_called_changes():

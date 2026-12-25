@@ -73,7 +73,7 @@ def test_mostly_equal_integers_are_not_called_a_change():
 def test_words_say_what_could_not_be_seen():
     rng = np.random.default_rng(4)
     w = change_words("初速", compare_ends(range(18), rng.normal(200, 30, 18)), "上", "下", " km/h")
-    assert "見つからない" in w and "見分けられない" in w
+    assert "変わったとは言えない" in w and "より大きい差だけ" in w
 
 
 def test_shot_consistency_skips_bad_fits_and_noisy_types():

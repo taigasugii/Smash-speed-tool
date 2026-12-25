@@ -108,7 +108,7 @@ App.views.drill = {
         ${sides ? `<li>${sides}</li>` : ""}
         ${sided ? `<li>打った数：${["h", "o"].map((k) => `${sideName[k]} ${r.segments.reduce((a, s) => a + s["n_" + k], 0)} 本`).join("・")}（続いた打ち合いの中）</li>` : ""}
         ${ends ? `<li>終わり方：${ends}</li>` : ""}
-        ${(st.trend_words || []).map((w) => `<li><b>${esc(w)}</b></li>`).join("")}
+        ${(st.trend_words || []).map((w) => `<li>${/なった|増えた|減った/.test(w) ? `<b>${esc(w)}</b>` : esc(w)}</li>`).join("")}
       </ul>
       <p class="muted small" style="margin:8px 0 0">数字は動画から自動で数えた<b>目安</b>です。打った瞬間を見落とすと、打ち合いが途中で切れて短く出ます。</p>
       ${sided ? `<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><button class="btn sm" id="swap">${sideName.h}と${sideName.o}を入れかえる</button>
@@ -161,7 +161,7 @@ App.views.drill = {
     el.appendChild(card);
     $("#hlgo", card).onclick = () => Task.start("drill_highlights", { n: +$("#hln", card).value }, (okk) => {
       toast(okk ? "見どころの動画を作りました" : "作れませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad");
-      Task.finished(okk, "drill");
+      Task.finished(okk, "drill", "drill", "#hlopen");
     }, "基礎打ちの見どころを書き出しています");
     if (r.highlights) $("#hlopen", card).onclick = () => openPath(r.highlights);
     $("#csv", card).onclick = () => saveCsv(`${App.meta.name.replace(/\.[^.]+$/, "")}_打ち合い.csv`, [
@@ -179,10 +179,14 @@ App.views.drill = {
     if (segs.length && st.streak_hits && st.streak_hits.max !== Math.max(...segs.map((s) => s.n_hits)))
       notes.push("間隔が短すぎる・長すぎる所を、見つけすぎ・見落としとみて数え直す（最長の本数などが違います）");
     const sided = segs.some((s) => s.n_h + s.n_o);
-    const card = h(`<div class="card"><h2>続いた打ち合い（${segs.length} 回）</h2>
+    // 1 本だけのもの（球を返した・打ち出しただけなど）は続いた打ち合いを探すじゃまになるので、はじめは隠す。全部が 1 本なら出す
+    const nOne = segs.filter((s) => s.n_hits === 1).length, fold = nOne > 0 && nOne < segs.length;
+    const apart = fold && st.n_single != null;     // まとめが、1 本だけのものを回数に入れていない（前の版の結果は入れている）
+    const card = h(`<div class="card"><h2>続いた打ち合い（${apart ? `${segs.length - nOne} 回・ほかに 1 本だけ ${nOne} 回` : `${segs.length} 回${nOne ? `・うち 1 本だけ ${nOne} 回` : ""}`}）</h2>
       <p class="desc">行を押すと、その打ち合いの場面を下に出します。「本数」の多い順にも並べられます。${sided ? `「打った側」は ${esc(sideHead)} の本数です。` : ""}</p>
       ${notes.length ? `<p class="desc">この表は見つけたままの数です。上のまとめは、次のように直してから数えます：${notes.join("、")}。</p>` : ""}
       <div class="seg" id="sort" style="margin-bottom:8px"><button data-v="time">時刻の順</button><button data-v="n">本数の多い順</button></div>
+      ${fold ? `<label class="row small" style="gap:6px;margin-bottom:8px"><input type="checkbox" id="ones" ${this.ones ? "checked" : ""}> 1 本だけのものも出す</label>` : ""}
       <div style="overflow:auto;max-height:60vh"><table class="tbl drill-tbl"><thead><tr><th>始まり</th><th class="r">本数</th>
         <th class="r">長さ</th>${sided ? `<th class="r" title="${esc(sideHead)}">打った側</th>` : ""}<th>終わり方</th></tr></thead><tbody></tbody></table></div>
       <div id="detail"></div></div>`);
@@ -192,7 +196,8 @@ App.views.drill = {
       b.classList.toggle("on", b.dataset.v === sort);
       b.onclick = () => { this.sort = b.dataset.v; go("drill"); };
     });
-    const rows = segs.map((s, i) => ({ ...s, i }));
+    if (fold) $("#ones", card).onchange = (e) => { this.ones = e.target.checked; go("drill"); };
+    const rows = segs.map((s, i) => ({ ...s, i })).filter((s) => !fold || this.ones || s.n_hits > 1 || s.i === this.sel);
     if (sort === "n") rows.sort((a, b) => b.n_hits - a.n_hits);
     const tb = $("tbody", card);
     for (const s of rows) {

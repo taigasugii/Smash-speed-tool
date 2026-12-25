@@ -197,9 +197,9 @@ def unsure_mark(shot) -> str:
 
 
 def range_text(shot) -> str:
-    """1 本だけの初速に添える文：「・95% で 268〜519」。範囲がなければ空。"""
+    """1 本だけの初速に添える文：「・95% の範囲 268〜519」。範囲がなければ空。"""
     lo, hi = shot.speed_ci_low_kmh, shot.speed_ci_high_kmh
-    return f"・95% で {lo:.0f}〜{hi:.0f}" if lo is not None and hi is not None else ""
+    return f"・95% の範囲 {lo:.0f}〜{hi:.0f}" if lo is not None and hi is not None else ""
 
 
 def widen_ci(fit, obs, phys) -> tuple[float, float] | None:

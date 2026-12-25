@@ -70,13 +70,13 @@ def compare_words(c: dict[str, Any]) -> list[str]:
         words.append(f"打つ間隔が {t['before']:.2f} 秒から {t['now']:.2f} 秒へ"
                      f"{'長くなった（テンポが遅くなった）' if t['diff'] > 0 else '短くなった（テンポが速くなった）'}")
     elif t:
-        words.append(f"打つ間隔に、はっきりした差はない（{t['before']:.2f} 秒と {t['now']:.2f} 秒。"
-                     f"およそ {100 * (t['detectable_ratio'] - 1):.0f}% までの差は見分けられない）")
+        words.append(f"打つ間隔は、違うとは言えない（{t['before']:.2f} 秒と {t['now']:.2f} 秒。"
+                     f"およそ {100 * (t['detectable_ratio'] - 1):.0f}% より大きい差だけが分かる）")
     if n and n["changed"]:
         words.append(f"続いた本数が、およそ {n['before']:.0f} 本から {n['now']:.0f} 本へ{'増えた' if n['diff'] > 0 else '減った'}")
     elif n:
-        words.append(f"続いた本数に、はっきりした差はない（およそ {n['before']:.0f} 本と {n['now']:.0f} 本。"
-                     f"およそ {n['detectable_ratio']:.1f} 倍までの差は見分けられない）")
+        words.append(f"続いた本数は、違うとは言えない（およそ {n['before']:.0f} 本と {n['now']:.0f} 本。"
+                     f"およそ {n['detectable_ratio']:.1f} 倍より大きい差だけが分かる）")
     return words
 
 

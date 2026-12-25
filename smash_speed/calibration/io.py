@@ -142,7 +142,7 @@ def provisional_fields(calib: str | Path) -> dict[str, Any]:
         data = {}
     prov = is_provisional(data) or Path(calib).name == AGENT_CALIB_FILE
     return {"calib_provisional": prov,
-            "calib_note": (f"{PROVISIONAL_LABEL}（モデルが作ったコート合わせ。人の合わせが入ったらやり直す）"
+            "calib_note": (f"{PROVISIONAL_LABEL}（プログラムが作ったコート合わせ。速さと位置は目安。画面で確かめるか、自分で合わせてから解析し直すと、確かになる）"
                            if prov else None)}
 
 
