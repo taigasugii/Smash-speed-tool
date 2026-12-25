@@ -98,14 +98,30 @@ def test_files_and_links_in_docs_exist(doc):
     assert not missing
 
 
+def _on_screen(word: str, flat: str) -> bool:
+    """``word`` が画面の言葉にあるか。画面で組み立てる言葉（「左の人」と「右の人」を…）は、3 文字以上の切れ端と助詞でつながればよい。"""
+    if len(word) <= 1 or word in flat:
+        return True
+    ok = [True] + [False] * len(word)
+    for j in range(1, len(word) + 1):
+        ok[j] = any(ok[i] and (word[i:j] in flat if j - i >= 3 else word[i:j] in tuple("とをのがは・")) for i in range(j))
+    return ok[-1]
+
+
+def test_on_screen_joins_only_real_pieces():
+    flat = 'h:"左の人",o:"右の人"}と$を入れかえる'
+    assert _on_screen("左の人と右の人を入れかえる", flat) and _on_screen("左の人・右の人", flat)
+    assert not _on_screen("上の人と右の人を入れかえる", flat) and not _on_screen("左の人を消す", flat)
+
+
 def test_words_of_the_screen_in_the_manual_exist():
     """手引きの「」の中の言葉（ボタンや見出し）が、画面のどこかにある。"""
     src = "".join(_read(p) for d, ext in (("smash_speed/webapp", "*.*"), ("smash_speed", "*.py"))
                   for p in sorted((ROOT / d).rglob(ext)) if p.suffix in (".html", ".js", ".py"))
-    flat = re.sub(r"<[^>]+>|\s", "", src)
+    flat = re.sub(r"</?[a-zA-Z][^<>]*>|\s", "", src)      # タグだけを消す（「a < b」の不等号から後ろを消さない）
     missing = []
     for m in re.finditer(r"「([^「」\n]{2,60})」", _read(ROOT / "docs" / "manual.md")):
-        words = re.split(r"[（(].*?[）)]|〇", re.sub(r"\s|[…*]", "", m.group(1)))
-        if not all(w in flat for w in words if len(w) > 1):
+        words = re.split(r"[（(].*?[）)]|〇|…", re.sub(r"\s|\*", "", m.group(1)))
+        if not all(_on_screen(w, flat) for w in words):
             missing.append(m.group(1))
     assert not missing
