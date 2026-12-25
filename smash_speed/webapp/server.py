@@ -1585,6 +1585,9 @@ def run(kind: str):
         t = start_task("集計表", [cli("summarize", "--results", root, "--out", root / "summary.csv")])
     else:
         return err("不明な処理です")
+    guess = b.get("guess_min")          # 押す前に画面に出していた目安。残り時間もここから出す
+    if not t.est_s and isinstance(guess, (int, float)) and 0 < guess < 6000:
+        t.est_s = [60.0 * guess]
     return ok(task=t.id)
 
 

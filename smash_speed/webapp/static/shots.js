@@ -70,7 +70,7 @@ App.views.shots = {
     upd();
     const open = openPath;
     $("#xgo", card).onclick = () => {
-      const data = { mode: "video" };
+      const data = { mode: "video", guess_min: (part ? Math.max(0, +$("#x1", card).value - +$("#x0", card).value) : dur) * 0.7 / 60 };
       if (part) { data.start = +$("#x0", card).value; data.end = +$("#x1", card).value; }
       Task.start("overlay", data, (okk) => { toast(okk ? "動画を書き出しました" : "書き出せませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "shots"); },
         "速さを重ねた動画を書き出しています");
@@ -116,6 +116,7 @@ App.views.shots = {
     $("#s0", card).value = fmt(info.start_s ?? 0, 1);
     $("#s1", card).value = fmt(info.end_s ?? dur, 1);
     $("#doubles", card).value = (info.players && info.players.doubles_mode) || "auto";
+    let guess = 1;          // かかる時間の目安 [分]（始めた後の「あと 〇 分」にも使う）
     const upd = () => {
       $$("#rng button", card).forEach((b) => b.classList.toggle("on", (b.dataset.v === "part") === part));
       $("#part", card).classList.toggle("hidden", !part);
@@ -124,7 +125,8 @@ App.views.shots = {
       if ($("#footwork", card).checked) $("#players", card).checked = true;   // 動きを出すには立ち位置が要る
       const extra = $("#players", card).checked ? len * 0.5 : 0;
       $("#dblrow", card).classList.toggle("hidden", !$("#players", card).checked);
-      $("#eta", card).textContent = `目安 約 ${minutes(len + extra / 2.5)} 分（動画 ${fmt(len, 0)} 秒）。解析中もほかの画面は使えます。`;
+      guess = minutes(len + extra / 2.5);
+      $("#eta", card).textContent = `目安 約 ${guess} 分（動画 ${fmt(len, 0)} 秒）。解析中もほかの画面は使えます。`;
     };
     $$("#rng button", card).forEach((b) => { b.onclick = () => { part = b.dataset.v === "part"; upd(); }; });
     $("#s0", card).oninput = upd;
@@ -136,7 +138,7 @@ App.views.shots = {
       if (has && !confirm("解析し直すと、前回の一覧は置き換わります。よろしいですか？")) return;
       const data = { use_roi: !!($("#useroi", card) && $("#useroi", card).checked), players: $("#players", card).checked,
         footwork: $("#footwork", card).checked, doubles: $("#doubles", card).value,
-        model: !!($("#model", card) && $("#model", card).checked) };
+        model: !!($("#model", card) && $("#model", card).checked), guess_min: guess };
       if (part) {
         data.start = +$("#s0", card).value;
         data.end = +$("#s1", card).value;

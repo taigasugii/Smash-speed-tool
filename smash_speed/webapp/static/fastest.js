@@ -41,7 +41,7 @@ App.views.fastest = {
       if (cands.some((c) => c.confirmed || c.result) && !confirm("探し直すと、確認した打つ人・着地点と詳しい解析の結果が消えます。よろしいですか？")) return;
       const useRoi = !!($("#useroi", intro) && $("#useroi", intro).checked);
       const players = $("#players", intro).checked;
-      Task.start("batch_find", { select: 8, use_roi: useRoi, players }, (okk) => { if (okk) toast("候補を探し終わりました", "ok"); Task.finished(okk, "fastest"); }, "スマッシュの候補を探しています");
+      Task.start("batch_find", { select: 8, use_roi: useRoi, players, guess_min: minutes }, (okk) => { if (okk) toast("候補を探し終わりました", "ok"); Task.finished(okk, "fastest"); }, "スマッシュの候補を探しています");
     };
     if (!cands.length) return;
 

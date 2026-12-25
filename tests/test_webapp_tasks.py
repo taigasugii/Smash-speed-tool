@@ -261,3 +261,17 @@ def test_time_left_follows_the_real_pace(monkeypatch):
     assert q.left_s(1300.0) == (400 - 100) + 600
     q.status = "done"
     assert q.left_s() is None
+    js = {f: (server.Path(server.__file__).parent / "static" / f).read_text(encoding="utf-8") for f in ("shots.js", "fastest.js")}
+    assert js["shots.js"].count("guess_min:") == 2 and "guess_min:" in js["fastest.js"]      # 画面の目安を渡す
+
+
+def test_time_left_from_the_guess_on_the_screen(tmp_path, monkeypatch):
+    """ショットの一覧など、画面に目安を出していた解析でも、残り時間が出る。おかしな値は使わない。"""
+    monkeypatch.setattr(server, "S", server.Session())
+    monkeypatch.setattr(server.threading, "Thread", lambda **k: type("T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(server, "TASKS", {})
+    monkeypatch.setattr(server, "busy", lambda: False)
+    server.S.state = {"out_root": str(tmp_path)}
+    for guess, want in ((10, [600.0]), ("x", []), (-1, []), (None, [])):
+        t = server.app.test_client().post("/api/run/summarize", json={"guess_min": guess}).get_json()["task"]
+        assert server.TASKS[t].est_s == want
