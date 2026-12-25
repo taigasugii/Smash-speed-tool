@@ -388,6 +388,7 @@ def _run(port: int, shots_dir: Path | None, work: Path) -> list[dict[str, Any]]:
         w.wait("document.querySelector('#kinds button')", 15)
         w.click("ドライブ", "document.querySelector('#kinds')")
         w.shot("drill_start")
+        c.js("(() => { const m = document.querySelector('#model'); if (m && m.checked) m.click(); })()")      # 合成の動画では使えない（上と同じ）。まとめて解析も、この選び方のまま
         prev = w.task_id()
         w.step("種類を選んで「解析する」", w.click("解析する", "document.querySelector('#content')"))
         st = w.wait_task(prev, 900)

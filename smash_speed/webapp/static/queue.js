@@ -13,7 +13,7 @@ App.views.queue = {
       <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
         <button class="btn sm" id="reload">一覧を新しくする</button>
         <label class="row small"><input type="checkbox" id="people" checked> 基礎打ちで、どちらが打ったかも分ける（時間が少し長くかかります）</label>
-        <label class="row small"><input type="checkbox" id="model"> 練習させた見つけ方でシャトルを探す（モデルがある PC だけ）</label>
+        ${modelChoice(r)}
         <label class="row small"><input type="checkbox" id="awake"> 解析が終わるまで、PC を自動でスリープさせない（画面は消えます。電源につないでおいてください）</label>
       </div></div>`);
     el.appendChild(top);
@@ -61,12 +61,17 @@ App.views.queue = {
     tb.onchange = count;
     $("#all", c).onclick = () => { $$("tbody input:not(:disabled)", c).forEach((x) => { x.checked = true; }); count(); };
     count();
-    if (nTodo) api.get("/api/queue/times").then((q) => { mins = q.minutes || {}; count(); }).catch(() => { mins = {}; count(); });
+    const useModel = bindModelChoice(top, (on) => {
+      if (!nTodo) return;
+      mins = null; count();
+      const done = (q) => { if (useModel() === on) { mins = q.minutes || {}; count(); } };      // 待つ間に選び直したら、新しい方だけを出す
+      api.get(`/api/queue/times?model=${on ? 1 : 0}`).then(done, () => done({}));
+    });
     $("#go", c).onclick = () => {
       const paths = $$("tbody tr", c).filter((tr) => { const x = $("input", tr); return x && x.checked && !x.disabled; })
         .map((tr) => tr.dataset.path);
       if (!paths.length) return toast("解析する動画を選んでください", "bad");
-      Task.start("queue", { paths, model: $("#model", top).checked, people: $("#people", top).checked }, (okk) => {
+      Task.start("queue", { paths, model: useModel(), people: $("#people", top).checked }, (okk) => {
         toast(okk ? "まとめて解析が終わりました" : "止めたか、うまくいかなかった動画があります（理由は画面の下に出ています）", okk ? "ok" : "bad");
         Task.video = null;          // 動画ごとの画面ではない
         Task.finished(true, "queue");

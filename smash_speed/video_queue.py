@@ -178,23 +178,29 @@ def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:
     return [item_for(p, out_root) for p in sorted(vids, key=lambda p: (p.stat().st_mtime, p.name))]
 
 
-DRILL_FRAMES_PER_S = 15.0    # 基礎打ちの解析が 1 秒に進むコマ数の目安（IMG_5286〜5289 の 4K 30fps で 15〜19）
+DRILL_FRAMES_PER_S = 30.0    # 基礎打ちの解析が 1 秒に進むコマ数の目安（今の検出。4K 30fps の IMG_5287 で 42）
+DRILL_MODEL_FRAMES_PER_S = 15.0    # 学習したモデルで探すとき（IMG_5287・5289 の 4K 30fps で 15〜19）
 SHOTS_FRAMES_PER_S = 12.0    # ショットの一覧（動画の長さの約 2.5 倍。docs/speed.md）
 MIN_FRAMES_TO_LEARN = 3000   # これより短い動画の速さは、準備の時間が混ざるので使わない
 
 
-def drill_speed(out_root: Path) -> float:
-    """基礎打ちの解析が 1 秒に進むコマ数：この PC での前の解析の中央値。まだなければ目安の値。"""
+def drill_speed(out_root: Path, model: bool = False) -> float:
+    """基礎打ちの解析が 1 秒に進むコマ数：この PC での、同じ見つけ方の前の解析の中央値。まだなければ目安の値。
+
+    ``model`` は学習したモデルでシャトルを探すとき（今の検出より時間がかかる）。
+    """
     v = []
     for p in (Path(out_root) / "drills").glob(f"*/{DRILL_DONE}"):
         try:
             j = json.loads(p.read_text(encoding="utf-8"))
             n, s = float(j["n_frames"]), float(j["elapsed_s"])
-        except (OSError, ValueError, KeyError, TypeError):
+            if (j.get("detector") == "tracknet") != model:
+                continue
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if n >= MIN_FRAMES_TO_LEARN and s > 0:
             v.append(n / s)
-    return sorted(v)[len(v) // 2] if v else DRILL_FRAMES_PER_S
+    return sorted(v)[len(v) // 2] if v else (DRILL_MODEL_FRAMES_PER_S if model else DRILL_FRAMES_PER_S)
 
 
 def frame_count(video: Path) -> int | None:
