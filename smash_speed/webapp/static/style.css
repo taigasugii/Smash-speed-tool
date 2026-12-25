@@ -243,8 +243,11 @@ video.figure { background: #000; }
 .taskbar .head .t { font-weight: 600; }
 #task-why { padding: 4px 24px 12px; line-height: 1.7; }
 #task-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.taskbar .prog { flex: 1; height: 6px; border-radius: 3px; background: #eef0f3; overflow: hidden; max-width: 340px; }
+.taskbar .prog { flex: 1; height: 6px; border-radius: 3px; background: #eef0f3; overflow: hidden; min-width: 90px; max-width: 340px; }
+#task-status { min-width: 0; }
 .taskbar .prog i { display: block; height: 100%; width: 35%; background: var(--primary); border-radius: 3px; animation: slide 1.1s ease-in-out infinite; }
+/* 残りの目安があるとき。どこまで進んだかを、長さで出す */
+.taskbar.known .prog i { width: var(--p); animation: none; transition: width .5s; }
 .taskbar.done .prog i { width: 100%; background: var(--ok); animation: none; }
 .taskbar.failed .prog i { width: 100%; background: var(--bad); animation: none; }
 @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }

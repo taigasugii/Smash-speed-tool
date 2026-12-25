@@ -386,7 +386,7 @@ const Task = {
     $("#task-open").classList.add("hidden");
     this.id = id; this.n = 0; this.onDone = onDone; this.running = true;
     const bar = $("#taskbar");
-    bar.classList.remove("hidden", "done", "failed");
+    bar.classList.remove("hidden", "done", "failed", "known");
     $("#task-title").textContent = title || "処理中…";
     $("#task-status").textContent = "実行中";
     $("#task-time").textContent = "";
@@ -418,6 +418,12 @@ const Task = {
     // 目安より長くかかっているときは、残りを出さない
     return (r.n_items > 1 && r.item ? `${r.item}/${r.n_items} 本目・` : "") + t + (r.left_s >= 60 ? `・あと ${minutesText(r.left_s / 60)}` : "");
   },
+  /** 残りの目安があれば、棒の長さを進んだ割合にする。ないとき・目安より長くかかっているときは、動き続ける棒にする。 */
+  bar(r) {
+    const known = r.left_s > 0 && r.elapsed_s >= 0;
+    $("#taskbar").classList.toggle("known", known);
+    if (known) $("#taskbar .prog").style.setProperty("--p", `${Math.max(2, 100 * r.elapsed_s / (r.elapsed_s + r.left_s)).toFixed(1)}%`);
+  },
   async poll() {
     if (this.polling) return;     // 返事が遅いときに重ねて聞くと、同じログが 2 回出る
     this.polling = true;
@@ -436,6 +442,7 @@ const Task = {
     }
     this.n = r.n;
     $("#task-time").textContent = this.timeText(r);
+    this.bar(r);
     if (r.lines.length) {
       const pre = $("#task-log");
       pre.append(document.createTextNode(r.lines.join("\n") + "\n"));

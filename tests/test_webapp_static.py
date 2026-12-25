@@ -253,3 +253,11 @@ def test_calibration_returns_to_the_purpose():
     assert calib.count("calibDone()") == 2 and 'calibDone("home")' in calib and 'go("plane")' not in calib
     assert "calibFor(App.current)" in core and "a.video === App.meta.path" in core
     assert "calibFor(view)" in views and 'calibFor("home")' in views and "calibFor(null)" in views
+
+
+def test_task_bar_shows_how_far_it_is_when_the_time_is_known():
+    """残りの目安があるときは、下の帯の棒を進んだ割合にし、ほかの文に押されても見える幅を残す。"""
+    core, css = ((STATIC / f).read_text(encoding="utf-8") for f in ("core.js", "style.css"))
+    assert "100 * r.elapsed_s / (r.elapsed_s + r.left_s)" in core and "this.bar(r);" in core
+    assert "min-width: 90px" in css[css.index(".taskbar .prog {"):css.index(".taskbar .prog i {")]
+    assert css.index(".taskbar.known .prog i") < css.index(".taskbar.done .prog i")      # 終わったら、端まで緑にする
