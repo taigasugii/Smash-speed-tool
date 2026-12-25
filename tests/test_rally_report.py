@@ -115,3 +115,17 @@ def test_impossible_running_speed_is_not_shown():
     bad, good = (movement_section({"players": {"h0": p(v)}}) for v in (15.95, 4.6))
     assert "15.9" not in bad and "16.0" not in bad and "混ざっている" in bad
     assert "4.6" in good and "混ざっている" not in good
+
+
+def test_unreliable_speeds_are_marked():
+    """確かな初速が 1 本もない種類は「？」付きで出し、棒の図には出さない。平均に使った本数も出す。"""
+    from smash_speed.rally_report import build_report
+    from smash_speed.shots import Shot
+
+    def shot(t, kind, v, c):
+        return Shot(t_hit_s=t, side="h", shot_type=kind, speed_kmh=v, confidence=c)
+
+    html = build_report([shot(1, "smash", 250.0, 0.7), shot(3, "smash", 480.0, 0.1), shot(5, "net", 3.0, 0.1)], [])
+    assert "<td class=n>2</td><td class=n>1</td><td class=n>250</td><td class=n>250</td>" in html and "480" not in html
+    assert "3？" in html and "確かさの低い初速しかなく" in html and "ネット：最高" not in html
+    assert "？" not in build_report([shot(1, "smash", 250.0, 0.7)], []).split("種類ごとの初速")[1].split("</section>")[0]

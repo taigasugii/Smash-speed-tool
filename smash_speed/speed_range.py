@@ -167,13 +167,18 @@ def shot_ranges(fits: list, phys) -> list[tuple[float | None, float | None, floa
     return out
 
 
+def is_reliable(shot) -> bool:
+    """平均・最高に使える初速か（初速があって、確かさが低くない。確かさのないものは使える）。"""
+    v = shot.speed_kmh
+    return v is not None and math.isfinite(v) and (shot.confidence is None or shot.confidence >= MIN_CONFIDENCE)
+
+
 def reliable(shots: list) -> list:
     """平均・最高の初速に使うショット：初速があって、確かさが低くないもの。どれも低いときは、初速のあるもの全部。
 
     最高は、ずれの大きい 1 本を拾いやすい。確かさのないもの（手で入れた値など）はそのまま使う。
     """
-    v = [s for s in shots if s.speed_kmh is not None and math.isfinite(s.speed_kmh)]
-    return [s for s in v if s.confidence is None or s.confidence >= MIN_CONFIDENCE] or v
+    return [s for s in shots if is_reliable(s)] or [s for s in shots if s.speed_kmh is not None and math.isfinite(s.speed_kmh)]
 
 
 def widen_ci(fit, obs, phys) -> tuple[float, float] | None:

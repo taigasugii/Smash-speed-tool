@@ -260,14 +260,22 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
                           for _, v in known])
     unknown = types.get("unknown", {}).get("n", 0)
     n_low = sum(v.get("n_low_confidence", 0) for _, v in known)
-    speed_rows = [[v["label"], str(v["n"]), _f(v["mean_kmh"]), _f(v["max_kmh"])] for _, v in known]
+    unsure = any(v["n_speed"] and not v["n_reliable"] for t in (types, *st["types_by_side"].values())
+                 for k, v in t.items() if k != "unknown")
+
+    def speeds(v: dict[str, Any]) -> list[str]:
+        """本数・平均に使った本数・平均・最高。確かな初速が 1 本もなければ「？」を付ける。"""
+        q = "？" if v["n_speed"] and not v["n_reliable"] else ""
+        return [str(v["n"]), str(v["n_reliable"]), *(_f(v[k]) + q for k in ("mean_kmh", "max_kmh"))]
+
+    speed_rows = [[v["label"], *speeds(v)] for _, v in known]
     side_rows = []
     for side in ("h", "o"):
         for k, v in st["types_by_side"][side].items():
             if k != "unknown":
-                side_rows.append([SIDE_NAMES[side], v["label"], str(v["n"]), _f(v["mean_kmh"]), _f(v["max_kmh"])])
+                side_rows.append([SIDE_NAMES[side], v["label"], *speeds(v)])
     speed_bars = bars_html([(v["label"], v["max_kmh"], f"最高 {v['max_kmh']:.0f} km/h") for _, v in
-                          sorted(known, key=lambda kv: -(kv[1]["max_kmh"] or 0)) if v["max_kmh"] is not None])
+                          sorted(known, key=lambda kv: -(kv[1]["max_kmh"] or 0)) if v["max_kmh"] is not None and v["n_reliable"]])
 
     hist = st["rally_length_hist"]
     hist_bars = bars_html([(h["label"], float(h["n"]), f"{h['n']} ラリー") for h in hist]) if rallies else ""
@@ -292,12 +300,12 @@ def build_report(shots: list[Shot], rallies: list[Rally], info: dict[str, Any] |
         + (f'<p class="note">種類が分からないショット {unknown} 本は割合に入れていません。</p>' if unknown else "")
         + '<p class="note">種類は軌道から決まりで決めた目安です（手で直した正解との比べはまだ）。</p></section>',
         '<section><h2>種類ごとの初速</h2>' + speed_bars
-        + _table(["種類", "本数", "平均 km/h", "最高 km/h"], speed_rows, {1, 2, 3})
+        + _table(["種類", "本数", "使った本数", "平均 km/h", "最高 km/h"], speed_rows, {1, 2, 3, 4})
         + (f'<details><summary>打った側ごと</summary>'
-           + _table(["打った側", "種類", "本数", "平均 km/h", "最高 km/h"], side_rows, {2, 3, 4}) + '</details>'
+           + _table(["打った側", "種類", "本数", "使った本数", "平均 km/h", "最高 km/h"], side_rows, {2, 3, 4, 5}) + '</details>'
            if side_rows else "")
-        + (f'<p class="note">初速の確かさが低いショット {n_low} 本は、平均と最高に入れていません（大きく外れた 1 本が最高になるのを防ぐため）。</p>'
-           if n_low else "")
+        + (f'<p class="note">初速の確かさが低いショット {n_low} 本は、平均と最高に入れていません（大きく外れた 1 本が最高になるのを防ぐため）。'
+           + ("「？」は、確かさの低い初速しかなく、それで出した値です。" if unsure else "") + "</p>" if n_low else "")
         + '</section>',
     ]
     if hist_bars:

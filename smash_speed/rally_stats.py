@@ -28,7 +28,7 @@ import numpy as np
 
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, read_rallies,
                                read_shots, shots_of)
-from smash_speed.speed_range import reliable
+from smash_speed.speed_range import is_reliable, reliable
 
 STATS_FILE = "stats.json"
 MAX_RUN_MPS = 9.0         # 選手の最高の速さがこれを超えたら、位置の取り違えが混ざっているとみなす
@@ -51,9 +51,11 @@ def _summary(values: Iterable[float | None]) -> dict[str, Any]:
 
 
 def _speeds(shots: list[Shot]) -> dict[str, Any]:
+    """平均と最高の初速。確かさの低いものは入れない。低いものしかないとき（``n_reliable`` = 0）は、それで出す。"""
     v = [s.speed_kmh for s in reliable(shots)]
     n = sum(s.speed_kmh is not None for s in shots)
-    return {"n_speed": n, "n_low_confidence": n - len(v), "mean_kmh": round(float(np.mean(v)), 1) if v else None,
+    ok = sum(is_reliable(s) for s in shots)
+    return {"n_speed": n, "n_reliable": ok, "n_low_confidence": n - ok, "mean_kmh": round(float(np.mean(v)), 1) if v else None,
             "max_kmh": round(float(np.max(v)), 1) if v else None}
 
 
