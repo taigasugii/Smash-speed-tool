@@ -2301,7 +2301,7 @@ def drill_previous():
     """開いている動画の基礎打ちの数字と、同じ種類の前の練習（撮った日がいちばん近い前の回）の数字。なければ ``previous`` は None。
 
     数え方は「日ごとの記録」と同じ（``history``）：テンポの代表値を同じ種類の中でそろえ、同じ動画の古い解析は数えない。
-    打球の数え方の版が違う回は、数え方の違いが練習の違いに見えるので、相手にしない。
+    打球の数え方の版やシャトルの見つけ方が違う回は、数え方の違いが練習の違いに見えるので、相手にしない。
     """
     from smash_speed.history import drill_history_rows, find_drill_sessions
 
@@ -2313,7 +2313,7 @@ def drill_previous():
     if at is None or not sessions[at].kind:                 # 種類を決めていない練習どうしは、比べても意味がない
         return ok(previous=None)
     rows = drill_history_rows(sessions)
-    before = [r for r in rows[:at] if (r["kind"], r["hits_version"]) == (rows[at]["kind"], rows[at]["hits_version"])]
+    before = [r for r in rows[:at] if all(r[k] == rows[at][k] for k in ("kind", "hits_version", "detector"))]
     return ok(previous=before[-1] if before else None, now=rows[at], n_before=len(before))
 
 

@@ -217,3 +217,17 @@ def test_page_says_when_the_way_of_counting_changed(three_months):
     f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "hits_version": 2}), encoding="utf-8")
     html = write_history(root)[2].read_text(encoding="utf-8")
     assert "11 回は、" + words in html and "5 回は、" + words in html
+
+
+def test_page_says_when_the_shuttle_detectors_are_mixed(three_months):
+    """シャトルの見つけ方（練習させたモデル・ふつう）が違う回が混ざっていたら、そう書く。"""
+    root, _ = three_months
+    files = sorted((root / "drills").glob(f"*/{DETECT_INFO_FILE}"))
+    words = "シャトルの見つけ方が違う回が混ざっています"
+    for mixed in (False, True):
+        for i, f in enumerate(files):
+            det = "baseline" if mixed and i == 0 else "tracknet"
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "detector": det}), encoding="utf-8")
+        html = write_history(root)[2].read_text(encoding="utf-8")
+        assert (words in html) == mixed
+    assert f"練習させた見つけ方 {len(files) - 1} 回・ほか 1 回" in html

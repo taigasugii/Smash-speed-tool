@@ -270,6 +270,7 @@ class DrillSession:
     span: tuple[float, float] = (0.0, float("inf"))
     analyzed: float = 0.0
     hits_version: int = 1                # 打球の見つけ方の版（``drill.HITS_VERSION``。書いていない前の出力は 1）
+    detector: str = ""                   # シャトルの見つけ方（"tracknet" 練習させたモデル・"baseline" ふつう。書いていなければ ""）
 
 
 def _read_json(path: Path) -> Any:
@@ -313,7 +314,7 @@ def find_drill_sessions(root: str | Path, skipped: list[Skipped] | None = None) 
         date, src = _date_of(info, stats_path)
         out.append(DrillSession(d, date, src, Path(_video_of(info) or d.name).name, str(stats.get("kind") or ""), stats,
                                 _video_key(info, d), analyzed=stats_path.stat().st_mtime,
-                                hits_version=int(_num(info.get("hits_version")) or 1)))
+                                hits_version=int(_num(info.get("hits_version")) or 1), detector=str(info.get("detector") or "")))
     # 練習の解析は最後に drill_stats.json を書くので、検出の記録だけがあるのは途中で止まった解析
     for info_path in sorted(root.rglob(DRILL_INFO_FILE)):
         if not (info_path.parent / DRILL_STATS_FILE).exists():
@@ -351,7 +352,7 @@ def drill_row(s: DrillSession, basis: str | None = None) -> dict[str, Any]:
             "tempo_median_s": _num(tp.get("median_s")), "tempo_mean_s": _num(tp.get("mean_s")),
             "tempo_cv": _num(tp.get("cv")), "streak_median": _num(sh.get("median")),
             "streak_max": None if streak_max is None else int(streak_max),
-            "share_10_plus": _num(sh.get("share_10_plus")), "hits_version": s.hits_version}
+            "share_10_plus": _num(sh.get("share_10_plus")), "hits_version": s.hits_version, "detector": s.detector}
 
 
 def kind_tempo_basis(sessions: list[DrillSession]) -> dict[str, str]:
@@ -631,10 +632,16 @@ def _tempo_basis_note(rows: list[dict[str, Any]]) -> str:
 
 
 def _version_note(rows: list[dict[str, Any]]) -> str:
-    """打球の数え方が違う版の結果が混ざっているときの注意。"""
+    """打球の数え方が違う版や、シャトルの見つけ方が違う結果が混ざっているときの注意。"""
     old = sum(r.get("hits_version", 1) < max(x.get("hits_version", 1) for x in rows) for r in rows)
-    return (f"{old} 回は、打球の数え方を直す前に解析したものです。本数やテンポは、そのままでは比べられません"
+    text = (f"{old} 回は、打球の数え方を直す前に解析したものです。本数やテンポは、そのままでは比べられません"
             "（解析し直すとそろいます）。") if old else ""
+    model = sum(r.get("detector") == "tracknet" for r in rows)
+    other = sum(r.get("detector") not in ("tracknet", "", None) for r in rows)
+    if model and other:
+        text += (f"シャトルの見つけ方が違う回が混ざっています（練習させた見つけ方 {model} 回・ほか {other} 回）。"
+                 "見つけ方が違うと、同じ動画でも続いた本数などが変わります。")
+    return text
 
 
 def _f(v: Any, fmt: str = "{:.0f}") -> str:
