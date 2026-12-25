@@ -8,7 +8,7 @@
    位置をならす：短い中央値（一瞬の外れを落とす）の後、ガウスの重みでならす。移動距離といた場所には
    ``smooth_s``（0.2 秒）、最高の速さには ``peak_smooth_s``（0.12 秒。強くならすと速い踏み込みの山が削れる）。
    合成の足の動き（``synth_players``。実動画で測った揺れと、打つときに枠が横へ広がる分を入れたもの）で、
-   移動距離 ±4%・最高の速さ ±11% ほど（30 fps）。
+   移動距離 ±4%・最高の速さ ±11% ほど（30 fps）。位置の揺れ（``position_jitter``）が大きい選手は、どちらのならしも強くする（S2）。
 2. ``max_gap_s`` より長く位置が出ていない所で区間を分け、区間をまたいでは数えない。
 3. 移動距離はならした点の間の距離の合計。いた時間はコマの間隔で数え、自分の半面の 9 つの区画（ネットからの深さ
    前・中・後 × 幅。``rally_stats.zone_of`` と同じ分け方）ごとの割合と、``cell_m`` 四方のマスごとの秒数（ヒートマップ）にする。
@@ -64,6 +64,14 @@ class MovementOptions:
     # （IMG_3391 1.2 s・IMG_5096 12.7 s・IMG_5109 27.4 s）。手前の選手（0.06〜0.11 m）はほとんど変わらない
     ref_noise_m: float = 0.10
     max_peak_factor: float = 2.0
+    # コマごとの位置の揺れ（``position_jitter``。区間の 2 階差分から見積もる）がこれより大きい区間は、
+    # 最高の速さのならしを √(揺れ / jitter_ref_m) 倍、移動距離のならしを √(揺れ / dist_jitter_ref_m) 倍に強くする
+    # （上限 ``max_jitter_factor`` 倍。0 で使わない。``foot_noise_m`` による倍率とは大きい方を使う。S2）。
+    # 0.2 秒ほど続く枠の揺れ（足の開き・体の傾き）は短いならしでは消えず、揺れの大きい選手（合成で 2〜3 倍）で
+    # 最高の速さが最大 6 割、移動距離が 1〜2 割多く出ていた。実動画で測った揺れ（1 倍）の選手は合成で 0.04〜0.09 m で、ほとんど変わらない
+    jitter_ref_m: float = 0.09
+    dist_jitter_ref_m: float = 0.12
+    max_jitter_factor: float = 2.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -90,6 +98,23 @@ def _drop_outliers(t: np.ndarray, v: np.ndarray, fps: float, o: MovementOptions)
         return np.zeros(len(t), bool)
     med = np.column_stack([median_filter(v[:, 0], m, mode="nearest"), median_filter(v[:, 1], m, mode="nearest")])
     return np.hypot(*(v - med).T) > o.outlier_m
+
+
+def position_jitter(x: np.ndarray, y: np.ndarray, fps: float, min_s: float = 1.0) -> float:
+    """コマごとの位置の揺れの大きさ [m]（2 階差分の中央値からの偏差 × 1.4826 / √6、x と y を合わせる）。
+    区間が ``min_s`` より短ければ NaN。"""
+    if len(x) < max(5, int(min_s * fps)):
+        return float("nan")
+    d = np.column_stack([np.diff(x, 2), np.diff(y, 2)])
+    mad = 1.4826 * np.median(np.abs(d - np.median(d, axis=0)), axis=0) / math.sqrt(6.0)
+    return float(np.hypot(*mad))
+
+
+def _jitter_factor(jit: float, ref_m: float, o: MovementOptions) -> float:
+    """揺れ ``jit`` [m] のときのならしの倍率：√(jit / ref_m)（1〜``max_jitter_factor``。ref_m が 0・揺れが不明なら 1）。"""
+    if ref_m <= 0 or not np.isfinite(jit) or jit <= ref_m:
+        return 1.0
+    return min(o.max_jitter_factor, math.sqrt(jit / ref_m))
 
 
 def _speed(t: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -123,12 +148,16 @@ def smooth_track(track: pd.DataFrame, o: MovementOptions | None = None) -> pd.Da
         if bad.any() and (~bad).sum() >= 2:
             xs, ys = np.interp(ts, ts[~bad], xs[~bad]), np.interp(ts, ts[~bad], ys[~bad])
             out.loc[k, "outlier"] = bad
-        sx, sy = _smooth(xs, fps, o.median_s, o.smooth_s), _smooth(ys, fps, o.median_s, o.smooth_s)
-        peak_s = o.peak_smooth_s
+        # 位置の揺れが大きい区間は、移動距離・最高の速さのならしを強くする（S2）
+        jit = position_jitter(xs, ys, fps)
+        sx, sy = (_smooth(v, fps, o.median_s, o.smooth_s * _jitter_factor(jit, o.dist_jitter_ref_m, o))
+                  for v in (xs, ys))
+        factor = _jitter_factor(jit, o.jitter_ref_m, o)
         if "foot_noise_m" in g:
             noise = float(np.nanmedian(g.loc[k, "foot_noise_m"].to_numpy(float)))
             if np.isfinite(noise) and noise > o.ref_noise_m:
-                peak_s *= min(o.max_peak_factor, noise / o.ref_noise_m)
+                factor = max(factor, min(o.max_peak_factor, noise / o.ref_noise_m))
+        peak_s = o.peak_smooth_s * factor
         px, py = _smooth(xs, fps, o.median_s, peak_s), _smooth(ys, fps, o.median_s, peak_s)
         out.loc[k, "x"], out.loc[k, "y"] = sx, sy
         out.loc[k, "speed"], out.loc[k, "peak_speed"] = _speed(ts, sx, sy), _speed(ts, px, py)
