@@ -27,13 +27,14 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import urllib.request
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
 
 import numpy as np
+
+from smash_speed.errors import download as fetch
 
 # COCO の 17 点（順番も COCO と同じ）
 KEYPOINTS = ("nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder", "right_shoulder",
@@ -210,7 +211,7 @@ def mediapipe_model_path(variant: str = "full", download: bool = True) -> Path:
             raise FileNotFoundError(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".part")
-        urllib.request.urlretrieve(MEDIAPIPE_URL.format(v=variant), tmp)
+        fetch(MEDIAPIPE_URL.format(v=variant), tmp, "体の動きを読み取るためのデータ")
         tmp.replace(path)
     return path
 

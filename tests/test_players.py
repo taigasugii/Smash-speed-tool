@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -67,6 +69,29 @@ def test_choose_tracklets_allows_short_overlap():
     # 長く重なる軌跡（別の人）は、許す幅を超えるので一緒には選ばない
     spans.loc[1, "t0"] = 13.0
     assert choose_tracklets(spans, 0.4) == [0, 2]
+
+
+def test_first_download_without_a_network_says_what_to_do(tmp_path, monkeypatch):
+    """最初の 1 回の取り込みができなければ、英語の長い表示でなく、つないでやり直すように言う。途中のファイルは残さない。"""
+    import urllib.error
+    import urllib.request
+
+    from smash_speed.errors import AnalysisError
+
+    def broken(url, path):
+        Path(path).write_bytes(b"half")
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr(urllib.request, "urlretrieve", broken)
+    with pytest.raises(AnalysisError) as e:
+        ensure_model("yolox_s", tmp_path, progress=lambda m: None)
+    assert "取り込めません" in e.value.message and "インターネット" in e.value.hints[0]
+    assert not list(tmp_path.iterdir())
+    from smash_speed import pose
+
+    monkeypatch.setattr(pose, "MODEL_DIR", tmp_path)
+    with pytest.raises(AnalysisError, match="体の動き"):
+        pose.mediapipe_model_path()
 
 
 def test_ensure_model_uses_existing_file_and_rejects_unknown(tmp_path):

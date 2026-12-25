@@ -365,6 +365,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
         hint = tracknet_hint(cfg)
         if hint:
             progress(f"[進行] {hint}")
+            progress("[進行] シャトルを探しています")          # 画面の下の帯には最後の行が出続ける
         det = detect_all(meta, cfg, o.start_s, o.end_s, o.roi, exclusive=False, progress=progress)
     lap("shuttle_detect")
     det, tab = drill_tracks(det, meta.width)
