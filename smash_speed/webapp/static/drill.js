@@ -29,7 +29,8 @@ App.views.drill = {
     const when = r.done && r.analysed_at ? new Date(r.analysed_at * 1000).toLocaleString("ja-JP") : "";
     const card = h(`<div class="card"><h2>${r.done ? "練習の種類と解析" : "基礎打ちを解析する"}</h2>
       <p class="desc">${r.done
-        ? `${esc(when)} に解析した結果を開いています。練習の種類を変えると、まとめだけをすぐ作り直します（もう一度解析はしません）。`
+        ? `${esc(when)} に解析した結果を開いています。練習の種類を変えると、まとめだけをすぐ作り直します（もう一度解析はしません）。${r.recounted
+          ? "</p><p class=\"callout\">続いた打ち合いの数え方が新しくなったので、前の練習の分も合わせて、今の数え方でまとめ直しました。前に見た回数や本数と違うことがあります。" : ""}`
         : "2 人で続けて打ち合う練習の動画から、打った数・打つ間隔（テンポ）・何本続いたかを数えます。コート合わせはいりません。"}</p>
       <div class="field"><label>練習の種類</label>
         <div class="seg" id="kinds" style="flex-wrap:wrap">${(r.kinds || []).map((k) =>

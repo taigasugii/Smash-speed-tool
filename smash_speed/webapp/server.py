@@ -2230,12 +2230,13 @@ def history_make():
     （基礎打ちは練習の種類ごと・月ごと。ROADMAP v2 の G7）。"""
     from smash_speed.history import drill_history_rows, find_drill_sessions, find_sessions, write_history
 
+    recounted = _recount_old_drills()
     rows, csv_path, _ = write_history(out_root())
     skipped: list[Any] = []       # 推移に入れなかった記録と理由（history.html の下にも出る）
     find_sessions(out_root(), skipped)
     drows = drill_history_rows(find_drill_sessions(out_root(), skipped))
     return ok(n_days=len(rows), n_videos=sum(r.get("n_videos") or 0 for r in rows), csv=str(csv_path),
-              n_drills=len(drows), n_drill_months=len({r["month"] for r in drows}),
+              n_drills=len(drows), n_drill_months=len({r["month"] for r in drows}), n_recounted=len(recounted),
               skipped=[{"where": x.where, "reason": x.reason} for x in skipped])
 
 
@@ -2297,6 +2298,7 @@ def drill_result():
     default_kind = drill.load_drill_kind(Path(v).stem) if v else None
     if d is not None:
         _settled(d, drill.STATS_FILE)
+    recounted = _recount_old_drills()          # 比べる相手の前の練習も、いっしょにそろえる
     if d is None or not (d / drill.DETECT_INFO_FILE).exists() or not (d / drill.HITS_FILE).exists():
         return ok(done=False, kind=default_kind, **start)
     if not (d / drill.STATS_FILE).exists() and _under_out_root(d / drill.HITS_FILE):
@@ -2319,7 +2321,7 @@ def drill_result():
     return ok(done=True, dir=str(d), **start, kind=stats.get("kind") or default_kind, stats=stats,
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
               analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"),
-              warnings=info.get("video_warnings") or [], highlights=_drill_highlights(d))
+              warnings=info.get("video_warnings") or [], highlights=_drill_highlights(d), recounted=d in recounted)
 
 
 @app.get("/api/drill/previous")
@@ -2389,6 +2391,39 @@ def _drill_summary_again(d: Path) -> None:
     except (OSError, json.JSONDecodeError):
         kind = None
     drill.summarize_dir(d, kind=kind, progress=lambda m: None)
+
+
+_RECOUNT_LOCK = threading.Lock()
+
+
+def _recount_old_drills() -> list[Path]:
+    """打球は今と同じ見つけ方で、続いた打ち合いの数え方だけが古い結果を、今の数え方でまとめ直す（1 本 1 秒かからない）。直した場所を返す。
+
+    アプリを新しくした後、前の練習とそのまま比べられるようにする。人が直した所は打球の表にあるので残る。
+    解析が動いている間と、途中で止まった解析の結果には触らない。
+    """
+    from smash_speed import drill
+    from smash_speed import video_queue as vq
+
+    done: list[Path] = []
+    if busy():
+        return done
+    with _RECOUNT_LOCK:
+        for p in sorted((out_root() / vq.DRILL_DIR).glob(f"*/{drill.DETECT_INFO_FILE}")):
+            d = p.parent
+            try:
+                version = int(json.loads(p.read_text(encoding="utf-8")).get("hits_version") or 1)
+                if not drill.SEGMENTS_ONLY_SINCE <= version < drill.HITS_VERSION or _under_out_root(d / drill.HITS_FILE) is None:
+                    continue
+                if vq.drill_unfinished(out_root(), d.name):
+                    continue
+                st = (d / drill.STATS_FILE).stat()
+                _drill_summary_again(d)
+                os.utime(d / drill.STATS_FILE, ns=(st.st_atime_ns, st.st_mtime_ns))
+                done.append(d)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):     # 壊れた記録・足りない表は、前のまま見せる
+                continue
+    return done
 
 
 @app.post("/api/drill/edit_hit")

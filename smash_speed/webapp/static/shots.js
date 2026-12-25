@@ -659,6 +659,7 @@ App.views.history = {
       $("#hmsg", card).textContent = any
         ? [r.n_days ? `ショットの一覧 ${r.n_days} 日分（動画 ${r.n_videos} 本）` : "",
            r.n_drills ? `基礎打ち ${r.n_drills} 回（${r.n_drill_months} か月）` : ""].filter(Boolean).join("と") + "をまとめました。"
+          + (r.n_recounted ? `続いた打ち合いの数え方が新しくなったので、前の基礎打ち ${r.n_recounted} 回も、今の数え方でまとめ直しました。` : "")
         : "まだ「ショットの一覧」や「基礎打ちの解析」で解析した動画がありません。解析すると、ここに記録の推移が出ます。";
       const skip = r.skipped || [], sk = $("#hskip", card);
       sk.classList.toggle("hidden", !skip.length);

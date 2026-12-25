@@ -1,6 +1,7 @@
 """GUI の「基礎打ちの解析」（/api/drill・/api/drill/kind・/api/drill_scene・/report/drill。ROADMAP v2 の G6）のテスト。"""
 
 import json
+import os
 import re
 import sys
 import time
@@ -426,3 +427,29 @@ def test_compares_with_the_previous_practice_of_the_same_kind(web):
     assert client.get("/api/drill/previous").get_json()["previous"] is None           # 前の回は、数え方の違う前の版で解析した
     put(dd, "2026-11-20", "", 0.50, 30)
     assert client.get("/api/drill/previous").get_json()["previous"] is None           # 種類を決めていない
+
+
+def test_old_drills_are_recounted_when_opened(web):
+    """数え方だけが古い結果は、画面を開くとまとめ直す（解析し直さなくても、前の練習と比べられる）。途中で止まった結果には触らない。"""
+    client, dd = web
+    def put(name, version):
+        d = dd.parent / name
+        _fake_drill(d)
+        info = json.loads((d / drill.DETECT_INFO_FILE).read_text(encoding="utf-8"))
+        (d / drill.DETECT_INFO_FILE).write_text(json.dumps({**info, "hits_version": version}), encoding="utf-8")
+        (d / drill.STATS_FILE).write_text(json.dumps({"kind": "drive", "n_streaks": 99}), encoding="utf-8")
+        os.utime(d / drill.STATS_FILE, (1_700_000_000, 1_700_000_000))
+        return d
+
+    old, other = put(dd.name, 2), put("other", 2)
+    found, half = put("found", 1), put("half", 2)               # 打球の見つけ方から違う版・途中で止まった解析
+    (half / vq.DRILL_STARTED).write_text("", encoding="utf-8")
+    r = client.get("/api/drill").get_json()
+    assert r["recounted"] and r["kind"] == "drive"
+    n = lambda d: json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8"))["n_streaks"]
+    assert [n(d) == 99 for d in (old, other, found, half)] == [False, False, True, True]
+    assert (old / drill.STATS_FILE).stat().st_mtime == 1_700_000_000      # いつの解析かは変えない
+    assert json.loads((other / drill.DETECT_INFO_FILE).read_text(encoding="utf-8"))["hits_version"] == drill.HITS_VERSION
+    assert not client.get("/api/drill").get_json()["recounted"]           # 知らせるのは 1 回だけ
+    put("other", 2)
+    assert client.post("/api/history").get_json()["n_recounted"] == 1
