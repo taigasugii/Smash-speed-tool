@@ -496,10 +496,11 @@ def write_report(out_dir: str | Path, court: dict[str, Any] | None = None, shots
     doubles = load_doubles(out_dir) if (info.get("players") or {}).get("doubles") else None
     html = build_report(shots, rallies, info, court, movement=movement, movement_svg=svg, doubles=doubles)
     from smash_speed.practice_summary import write_summary
+    from smash_speed.side_names import rename
 
     if (out_dir / SHOTS_FILE).exists():
         html = _with_summary_link(html, write_summary(out_dir, court))
-    path.write_text(html, encoding="utf-8")
+    path.write_text(rename(html, info.get("calib")), encoding="utf-8")
     return path
 
 
