@@ -93,8 +93,8 @@ def test_net_contact_point(name):
 
 
 def test_speed_range_after_a_net_shot(cam):
-    """ネットで終わったショットの軌道を次の打点まで延ばして、範囲を広げない。コマの少ないショットにも広い範囲を出す。"""
-    from smash_speed.shot_speed_range import HALF_RANGE, speed_ranges
+    """ネットで終わったショットの軌道を次の打点まで延ばして、範囲を広げない。コマの少ないショットは確かさを低くする。"""
+    from smash_speed.speed_range import MIN_CONFIDENCE, shot_ranges
 
     first = ("h", [-4.0, 0.3, 1.4], [28.0, 0.5, 0.5])
     det = pd.concat([flight(cam, *first[1:], 1.0, 2.5, net=True), flight(cam, *HITS[1][1:], 2.5, 3.1)])
@@ -103,10 +103,10 @@ def test_speed_range_after_a_net_shot(cam):
                      max_rms_px=0.01 * cam.width, max_kmh=600.0, hitter_xy=[np.array(h[1][:2]) for h in hits],
                      first_max_height_m=None)
     assert fits[0].t_cut is not None
-    net, after = speed_ranges(fits, PHYS)
-    alone = speed_ranges(fits[1:], PHYS)[0]
+    net, after = shot_ranges(fits, PHYS)
+    alone = shot_ranges(fits[1:], PHYS)[0]
     assert after == pytest.approx(alone)
-    assert net[0] < speed(first) < net[1]
+    assert net[0] * 3.6 < speed(first) < net[1] * 3.6
     fits[0].fit.speed0_ci, fits[0].fit.ci_method = None, "jacobian(unreliable)"
-    wide = speed_ranges(fits, PHYS)[0]
-    assert np.log(wide[1] / fits[0].speed_kmh) == pytest.approx(HALF_RANGE[1])
+    lo, hi, conf = shot_ranges(fits, PHYS)[0]
+    assert lo is None and hi is None and conf < MIN_CONFIDENCE
