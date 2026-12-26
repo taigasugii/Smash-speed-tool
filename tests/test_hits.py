@@ -253,3 +253,48 @@ def test_same_side_twice_in_a_short_time_keeps_one():
     # 間が長い（相手が打ち返す間がある）・側が違うなら両方残す
     assert len(_drop_same_side([Hit(1.0, "h"), Hit(1.7, "h")], None, 0.6)[0]) == 2
     assert len(_drop_same_side([Hit(1.0, "h"), Hit(1.2, "o")], None, 0.6)[0]) == 2
+
+
+def test_players_keep_a_clear_hit_when_the_hitter_is_not_tracked(cam):
+    """片側の選手しか枠がない（打つ所が画面の外など）・枠が別の人を指しているときも、打球音とそろったはっきりした打球は捨てない。"""
+    fps = 60.0
+    rally = make_rally(np.random.default_rng(5), PHYS, n_shots=6)
+    det = observe_rally(rally, cam, fps, PHYS, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    onsets = [(s.t_hit, 50.0) for s in rally.segments]
+    true_t, true_side = [s.t_hit for s in rally.segments], [s.side for s in rally.segments]
+    players = _rally_players(rally, cam, fps)
+    only_o = players[players.side == "o"]
+    lost = players.copy()
+    lost.loc[lost.side == "h", ["x0", "x1"]] += 5000.0        # h 側の追跡が遠くの別の人に移っている
+    want = match_hits(find_hits(det, fps, onsets, camera=cam), true_t, true_side)["tp"]
+    for p in (only_o, lost):
+        got = find_hits(det, fps, onsets, camera=cam, players=p)
+        assert match_hits(got, true_t, true_side)["tp"] >= want - 2
+        # 前の決まり（必ず枠に届くこと）では、h 側の打球がなくなる
+        old = find_hits(det, fps, onsets, camera=cam, players=p, unseen_score=np.inf, far_score=np.inf)
+        assert match_hits(old, true_t, true_side)["tp"] < match_hits(got, true_t, true_side)["tp"]
+
+
+def test_closed_form_fit_matches_polyfit():
+    # ``_fit``・``_vel_sigma`` は閉じた式で解く。汎用の最小二乗（np.polyfit）と同じ答えになる
+    from smash_speed.hits import _fit, _pos, _vel, _vel_sigma
+
+    rng = np.random.default_rng(0)
+    for n in (2, 3, 4, 5, 12, 30):
+        for _ in range(20):
+            t = 400.0 + np.cumsum(rng.uniform(0.004, 0.06, n))
+            uv = rng.uniform(0, 3840, (n, 2))
+            t_ref, dt = t[0] + rng.uniform(-0.05, 0.3), 0.02
+            deg = 2 if n >= 4 else 1
+            want = np.array([np.polyfit(t - t_ref, uv[:, j], deg) for j in range(2)])
+            c = _fit(t, uv, t_ref)
+            assert np.allclose(c, want, rtol=1e-6, atol=1e-4)
+            assert np.allclose(_pos(c, t - t_ref), np.stack([np.polyval(w, t - t_ref) for w in want], axis=-1), atol=1e-4)
+            assert np.allclose(_vel(c, dt), [np.polyval(np.polyder(w), dt) for w in want], rtol=1e-6, atol=1e-4)
+            a = np.vander(t - t_ref, deg + 1, increasing=True)
+            assert _vel_sigma(t, t_ref, 2.0) == pytest.approx(2.0 * np.sqrt(np.linalg.inv(a.T @ a)[1, 1]), rel=1e-6)
+    # 時刻が 2 通りしかなく 2 次式が 1 つに決まらないときは、今までの解き方（いちばん小さい係数）と同じ
+    t2, uv2 = np.array([0.0, 0.0, 0.03, 0.03, 0.03]), rng.uniform(0, 100, (5, 2))
+    with pytest.warns(np.exceptions.RankWarning):
+        c = _fit(t2, uv2, 0.0)
+        assert np.allclose(c, [np.polyfit(t2, uv2[:, j], 2) for j in range(2)])

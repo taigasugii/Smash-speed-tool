@@ -25,7 +25,6 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
@@ -36,7 +35,9 @@ import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
 from smash_speed.camera import Camera
+from smash_speed.errors import download
 from smash_speed.geometry import floor_point
+from smash_speed.run_ahead import run_ahead
 
 PLAYERS_FILE = "players.csv"
 PLAYERS_PREVIEW_FILE = "players_preview.jpg"
@@ -85,6 +86,11 @@ class PlayerOptions:
     jump_edge_ratio: float = 1.2      # 芯の前後で、この倍を超えている間（踏み切り・着地）も跳んでいるとみなす
     jump_tail_ratio: float = 1.05     # その外も、この倍より大きく、外へ向かって下がり続ける間は含める
     max_jump_s: float = 1.2           # これより長い区間は跳んでいるとはみなさない [s]
+    # 足元が不確かなコマ（``uncertain_feet``。I5）：枠の下の辺が画面の端に付く・ネットの帯に掛かる・手前の選手の枠に隠れる
+    edge_frac: float = 0.005          # 画面の端とみなす幅（画像の長い辺に対する割合。4K で 19 px）
+    net_band_m: tuple[float, float] = (0.7, 1.6)  # ネットの帯（白帯から網の下の端まで）の高さ [m]
+    net_halfwidth_m: float = 3.6      # ネットの帯とみなす幅（支柱の外まで）[m]
+    fill_s: float = 0.6               # これより短い不確かな間は、前後の確かなコマから直線で補う [s]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -115,8 +121,8 @@ def ensure_model(name: str = DEFAULT_MODEL, models_dir: str | Path | None = None
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
-    progress(f"[準備] 人の検出のモデル（{name}）を取得中")
-    urllib.request.urlretrieve(_YOLOX_URL.format(name=name), tmp)
+    progress(f"[進行] 人を探すためのデータを取り込んでいます（最初の 1 回だけ）")
+    download(_YOLOX_URL.format(name=name), tmp, "人を探すためのデータ")
     digest = _sha256(tmp)
     if digest != MODELS[name]:
         tmp.unlink(missing_ok=True)
@@ -174,7 +180,14 @@ class PersonDetector:
 
     def detect(self, img: np.ndarray) -> np.ndarray:
         x, r = letterbox(img, self.size)
-        raw = self.session.run(None, {self.input_name: x})[0][0]
+        return self.boxes(self.run(x), r)
+
+    def run(self, x: np.ndarray) -> np.ndarray:
+        """モデルの出力（``letterbox`` した画像 1 枚分）。"""
+        return self.session.run(None, {self.input_name: x})[0][0]
+
+    def boxes(self, raw: np.ndarray, r: float) -> np.ndarray:
+        """モデルの出力から人の枠を取り出す（``r`` は ``letterbox`` の縮めた率）。"""
         d = decode_yolox(raw, self.size)
         score = d[:, 4] * d[:, 5 + PERSON_CLASS]
         keep = score >= self.min_score
@@ -241,11 +254,21 @@ def detect_people(frames: Iterable[tuple[int, float, np.ndarray]], detector: Per
 
     ``appearance`` が真なら、枠の中の色（``box_appearance``）を ``app`` の列に 16 進の文字列で入れる。
     """
-    rows = []
-    for i, t, img in frames:
-        for x0, y0, x1, y1, s in detector.detect(img):
+    def rows_of(item: tuple[int, float, np.ndarray], boxes: np.ndarray) -> list[tuple]:
+        i, t, img = item
+        out = []
+        for x0, y0, x1, y1, s in boxes:
             row = (i, t, x0 / scale, y0 / scale, x1 / scale, y1 / scale, s)
-            rows.append(row + (encode_appearance(box_appearance(img, (x0, y0, x1, y1))),) if appearance else row)
+            out.append(row + (encode_appearance(box_appearance(img, (x0, y0, x1, y1))),) if appearance else row)
+        return out
+
+    if type(detector) is PersonDetector:
+        # 読み込み・縮小・枠の取り出しを先に・後から進める（順番と結果は同じ。4K の動画でおよそ半分の時間）
+        parts = run_ahead(frames, lambda it: letterbox(it[2], detector.size), lambda x: (detector.run(x[0]), x[1]),
+                          lambda it, y: rows_of(it, detector.boxes(*y)))
+    else:
+        parts = (rows_of(it, detector.detect(it[2])) for it in frames)
+    rows = [r for part in parts for r in part]
     return pd.DataFrame(rows, columns=["frame", "t", "x0", "y0", "x1", "y1", "score"] + (["app"] if appearance else []))
 
 
@@ -483,6 +506,94 @@ def ground_jumps(players: pd.DataFrame, camera: Camera, o: PlayerOptions | None 
     return out
 
 
+def _feet_flags(players: pd.DataFrame, camera: Camera, o: PlayerOptions) -> tuple[np.ndarray, np.ndarray]:
+    """コマごとの「足元が不確か」と「枠の上の辺が画面の上の端に付く」の印。"""
+    W, H = camera.width, camera.height
+    m = o.edge_frac * max(W, H)
+    x0, y0, x1, y1 = (players[c].to_numpy(float) for c in ("x0", "y0", "x1", "y1"))
+    edge = (y1 >= H - m) | (x0 <= m) | (x1 >= W - m)
+    # 足元の視線が、床に着く前にネットの帯（x = 0 の面）を通る（奥の選手の足がネットに隠れて、枠の下の辺がネットの所で切れる）
+    u = (x0 + x1) / 2
+    c, d = camera.rays(np.column_stack([u, y1]))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lam_floor = -c[2] / d[:, 2]
+        lam_net = -c[0] / d[:, 0]
+    P = c + lam_net[:, None] * d
+    net = ((lam_net > 0) & (lam_net < lam_floor) & (np.abs(P[:, 1]) <= o.net_halfwidth_m)
+           & (P[:, 2] >= o.net_band_m[0]) & (P[:, 2] <= o.net_band_m[1]))
+    # 足元が、同じコマのほかの選手の（より手前の）枠の中にある（手前の選手に隠れる）
+    hidden = np.zeros(len(players), bool)
+    keys = list(zip(players["side"], players["player"]))
+    for _, g in players.groupby("frame"):
+        if len(g) < 2:
+            continue
+        ii = players.index.get_indexer(g.index)
+        for a in ii:
+            for b in ii:
+                if a != b and keys[a] != keys[b] and y1[b] > y1[a] and x0[b] <= u[a] <= x1[b] and y0[b] <= y1[a] <= y1[b]:
+                    hidden[a] = True
+    top_cut = y0 <= m
+    return np.nan_to_num(edge | net | hidden).astype(bool), top_cut
+
+
+def foot_noise_m(players: pd.DataFrame, camera: Camera) -> np.ndarray:
+    """足元（枠の下の辺の中央）が枠の高さの 1% だけ縦に動いたときの、床の上の位置の動き [m]。
+
+    人の枠の下の辺は、枠の高さのおよそ 0.5% ずつ揺れる（D2）。低いカメラの奥の選手は、その揺れで床の上の位置が
+    手前の選手の 2〜3 倍動き（IMG_3391・IMG_5096・IMG_5109 で 手前 0.06〜0.11 m・奥 0.17〜0.24 m）、
+    速さの山になる（``movement`` はこの値が大きい選手ほど強くならす）。
+    """
+    u = ((players["x0"] + players["x1"]) / 2).to_numpy(float)
+    v = players["y1"].to_numpy(float)
+    dv = 0.01 * (players["y1"] - players["y0"]).to_numpy(float)
+    a = floor_point(camera, np.column_stack([u, v]))
+    b = floor_point(camera, np.column_stack([u, v + dv]))
+    return np.hypot(a[:, 0] - b[:, 0], a[:, 1] - b[:, 1])
+
+
+def uncertain_feet(players: pd.DataFrame, camera: Camera, o: PlayerOptions | None = None) -> pd.DataFrame:
+    """足元が不確かなコマを見つけて ``foot_uncertain`` を真にし、その ``x, y`` を直す（I5）。
+
+    枠の下の辺が画面の端に付く（手前の選手の足が画面の外）・足元がネットの帯に掛かる（奥の選手の足がネットに隠れる）・
+    ほかの選手のより手前の枠の中にある（隠れる）コマは、枠の下の辺が足元ではないので、床へ投影した位置が 1〜4 m 跳ぶ
+    （IMG_3391 1.2 s・IMG_5096 12.7 s で奥の選手の最高の速さが 8.0・8.6 m/s）。
+    ``fill_s`` より短い不確かな間は、前後の確かなコマ（跳んでいないもの）から直線で補う。長い間（低いカメラの手前の
+    選手は 20〜54% のコマで足が画面の下の外）は印だけ付けて位置はそのまま（枠の上の辺とふだんの高さから足元を出す形も
+    試したが、かがむ・腕を上げるだけで 1〜3 m 跳んだ）。``u, v`` と枠は検出のまま残す。
+    """
+    o = o or PlayerOptions()
+    out = players.copy()
+    out["foot_uncertain"] = False
+    if out.empty or not {"x0", "y0", "x1", "y1"} <= set(out.columns):
+        return out
+    out["foot_noise_m"] = foot_noise_m(out, camera)
+    flag, _ = _feet_flags(out, camera, o)
+    out["foot_uncertain"] = flag
+    air = out["airborne"].to_numpy(bool) if "airborne" in out else np.zeros(len(out), bool)
+    for _, g in out.groupby(["side", "player"]):
+        g = g.sort_values("t")
+        ii = out.index.get_indexer(g.index)
+        bad = flag[ii]
+        if not bad.any():
+            continue
+        good = ~bad & ~air[ii]
+        t = g["t"].to_numpy(float)
+        start = np.flatnonzero(bad & ~np.r_[False, bad[:-1]])
+        stop = np.flatnonzero(bad & ~np.r_[bad[1:], False]) + 1
+        for a, b in zip(start, stop):
+            idx = g.index[a:b]
+            before, after = np.flatnonzero(good[:a]), a + np.flatnonzero(good[a:])
+            short = t[b - 1] - t[a] <= o.fill_s
+            if short and len(before) and len(after):
+                k = np.r_[before[-1], after[0]]
+                for col in ("x", "y"):
+                    out.loc[idx, col] = np.interp(t[a:b], t[k], g[col].to_numpy(float)[k])
+                continue
+            # 長い間はそのまま（印だけ）。枠の上の辺から足元を出すと、かがむ・腕を上げるだけで 1〜3 m 跳ぶ
+            # （IMG_5109 19.5 s、手前の選手がシャトルを拾うとき 6.3 m/s）。画面の下で切れた足元は手前に寄るが、跳ばない
+    return out
+
+
 def coverage(players: pd.DataFrame, n_frames: int, per_side: int | dict[str, int] = 1) -> dict[str, float]:
     """側ごとの、選手の位置が出たコマの割合（補ったコマも含む）。``per_side`` は 1 側の人数（側ごとに違えば {側: 人数}）。"""
     per = per_side if isinstance(per_side, dict) else {side: per_side for side in SIDES}
@@ -513,15 +624,15 @@ def analyze_players(video: str | Path, calib: str | Path, out_dir: str | Path, c
                     progress: Callable[[str], None] = print) -> dict[str, Any]:
     """動画の区間で選手を検出・追跡し、``players.csv`` と確かめ用の画像を書き出す。"""
     from smash_speed.batch import stream_bgr
-    from smash_speed.calibration.io import load_calibration
+    from smash_speed.calibration.io import load_calibration, provisional_fields
     from smash_speed.movement import movement_brief, write_movement
     from smash_speed.video_io import probe
 
     o = o or PlayerOptions()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = probe(video, capture_fps, cfg)
     camera, _ = load_calibration(calib)
+    meta = probe(video, capture_fps, cfg)
     if (camera.width, camera.height) != (meta.width, meta.height):
         camera = camera.scaled(meta.width / camera.width)
     detector = PersonDetector(ensure_model(o.model, progress=progress), o.min_score, o.nms_iou, prefer)
@@ -554,17 +665,20 @@ def analyze_players(video: str | Path, calib: str | Path, out_dir: str | Path, c
         tracked, doubles_info = track_sides(people, frame_t, cfg, o)
     else:
         tracked = track_players(people, frame_t, cfg, o)
-    players = ground_jumps(tracked, camera, o)
+    players = uncertain_feet(ground_jumps(tracked, camera, o), camera, o)
     per_side = players_per_side(players)
     players.to_csv(out_dir / PLAYERS_FILE, index=False, float_format="%.4f")
     info = {
-        "video": str(Path(video).resolve()), "calib": str(Path(calib).resolve()),
+        "video": str(Path(video).resolve()), "calib": str(Path(calib).resolve()), **provisional_fields(calib),
         "start_s": start_s, "end_s": end_s, "n_frames": len(frame_t), "n_people": len(people),
         "coverage": coverage(players, len(frame_t), per_side),
         "per_side": per_side,        # 側ごとの人数（2 ならダブルスとして追った）
         "doubles": doubles_info,     # ダブルスの追跡の確かめ用の数（``per_side`` が 1 のときは None）
         "airborne": {s: round(float(players["airborne"][players["side"] == s].mean()), 4) if (players["side"] == s).any()
                      else 0.0 for s in SIDES},
+        # 足元が不確かなコマ（画面の端・ネットの帯・ほかの選手の枠。``uncertain_feet``）の割合
+        "foot_uncertain": {s: round(float(players["foot_uncertain"][players["side"] == s].mean()), 4)
+                           if (players["side"] == s).any() else 0.0 for s in SIDES},
         "provider": detector.provider,
         "detect_s": round(elapsed, 1), "options": o.to_dict(),
     }
@@ -609,7 +723,8 @@ def track_between(people: pd.DataFrame, frame_t: pd.Series, start_s: float, end_
                   cfg: dict[str, Any], o: PlayerOptions | None = None) -> pd.DataFrame:
     """``detect_in_windows`` の結果のうち、区間 [start_s, end_s] のコマだけで選手を追跡する（跳んだコマは床に直す）。"""
     ft = frame_t[(frame_t >= start_s) & (frame_t <= end_s)]
-    return ground_jumps(track_players(people[people["frame"].isin(ft.index)], ft, cfg, o), camera, o)
+    return uncertain_feet(ground_jumps(track_players(people[people["frame"].isin(ft.index)], ft, cfg, o), camera, o),
+                          camera, o)
 
 
 def write_preview(meta: Any, players: pd.DataFrame, people: pd.DataFrame, frame: int, path: Path,

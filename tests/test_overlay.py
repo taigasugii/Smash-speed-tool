@@ -182,3 +182,253 @@ def test_gui_starts_overlay_and_highlights(shots_dir, tmp_path, monkeypatch):
         assert files["overlay"].endswith("overlay.mp4") and "highlights" not in files
     finally:
         (d / "overlay.mp4").unlink()
+
+
+# ---- 重ねた位置・時刻・音のずれ（ROADMAP v2 の M3）
+def _trail_centroids(frames, i0=0):
+    """軌跡だけ（いまの点だけ）を描いたコマの、黄色の点の中心（元のフレームの番号 → (x, y)）。"""
+    out = {}
+    for j, f in enumerate(frames):
+        b, g, r = (f[..., k].astype(int) for k in range(3))
+        ys, xs = np.nonzero((b < 110) & (g > 160) & (r > 160))
+        if len(xs) >= 3:
+            out[i0 + j] = np.array([xs.mean(), ys.mean()])
+    return out
+
+
+def _expected_uv(truth, data):
+    """正解の点を、書き出す大きさの画像の座標に（画素の中心を合わせる）。"""
+    k = np.array([data.size[0] / data.meta.width, data.size[1] / data.meta.height])
+    return (truth[["x_px", "y_px"]].to_numpy(float) + 0.5) * k - 0.5
+
+
+def _check_positions(cs, uv, vis):
+    """点の位置のずれ（中央値・最大・平均の向き）と、いちばん合うコマのずれ。"""
+    err = np.array([np.linalg.norm(c - uv[i]) for i, c in cs.items() if vis[i]])
+    bias = np.mean([c - uv[i] for i, c in cs.items() if vis[i]], axis=0)
+    shift = {}
+    for dd in (-1, 0, 1):
+        e = [np.linalg.norm(c - uv[i + dd]) for i, c in cs.items() if 0 <= i + dd < len(uv) and vis[i + dd]]
+        shift[dd] = np.mean(e)
+    return err, bias, min(shift, key=shift.get)
+
+
+TRAIL_ONLY = DrawOptions(trail=True, trail_s=1e-4, trajectory=False, labels=False)
+
+
+@pytest.mark.parametrize("height", [None, 270])
+def test_overlay_trail_is_on_the_detection_of_the_same_frame(shots_dir, tmp_path, height):
+    """軌跡の点は、そのコマの検出の位置から 2 px 以内（切り捨てで左上へ寄らない）で、前後のコマにずれない。縮めても同じ。"""
+    d, shots, truth = shots_dir
+    out = render_overlay(OverlayOptions(d, tmp_path / "t.mp4", height=height, draw=TRAIL_ONLY), CFG,
+                         progress=lambda m: None, use_ffmpeg=HAS_FFMPEG)
+    data = OverlayData(d, height=height, cfg=CFG)
+    frames = _frames(out)
+    assert len(frames) == len(truth)
+    err, bias, shift = _check_positions(_trail_centroids(frames), _expected_uv(truth, data),
+                                        truth.visible.to_numpy() > 0)
+    assert len(err) > 50
+    assert np.median(err) < 1.0 and err.max() < 2.0
+    assert np.abs(bias).max() < 0.25          # 前は切り捨てで (-0.47, -0.47) px
+    assert shift == 0
+
+
+def test_overlay_trajectory_is_on_the_true_path(shots_dir, tmp_path):
+    """当てはめた軌道の線は、正解の軌道の投影から 2 px 以内（打った瞬間のコマの細い線を列ごとに見る）。"""
+    from smash_speed.synth_rally import make_rally, rally_positions
+
+    d, shots, truth = shots_dir
+    draw = DrawOptions(trail=False, trajectory=True, labels=False)
+    fo = _frames(render_overlay(OverlayOptions(d, tmp_path / "a.mp4", draw=draw), CFG, progress=lambda m: None,
+                                use_ffmpeg=HAS_FFMPEG))
+    fp = _frames(render_overlay(OverlayOptions(d, tmp_path / "b.mp4", draw=DrawOptions(False, 0.4, False, False)),
+                                CFG, progress=lambda m: None, use_ffmpeg=HAS_FFMPEG))
+    data = OverlayData(d, cfg=CFG)
+    rally = make_rally(np.random.default_rng(6), PHYS, n_shots=5)     # shots_dir と同じ乱数
+    dy = []
+    for sd in data.draws:
+        j = int(np.searchsorted(data.meta.timestamps, sd.shot.t_hit_s - 1e-6))
+        diff = np.abs(fo[j].astype(int) - fp[j].astype(int)).sum(axis=2) > 60
+        pos, _ = rally_positions(rally, np.linspace(sd.shot.t_hit_s, sd.t_end, 4000) - (0.3 - rally.t_start), PHYS)
+        tr = data.to_out(data.camera.project(pos[np.isfinite(pos).all(axis=1)]))
+        for x in range(diff.shape[1]):
+            ys = np.flatnonzero(diff[:, x])
+            near = tr[np.abs(tr[:, 0] - x) < 0.5]
+            if len(ys) and len(near) and np.ptp(ys) <= 8 and np.ptp(near[:, 1]) <= 3:
+                dy.append(ys.mean() - near[:, 1].mean())
+    dy = np.array(dy)
+    assert len(dy) > 100
+    assert np.median(np.abs(dy)) < 1.0 and np.percentile(np.abs(dy), 95) < 2.0
+    assert abs(dy.mean()) < 0.25               # 前は切り捨てで -0.40 px
+
+
+def test_frame_plan_keeps_steady_videos_and_fills_dropped_frames():
+    from types import SimpleNamespace
+
+    from smash_speed.overlay import frame_plan, output_rate
+
+    # 一定の fps（スロー動画の実時間も）：元のフレームをそのまま 1 枚ずつ
+    for fps in (30.0, 60.0, 240.0):
+        m = SimpleNamespace(timestamps=np.arange(500) / fps, capture_fps=fps, fps_meta=fps, time_scale=1.0)
+        assert np.array_equal(frame_plan(m, None, None), np.arange(500))
+        assert np.array_equal(frame_plan(m, 1.0, 1.5), np.arange(int(fps), int(1.5 * fps) + 1))
+    # 240 fps で撮って 30 fps で書いたスロー動画：30 fps で書き、元のフレームをそのまま
+    m = SimpleNamespace(timestamps=np.arange(500) / 240.0, capture_fps=240.0, fps_meta=30.0, time_scale=0.125)
+    assert output_rate(m) == pytest.approx((30.0, 1 / 240)) and np.array_equal(frame_plan(m, None, None), np.arange(500))
+    # 51〜53 コマ目が抜けた 30 fps：抜けた所は近い方のコマ（50・54 コマ目）をくり返す。
+    # 動画の fps（平均）は 116 / (119 / 30) = 29.2 になるが、書き出すのはコマの間の中央値の 30 fps
+    ts = np.delete(np.arange(120) / 30.0, [51, 52, 53])
+    avg = 116 / ts[-1]
+    m = SimpleNamespace(timestamps=ts, capture_fps=avg, fps_meta=avg, time_scale=1.0)
+    assert output_rate(m)[0] == pytest.approx(30.0)
+    plan = frame_plan(m, None, None)
+    assert len(plan) == 120 and list(plan[49:56]) == [49, 50, 50, 50, 51, 51, 52]
+    gap = np.abs(ts[plan] - np.arange(120) / 30.0)
+    assert gap.max() <= 2 / 30 + 1e-9 and np.delete(gap, [51, 52, 53]).max() < 1e-9
+    assert len(frame_plan(m, 5.0, 4.0)) == 0
+
+
+@pytest.fixture(scope="module")
+def phone_dir(tmp_path_factory):
+    """スマホの縦の動画（横に倒して保存し、表示の回転で縦にする）・音あり・処理落ちで 3 コマ抜けた、合成のラリー。"""
+    import subprocess
+
+    from smash_speed.camera import look_at
+    from smash_speed.video_io import find_tool
+
+    if not HAS_FFMPEG:
+        pytest.skip("ffmpeg がない")
+    ff = find_tool("ffmpeg", CFG)
+    d = tmp_path_factory.mktemp("phone")
+    cam = look_at(np.array([0.0, -15.0, 5.0]), np.array([0.0, 0.0, 3.2]), 500.0, 540, 960)
+    rally = make_rally(np.random.default_rng(6), PHYS, n_shots=4)
+    truth = render_rally_video(rally, cam, CFG, PHYS, d / "raw.mp4", fps=FPS, pre_s=0.3, audio_path=d / "a.wav",
+                               speed_of_sound=None)
+    subprocess.run([ff, "-v", "error", "-y", "-i", str(d / "raw.mp4"), "-i", str(d / "a.wav"),
+                    "-vf", "select='not(between(n\\,51\\,53))',transpose=1", "-fps_mode", "passthrough",
+                    "-c:v", "libx264", "-crf", "12", "-c:a", "aac", str(d / "tmp.mp4")], check=True)
+    subprocess.run([ff, "-v", "error", "-y", "-display_rotation", "-90", "-i", str(d / "tmp.mp4"), "-c", "copy",
+                    str(d / "phone.mp4")], check=True)
+    truth = truth[~truth.frame.between(51, 53)].reset_index(drop=True)
+    truth["frame"] = np.arange(len(truth))
+    (d / "calibration.json").write_text(json.dumps({"camera": cam.to_dict()}), encoding="utf-8")
+    out = d / "list"
+    out.mkdir()
+    shots = rally.to_shots(0.3 - rally.t_start, phys=PHYS)
+    write_shots(out / "shots.csv", shots)
+    write_rallies(out / "rallies.csv", [Rally(1, shots[0].t_hit_s, shots[-1].t_land_s, len(shots))])
+    truth.to_csv(out / DETECTIONS_FILE, index=False)
+    (out / SHOT_LIST_FILE).write_text(json.dumps({"video": str(d / "phone.mp4"), "calib": str(d / "calibration.json"),
+                                                  "capture_fps": None}), encoding="utf-8")
+    return out, shots, truth
+
+
+@pytest.mark.parametrize("part", [False, True])
+def test_overlay_of_a_phone_video_keeps_length_sound_and_sync(phone_dir, tmp_path, part):
+    """縦の動画は縦のまま重なり（2 px 以内・同じコマ）、長さと音は元のまま、抜けたコマがあっても映像と音が 1 コマ以内でそろう。"""
+    from smash_speed.overlay import frame_plan
+    from smash_speed.video_io import extract_audio, load_wav, probe
+
+    d, shots, truth = phone_dir
+    t0, t1 = (float(shots[0].t_hit_s) - 0.5, float(shots[2].t_hit_s)) if part else (None, None)
+    out = render_overlay(OverlayOptions(d, tmp_path / "p.mp4", start_s=t0, end_s=t1, draw=TRAIL_ONLY), CFG,
+                         progress=lambda m: None)
+    data = OverlayData(d, cfg=CFG)
+    assert data.size == (540, 960) and data.meta.is_vfr
+    plan = frame_plan(data.meta, t0, t1)
+    mo = probe(out, None, CFG)
+    assert (mo.width, mo.height) == (540, 960) and mo.n_frames == len(plan)
+    ts = data.meta.timestamps
+    # 映像：元のコマが最初に出る時刻と、元の時刻（区間の始めから）の差が 1 コマ以内（前は抜けた所から後ろが 2 コマ早かった）
+    first = np.r_[True, np.diff(plan) > 0]
+    assert np.abs(mo.timestamps[first] - (ts[plan[first]] - ts[plan[0]])).max() <= 1.0 / FPS + 1e-3
+    # 位置：使った元のコマの検出の上（くり返したコマは同じ位置）
+    frames = _frames(out)
+    uv, vis = _expected_uv(truth, data), truth.visible.to_numpy() > 0
+    cs = {}
+    for j, c in _trail_centroids(frames).items():
+        cs.setdefault(int(plan[j]), c)
+    err, bias, shift = _check_positions(cs, uv, vis)
+    assert np.median(err) < 1.0 and err.max() < 2.0 and shift == 0
+    # 音：長さが書き出した映像と同じで、打球のクリックが元と同じ時刻（区間の始めから）
+    a_in, ra = load_wav(extract_audio(data.meta.path, tmp_path / "in.wav", 48000))
+    a_out, rb = load_wav(extract_audio(out, tmp_path / "out.wav", 48000))
+    assert abs(len(a_out) / rb - len(plan) / FPS) < 0.03
+    if not part:
+        assert abs(len(a_out) / rb - len(a_in) / ra) < 0.03
+
+    def onsets(a, r):
+        e = np.abs(a.astype(float))
+        idx = np.flatnonzero(e > 0.2 * e.max())
+        keep = idx[np.r_[True, np.diff(idx) > r // 10]]
+        return keep / r
+    oi = onsets(a_in, ra) - ts[plan[0]]
+    oo = onsets(a_out, rb)
+    oi = oi[oi >= -1e-3][:len(oo)]
+    assert len(oo) >= 2 and np.abs(oo - oi).max() < 0.005
+
+
+# ---- 基礎打ちの見どころ（コート合わせなし。ROADMAP v2 の K2）
+@pytest.fixture(scope="module")
+def drill_dir(shots_dir, tmp_path_factory):
+    """合成のラリー動画を、基礎打ちの解析の出力（検出・打球・drill_detect.json。コート合わせなし）の形にしたもの。"""
+    out, shots, truth = shots_dir
+    d = tmp_path_factory.mktemp("drill")
+    truth.to_csv(d / DETECTIONS_FILE, index=False)
+    pd = __import__("pandas")
+    pd.DataFrame({"t": [s.t_hit_s for s in shots], "side": "", "method": "track"}).to_csv(d / "hits.csv", index=False)
+    video = json.loads((out / SHOT_LIST_FILE).read_text(encoding="utf-8"))["video"]
+    (d / "drill_detect.json").write_text(json.dumps({"video": video, "n_hits": len(shots)}), encoding="utf-8")
+    return d, shots
+
+
+def test_drill_streaks_split_at_long_gaps():
+    from smash_speed.overlay import drill_streaks
+
+    t = np.array([0.0, 0.6, 1.2, 5.0, 5.5, 9.0])
+    assert drill_streaks(t, 2.5) == [(0, 3), (3, 5), (5, 6)]
+    assert drill_streaks(np.zeros(0)) == []
+
+
+@pytest.mark.parametrize("ffmpeg", [False] + ([True] if HAS_FFMPEG else []))
+def test_drill_highlights_without_calibration(drill_dir, tmp_path, ffmpeg):
+    """コート合わせなしで、長く続いた打ち合いの上位 3 本を書き出す。シャトルの通り道（黄）・打球の印（赤い輪）・
+    続いた本数（右上）が描かれ、長い方が先に並ぶ。"""
+    from smash_speed.overlay import (DrillHighlightOptions, DrillOverlayData, is_drill_dir, pick_longest_streaks,
+                                     write_drill_highlights)
+
+    d, shots = drill_dir
+    assert is_drill_dir(d)
+    t = np.array([s.t_hit_s for s in shots])
+    gap = float(np.sort(np.diff(t))[-3]) - 1e-3        # いちばん長い 3 つの間で区切る → 4 本の打ち合い
+    data = DrillOverlayData(d, max_gap_s=gap)
+    assert len(data.streaks) == 4
+    hl = pick_longest_streaks(data, 3)
+    assert [h.rank for h in hl] == [1, 2, 3] and hl[0].n_shots >= hl[1].n_shots >= hl[2].n_shots
+    info = write_drill_highlights(DrillHighlightOptions(d, tmp_path / "hl", n=3, max_gap_s=gap, after_s=0.5),
+                                 CFG, progress=lambda m: None, use_ffmpeg=ffmpeg)
+    assert len(info["clips"]) == 3 and (tmp_path / "hl" / "highlights.mp4").exists()
+    h0 = info["clips"][0]
+    frames = _frames(tmp_path / "hl" / h0["file"])
+    assert abs(len(frames) - round((h0["end_s"] - h0["start_s"]) * FPS)) <= 2
+    # 打った直後のコマ：黄色の通り道と、右上の続いた本数の文字（白い字に黒い縁取り）
+    k = int(round((h0["t_hit_s"] + 0.15 - h0["start_s"]) * FPS))
+    f = frames[k]
+    assert _yellow(f) > 20
+    h, w = f.shape[:2]
+    corner = f[: h // 8, -w // 4:]
+    assert (corner.max(axis=2) > 200).sum() > 30
+    # 打った所の赤い輪
+    red = (f[..., 2].astype(int) > 200) & (f[..., 1].astype(int) < 120) & (f[..., 0].astype(int) < 120)
+    assert red.sum() > 10
+
+
+def test_drill_highlights_from_the_command_line(drill_dir, tmp_path):
+    """``smash-speed overlay <基礎打ちの出力先> --highlights --streaks 2``（GUI のホームの「見どころの動画を作る」と同じ）。"""
+    d, _ = drill_dir
+    try:
+        cli_main(["overlay", str(d), "--highlights", "--streaks", "2", "--out", str(tmp_path / "hl"), "--opencv"])
+    except SystemExit as e:
+        assert e.code in (0, None)
+    info = json.loads((tmp_path / "hl" / "highlights.json").read_text(encoding="utf-8"))
+    assert len(info["clips"]) <= 2 and info["clips"][0]["kind"] == "streak"

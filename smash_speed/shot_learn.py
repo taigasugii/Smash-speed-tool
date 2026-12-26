@@ -263,18 +263,21 @@ def classify_shots_model(shots: Iterable[Shot], model: ShotTypeModel, phys: Phys
 # =============================================================================
 # ルールとの比べ方
 # =============================================================================
-def compare_with_rules(table: pd.DataFrame, k: int = 5, seed: int = 0,
-                       params: BoostParams | None = None) -> dict[str, Any]:
+def compare_with_rules(table: pd.DataFrame, k: int = 5, seed: int = 0, params: BoostParams | None = None,
+                       by_video: bool = False) -> dict[str, Any]:
     """ラリーの組ごとに k 個に分けて 1 組ずつ外して学習し、外した組での判定をルールと比べる。
+
+    ``by_video=True`` なら動画を 1 本ずつ外す（まだラベルのない動画での当たり方の目安。同じ動画のほかのラリーで
+    学習すると、カメラの位置・コート合わせのくせも覚えるので、良く出すぎる）。
 
     Returns:
         ``n``、``rule``・``model``（それぞれ ``matrix``・``scores``）、``rows``（``table`` に ``model`` の列を足したもの）
     """
     if len(table) == 0:
         raise ValueError("比べるラベルがありません")
-    groups = table["group"].to_numpy()
+    groups = table["video_name" if by_video else "group"].to_numpy()
     uniq = np.unique(groups)
-    k = max(2, min(k, len(uniq)))
+    k = max(2, len(uniq) if by_video else min(k, len(uniq)))
     rng = np.random.default_rng(seed)
     fold_of = dict(zip(rng.permutation(uniq), np.arange(len(uniq)) % k))
     folds = np.array([fold_of[g] for g in groups])

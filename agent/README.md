@@ -51,7 +51,7 @@
    {"main_repo": "C:\\Users\\Public\\Claude\\smash-speed", "videos_dir": "C:\\Users\\<ユーザー名>\\Downloads\\Badminton解析用", "notify_url": ""}
    ```
    `notify_url` に ntfy.sh などの URL を入れると、1 回終わるごとにスマホへ通知する。その場合、課題名と要約がそのサービスに送られる。
-4. 品質チェックが動くことを確かめる（テストを含めて 25〜30 分ほどかかる）。
+4. 品質チェックが動くことを確かめる（テストを含めて 15 分ほど。テストとチェックを 8 個ずつ並べて動かす）。
    ```
    .venv\Scripts\python.exe agent\eval_gate.py
    ```
@@ -80,6 +80,7 @@
 | すぐ止める | GUI の「止める」、または `.agent\STOP` という空のファイルを置く（区切りを待たずに止め、コミットしていない作業はパッチとして残す） |
 | 頼みごとをする | GitHub に Issue を立てる（タイトルと本文にふつうの言葉で書く）。午後なら、そのあと「課題を 1 つ進める」を押す |
 | 課題の順番を変える・足す | Issue で頼むか、`agent/ROADMAP.md` を main で直す（次の回から反映） |
+| 課題がなくなったとき、自分で決めさせない | `.agent/config.json` に `"self_tasks": false` を書く（既定はオン。数字の弱い所・提案・不具合から 3〜5 個を選び、ROADMAP の「自分で決めた課題」に書いて進める） |
 | 結果を取り込む | PR をマージする。デスクトップの本体は `git pull` で最新になる |
 | 品質の基準を更新する | 人が決めたときだけ `eval_gate.py --update-baseline` を実行し、`baseline.json` をコミットする |
 

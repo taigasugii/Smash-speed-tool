@@ -42,7 +42,7 @@ def test_summarize_counts_and_speeds_by_type():
              Shot(3.0, shot_type="net"), Shot(4.0, shot_type="clear", speed_kmh=150.0)]
     s = summarize(shots)
     assert list(s) == ["smash", "clear", "net"]
-    assert s["smash"] == {"label": "スマッシュ", "n": 2, "mean_kmh": 225.0, "max_kmh": 250.0}
+    assert s["smash"] == {"label": "スマッシュ", "n": 2, "n_reliable": 2, "mean_kmh": 225.0, "max_kmh": 250.0}
     assert s["net"]["n"] == 1 and s["net"]["max_kmh"] is None
 
 
@@ -351,8 +351,9 @@ def test_cli_doubles_writes_hitters_and_formations(rally_video, tmp_path, monkey
                 "movement": movement_brief(write_movement(out_dir, players, cfg.get("court")))}
 
     monkeypatch.setattr(shot_list, "analyze_players", fake_players)
+    # 学習したモデルが置いてある PC でも、合成の動画は今の検出で探す
     main([str(d / "rally.mp4"), "--calib", str(d / "calibration.json"), "--out", str(tmp_path), "--no-audio",
-          "--players", "--doubles", "on"])
+          "--players", "--doubles", "on", "--baseline-detector"])
     assert seen == [(0, True)]
     saved = json.loads((tmp_path / SHOT_LIST_FILE).read_text(encoding="utf-8"))
     assert saved["players"]["doubles_mode"] == "on" and saved["players"]["per_side"] == {"h": 2, "o": 2}
@@ -376,7 +377,7 @@ def test_cli_doubles_writes_hitters_and_formations(rally_video, tmp_path, monkey
         pd.read_csv(Path(out_dir) / "players.csv").query("player == 0").to_csv(Path(out_dir) / "players.csv", index=False),
         {"n_frames": 10, "coverage": {"h": 1.0, "o": 1.0}, "per_side": {"h": 1, "o": 1}, "detect_s": 0.1})[1])
     main([str(d / "rally.mp4"), "--calib", str(d / "calibration.json"), "--out", str(tmp_path), "--no-audio",
-          "--players", "--doubles", "off"])
+          "--players", "--doubles", "off", "--baseline-detector"])
     saved = json.loads((tmp_path / SHOT_LIST_FILE).read_text(encoding="utf-8"))
     assert "doubles" not in saved["players"] and not (tmp_path / DOUBLES_FILE).exists()
     assert all(not s.hitter_id and not s.formation for s in read_shots(tmp_path / SHOTS_FILE))
@@ -474,6 +475,30 @@ def test_default_tracknet_falls_back_to_the_baseline_detector(rally_video, tmp_p
         analyze_video(ShotListOptions(out_dir=tmp_path / "gone2", **o), CFG, progress=lambda m: None)
 
 
+def test_model_that_finds_nothing_tells_to_try_the_ordinary_detector(rally_video, tmp_path, monkeypatch):
+    """学習したモデルで何も見つからないとき（合成の動画など）は、印を外すことを画面に出す。今の検出のときは出さない。"""
+    from smash_speed import drill, shot_list
+    from smash_speed.errors import AnalysisError
+
+    d, _ = rally_video
+    empty = tmp_path / "none.csv"
+    pd.DataFrame({"frame": np.arange(100), "x_px": np.nan, "y_px": np.nan, "visible": 0}).to_csv(empty, index=False)
+    for m in (drill, shot_list):
+        monkeypatch.setattr(m, "tracknet_detections", lambda *a, **k: empty)
+
+    def run(name, **how):
+        with pytest.raises(AnalysisError) as shots:
+            analyze_video(ShotListOptions(d / "rally.mp4", d / "calibration.json", tmp_path / name, use_audio=False, **how),
+                          CFG, progress=lambda m: None)
+        with pytest.raises(AnalysisError) as hits:
+            drill.detect(drill.DrillDetectOptions(d / "rally.mp4", tmp_path / f"{name}_drill", use_audio=False, **how),
+                         CFG, progress=lambda m: None)
+        return [shot_list.TRY_BASELINE_HINT in e.value.hints for e in (shots, hits)]
+
+    assert run("model", tracknet=tmp_path / "model.pt") == [True, True]
+    assert run("csv", detections=empty) == [False, False]
+
+
 def test_load_detections_checks_columns_and_cuts_the_range(tmp_path):
     from smash_speed.errors import AnalysisError
     from smash_speed.shot_list import load_detections
@@ -517,3 +542,20 @@ def test_track_table_drops_a_slow_track_that_hardly_moves():
     assert not tab.loc[0, "keep"] and tab.loc[1, "keep"]
     flt.min_image_speed = 0.0
     assert track_table(det, CAM, CFG, flt).keep.all()
+
+
+def test_tracknet_hint_tells_how_to_export_the_onnx_model(tmp_path, monkeypatch):
+    """既定のモデルのファイルはあるのに動かせない PC だけ、ONNX に書き出す手順を出す（K1）。"""
+    import smash_speed.train.tracknet_train as tt
+    from smash_speed.shot_list import tracknet_hint
+
+    model = tmp_path / "model_ft1.pt"
+    cfg = {"detection": {"shot_list_model": str(model)}}
+    monkeypatch.setattr(tt, "can_predict", lambda *a, **k: False)
+    assert tracknet_hint(cfg) is None                          # モデルがなければ何も言わない
+    model.write_bytes(b"")
+    hint = tracknet_hint(cfg)
+    assert "model_ft1.onnx" in hint and "smash_speed.train.onnx_export" in hint and str(model) in hint
+    monkeypatch.setattr(tt, "can_predict", lambda *a, **k: True)
+    assert tracknet_hint(cfg) is None                          # 動かせるなら要らない
+    assert tracknet_hint({}) is None

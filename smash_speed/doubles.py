@@ -40,6 +40,7 @@ from smash_speed.physics import PhysicsParams
 from smash_speed.player_ids import _runs, player_label
 from smash_speed.rally_stats import DEPTH_NAMES, SVG_STYLE, WIDTH_NAMES, _court_lines, zone_of
 from smash_speed.shots import SHOT_TYPE_LABELS, Rally, Shot
+from smash_speed.speed_range import is_reliable
 
 DOUBLES_FILE = "doubles.json"
 FORMATION_FILE = "formation.csv"
@@ -58,6 +59,8 @@ class DoublesOptions:
     # 誰が打ったか
     reach_window_s: float = 0.1     # 打った時刻の前後この幅のシャトルの点を使う [s]
     box_window_s: float = 0.2       # 打った時刻からこの幅の中の、いちばん近いコマの枠を使う [s]
+    gap_fill_s: float = 0.8         # その幅に枠がない人も、前後のこの幅の中の枠をつないだ位置で比べる [s]（0 で比べない）
+    filled_max_conf: float = 0.7    # つないだ人がいて、打点の手がかりがないときの確かさの上限（打点の手がかりにしない）
     reach_scale: float = 0.3        # 画像の上の距離（枠の高さが単位）の費用の単位
     reach_xy_m: float = 1.0         # 足元から横に手の届く幅 [m]
     reach_z_m: tuple[float, float] = (0.0, 3.1)   # 打点の高さの範囲 [m]
@@ -106,6 +109,7 @@ class HitterPick:
     conf: float                      # 0.5（決め手なし）〜 1
     n_candidates: int                # 比べた人数
     costs: dict[int, float]          # 選手 → 費用（小さいほど打った人らしい）
+    filled_xy: tuple[float, float] | None = None   # 選んだ人の枠を前後からつないだときの足元 [m]
 
 
 class PairTracks:
@@ -158,6 +162,33 @@ def _ray_cost(camera: Camera, p: np.ndarray, foot: np.ndarray, o: DoublesOptions
     return best if np.isfinite(best) else 0.0
 
 
+def _box_at(d: dict[str, np.ndarray], t_hit: float, o: DoublesOptions) -> tuple[np.ndarray, np.ndarray, bool] | None:
+    """時刻 ``t_hit`` の足元（x, y）・枠（x0, y0, x1, y1）・つないだか。
+
+    ``box_window_s`` の中にコマがなければ、前後 ``gap_fill_s`` の中のコマを時刻でつなぐ（片方だけならそのコマ）。
+    打った人が相方に隠れて検出が抜けると、隠した方しか候補に残らず、決め手なしで隠した方になるため。
+    """
+    dt = d["t"] - t_hit
+    k = int(np.argmin(np.abs(dt)))
+    if abs(dt[k]) <= o.box_window_s:
+        return np.array([d["x"][k], d["y"][k]]), np.array([d[c][k] for c in ("x0", "y0", "x1", "y1")]), False
+    if o.gap_fill_s <= 0:
+        return None
+    keys = ("x", "y", "x0", "y0", "x1", "y1")
+    b = np.flatnonzero((dt < 0) & (dt >= -o.gap_fill_s))
+    a = np.flatnonzero((dt > 0) & (dt <= o.gap_fill_s))
+    if not len(b) and not len(a):
+        return None
+    if len(b) and len(a):
+        i, j = b[-1], a[0]
+        w = float(-dt[i] / (dt[j] - dt[i]))
+        v = np.array([(1 - w) * d[c][i] + w * d[c][j] for c in keys])
+    else:
+        i = b[-1] if len(b) else a[0]
+        v = np.array([d[c][i] for c in keys])
+    return v[:2], v[2:], True
+
+
 def pick_hitter(tracks: PairTracks, side: str, t_hit: float, shuttle: tuple[np.ndarray, np.ndarray] | None = None,
                 points_xy: list[np.ndarray] | None = None, o: DoublesOptions | None = None) -> HitterPick | None:
     """``side`` の側の選手のうち、時刻 ``t_hit`` に打った人。選手がいなければ None。
@@ -168,19 +199,22 @@ def pick_hitter(tracks: PairTracks, side: str, t_hit: float, shuttle: tuple[np.n
     """
     o = o or DoublesOptions()
     costs: dict[int, float] = {}
+    filled_feet: dict[int, np.ndarray] = {}
     pts = None
     if shuttle is not None and len(shuttle[0]):
         m = np.abs(shuttle[0] - t_hit) <= o.reach_window_s
         pts = shuttle[1][m] if m.any() else None
     for p in tracks.players_of(side):
         d = tracks.by[(side, p)]
-        k = int(np.argmin(np.abs(d["t"] - t_hit)))
-        if abs(d["t"][k] - t_hit) > o.box_window_s:
+        got = _box_at(d, t_hit, o)
+        if got is None:
             continue
-        foot = np.array([d["x"][k], d["y"][k]])
+        foot, box, gap = got
+        if gap:
+            filled_feet[p] = foot
         cost = 0.0
         if pts is not None:
-            cost += _reach(pts, np.array([d[c][k] for c in ("x0", "y0", "x1", "y1")])) / o.reach_scale
+            cost += _reach(pts, box) / o.reach_scale
             if tracks.camera is not None and np.isfinite(foot).all():
                 cost += _ray_cost(tracks.camera, pts, foot, o)
         w = np.abs(d["t"] - t_hit) <= o.swing_window_s
@@ -195,7 +229,12 @@ def pick_hitter(tracks: PairTracks, side: str, t_hit: float, shuttle: tuple[np.n
         return None
     order = sorted(costs, key=costs.get)
     conf = 0.5 if len(order) < 2 else 1.0 / (1.0 + math.exp(-2.0 * (costs[order[1]] - costs[order[0]])))
-    return HitterPick(side, order[0], round(conf, 3), len(order), {p: round(c, 3) for p, c in costs.items()})
+    if filled_feet and not any(xy is not None and np.isfinite(xy).all() for xy in points_xy or []):
+        # つないだ枠は動いている途中の人の位置とずれやすく、画像の手がかりだけでは確かとは言えない
+        conf = min(conf, o.filled_max_conf)
+    ff = filled_feet.get(order[0])
+    return HitterPick(side, order[0], round(conf, 3), len(order), {p: round(c, 3) for p, c in costs.items()},
+                      None if ff is None or not np.isfinite(ff).all() else (float(ff[0]), float(ff[1])))
 
 
 def _visible(det: pd.DataFrame | None) -> tuple[np.ndarray, np.ndarray] | None:
@@ -267,6 +306,11 @@ def assign_doubles(shots: list[Shot], players: pd.DataFrame, det: pd.DataFrame |
             e = hitter_at(players, s.t_hit_s, s.side, o=ho, player=pick.player)
             s.hitter_id, s.hitter_conf = player_label(s.side, pick.player), pick.conf
             confs.append(pick.conf)
+            if e is None and pick.filled_xy is not None:
+                # 打った時刻の前後に枠がない人は、前後からつないだ足元
+                s.hitter_x_m, s.hitter_y_m = round(pick.filled_xy[0], 3), round(pick.filled_xy[1], 3)
+                info["n"] += 1
+                continue
         else:
             e = hitter_at(players, s.t_hit_s, s.side, o=ho)
             if e is not None:
@@ -460,16 +504,17 @@ def player_stats(shots: list[Shot], movement: dict[str, Any] | None = None, cour
         p["n_shots"] += 1
         p["by_type"][s.shot_type] = p["by_type"].get(s.shot_type, 0) + 1
         if s.speed_kmh is not None:
-            p["speeds"].append(s.speed_kmh)
-            if p["fastest"] is None or s.speed_kmh > p["fastest"]["kmh"]:
-                p["fastest"] = {"kmh": round(s.speed_kmh, 1), "t": round(s.t_hit_s, 2), "type": s.shot_type}
+            p["speeds"].append(s)
         if s.hitter_x_m is not None and s.hitter_y_m is not None:
             z = zone_of(s.hitter_x_m, s.hitter_y_m, court)
             if z is not None and z[0] == s.side:
                 p["zones"][z[1]][z[2]] += 1
     moves = {player_label(m["side"], m["player"]): m for m in (movement or {}).get("players", {}).values()}
     for name, p in by.items():
-        v = p.pop("speeds")
+        good = [s for s in p.pop("speeds") if is_reliable(s)]      # 平均・最高に、確かさの低い初速は入れない（それしかなければ空）
+        v, top = [s.speed_kmh for s in good], max(good, key=lambda s: s.speed_kmh, default=None)
+        if top is not None:
+            p["fastest"] = {"kmh": round(top.speed_kmh, 1), "t": round(top.t_hit_s, 2), "type": top.shot_type}
         p["share_of_pair"] = round(p["n_shots"] / side_n[p["side"]], 3) if side_n[p["side"]] else None
         p["mean_kmh"] = round(float(np.mean(v)), 1) if v else None
         p["max_kmh"] = round(float(np.max(v)), 1) if v else None

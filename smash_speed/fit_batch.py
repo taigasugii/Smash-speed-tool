@@ -5,8 +5,8 @@
 Python の手間になる。ここでは、同じ段階の当てはめをまとめて、
 
 1. 当てはめの手順は ``physics.fit_plan`` をそのまま使う（初期値・事前分布・初速の上限の罰・信頼区間は同じ）。
-2. 最小 2 乗は、scipy の ``least_squares``（``method="trf"``・``x_scale="jac"``・数値微分のヤコビアン）と同じ手順を
-   問題ごとに進める（``_trf``。信頼領域・終わりの判定・頑健な損失は scipy の関数をそのまま呼ぶ）。
+2. 最小 2 乗は、scipy の ``least_squares``（``method="trf"``・``x_scale="jac"``・数値微分のヤコビアン。動かす幅は
+   ``physics.fd_steps`` で、1 つずつ解くときと同じ）と同じ手順を問題ごとに進める（``_trf``。信頼領域・終わりの判定・頑健な損失は scipy の関数をそのまま呼ぶ）。
 3. 残差の計算（運動方程式の積分・投影）だけを、全部の問題の全部の試す点について 1 回の配列の計算にまとめる
    （``_Evaluator``）。
 
@@ -31,20 +31,21 @@ CPU の numpy より速くならない（``docs/speed.md`` の F3e）。その�
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
 from typing import Any, Generator, Sequence
 
 import numpy as np
 from numpy.linalg import norm, svd
 
-from smash_speed.physics import MAX_SIM_SPEED_MPS, SPEED_PENALTY_SIGMA_MPS, FitResult, LsqRequest, fit_plan
+from smash_speed.physics import MAX_SIM_SPEED_MPS, SPEED_PENALTY_SIGMA_MPS, FitResult, LsqRequest, fd_steps, fit_plan
 
 try:  # scipy の least_squares（trf）と同じ手順にするため、中の関数をそのまま使う
     from scipy.optimize import OptimizeResult
     from scipy.optimize._lsq.common import (check_termination, compute_grad, compute_jac_scale, evaluate_quadratic,
                                             scale_for_robust_loss_function, solve_lsq_trust_region, update_tr_radius)
     from scipy.optimize._lsq.least_squares import TERMINATION_MESSAGES, construct_loss_function
-    from scipy.optimize._numdiff import _compute_absolute_step
     AVAILABLE = True
 except ImportError:  # scipy の中の名前が変わったら、1 つずつの当てはめ（CPU）に戻す
     AVAILABLE = False
@@ -52,6 +53,10 @@ except ImportError:  # scipy の中の名前が変わったら、1 つずつの�
 # 時間の刻み。1 秒まで 145 刻み。``physics.simulate``（DOP853）との位置の差は、初速 2〜170 m/s・2.5 秒までで最大 0.0007 mm。
 # 刻みを 2 倍（1 ms・0.08・40 ms）にすると積分は 2 倍速いが、差が 0.011 mm になり、別の物の検出が混ざって当てはまらない
 # ショット（最適化が収束しない）の結果がより大きく揺れて、となりのショットの打点・打った時刻にも及ぶ（docs/speed.md の F3e）
+# ``BatchGate`` で、待っているスレッドのほかに仕事をしているスレッドがなく、来るはずの仕事も来ないまま
+# これだけ何も変わらなければ、待っている当てはめをそのまま計算する（数え方が実際のスレッドとずれても止まらないように。
+# まとめ方が変わっても結果は同じ。ROADMAP の提案「ショットの一覧の当てはめがまれに止まる」）
+GATE_GRACE_S = 2.0
 STEP_MIN_S = 5e-4      # 打った直後の刻み [s]
 STEP_GROWTH = 0.04     # 刻み ÷ 打ってからの時間
 STEP_MAX_S = 0.02      # 刻みの上限 [s]（遅くなった後は重力の時間 v_t / g ≈ 0.7 s で変わる）
@@ -187,7 +192,11 @@ class _Evaluator:
         self.uv = np.vstack(tgt_img) if tgt_img else np.zeros((0, 2))
         self.X = np.vstack(tgt_pts) if tgt_pts else np.zeros((0, 3))
         self.cam = np.concatenate(cam_list) if cam_list else np.zeros(0, int)
-        self.s_max = np.array([max(float(self.s[self.obs_off[r]:self.obs_off[r + 1]].max(initial=0.0)), 0.0)
+        # 飛行の終わりの目安（``physics._Model.end_prior``）の、打った時刻からの時間 [s]（なければ NaN）
+        self.s_end = np.array([q.model.end_prior[0] - q.t_ref if q.kind == "image" and q.model.end_prior is not None
+                               else np.nan for q in self.reqs], float)
+        self.s_max = np.array([max(float(self.s[self.obs_off[r]:self.obs_off[r + 1]].max(initial=0.0)), 0.0,
+                                   float(np.nan_to_num(self.s_end[r], nan=0.0)))
                                for r in range(R)])
         # 問題ごとの、パラメータから位置・速度への変換の値
         self.n_kin = np.array([q.model.n_kin for q in self.reqs])
@@ -209,7 +218,8 @@ class _Evaluator:
         md = q.model
         if q.kind == "points":
             return int(md.max_speed is not None)
-        return 2 * (md.n_plane > 0) + 3 * (md.p0_prior is not None) + int(md.max_speed is not None)
+        return (2 * (md.n_plane > 0) + 3 * (md.p0_prior is not None) + int(md.max_speed is not None)
+                + 2 * (md.end_prior is not None))
 
     def evaluate(self, rid: np.ndarray, theta: list[np.ndarray]) -> list[np.ndarray]:
         """問題 ``rid[i]`` の試す点 ``theta[i]``（(n_i, パラメータの数)）の残差（(n_i, 残差の数)）のリスト。"""
@@ -279,6 +289,12 @@ class _Evaluator:
         pos = p0[pv] + H[:, None] * np.stack([ex, ey, np.zeros(V)], axis=1)[pv]
         pos[:, 2] += Z
         pos[~good] = np.nan
+        # 飛行の終わりの目安の時刻の水平の位置（目安のある問題の点だけ）
+        pos_end = np.full((V, 2), np.nan)
+        has_end = np.isfinite(self.s_end[vr]) & (tcol >= 0)
+        if has_end.any():
+            He, _ = interpolate(grid, hist, tcol[has_end], self.s_end[vr][has_end])
+            pos_end[has_end] = p0[has_end, :2] + He[:, None] * np.stack([ex, ey], axis=1)[has_end]
         # ---- 残差（画像の上 [px] または 3 次元 [m]。計算できない所は 1e3 の罰）
         img = self.kind_img[vr][pv]
         res_img = np.full((P, 2), np.nan)
@@ -314,6 +330,10 @@ class _Evaluator:
                 if md.max_speed is not None:
                     F[:, col_] = _quadratic(md.speed_weight * np.maximum(speed[sl] - md.max_speed, 0.0)
                                             / SPEED_PENALTY_SIGMA_MPS, md.huber_px)
+                    col_ += 1
+                if md.end_prior is not None:   # ``physics._Model.end_residuals``
+                    re = md.prior_px * (pos_end[sl] - md.end_prior[1]) / md.end_prior[2]
+                    F[:, col_:col_ + 2] = _quadratic(np.where(np.isfinite(re), re, 1e3), md.huber_px)
             elif md.max_speed is not None:
                 F[:, col_] = md.speed_weight * np.maximum(speed[sl] - md.max_speed, 0.0) / SPEED_PENALTY_SIGMA_MPS
             out.append(F)
@@ -358,12 +378,15 @@ def _trf(x0: np.ndarray, f0: np.ndarray, J0: np.ndarray, kw: dict[str, Any]
     """
     ftol, xtol, gtol = kw.get("ftol", 1e-8), kw.get("xtol", 1e-8), kw.get("gtol", 1e-8)
     max_nfev = kw.get("max_nfev")
+    stall = bool(STALL_RULES)
+    f_scale = float(kw.get("f_scale", 1.0))
     m, n = J0.shape
     loss_function = construct_loss_function(m, kw.get("loss", "linear"), kw.get("f_scale", 1.0))
     x = x0.copy()
     f = f0
     f_true = f.copy()
     nfev = 1
+    best = [float(np.dot(f0, f0)) if np.all(np.isfinite(f0)) else np.inf]   # 評価ごとの、それまでのずれの 2 乗和の最小
     J = J0
     njev = 1
     if loss_function is not None:
@@ -401,6 +424,8 @@ def _trf(x0: np.ndarray, f0: np.ndarray, J0: np.ndarray, kw: dict[str, Any]
             x_new = x + step
             f_new, J_new = yield x_new
             nfev += 1
+            if stall:
+                best.append(min(best[-1], float(np.dot(f_new, f_new))) if np.all(np.isfinite(f_new)) else best[-1])
             step_h_norm = norm(step_h)
             if not np.all(np.isfinite(f_new)):
                 Delta = 0.25 * step_h_norm
@@ -414,6 +439,8 @@ def _trf(x0: np.ndarray, f0: np.ndarray, J0: np.ndarray, kw: dict[str, Any]
                                                 step_h_norm > 0.95 * Delta)
             step_norm = norm(step)
             termination_status = check_termination(actual_reduction, cost, step_norm, norm(x), ratio, ftol, xtol)
+            if termination_status is None and stall and _stalled(best, m, f_scale):
+                termination_status = 2   # 迷っている：ずれの減り方が小さい（ftol と同じ扱い。下の受け入れの判定はそのまま）
             if termination_status is not None:
                 break
             alpha *= Delta / Delta_new
@@ -437,6 +464,23 @@ def _trf(x0: np.ndarray, f0: np.ndarray, J0: np.ndarray, kw: dict[str, Any]
                           message=TERMINATION_MESSAGES[termination_status], success=termination_status > 0)
 
 
+# 迷う当てはめの打ち切り（ROADMAP v2 の I4）。まとめて解くと、段階ごとの時間はいちばん長く迷う数本で決まる
+# （評価の回数の上限まで、ずれが何十〜何百 px のまま少しずつしか減らない当てはめ）。ずれ（RMS）が損失の切り替え点
+# （``f_scale``）の何倍もあるのに、最近の評価でずれの 2 乗和がほとんど減っていなければ、そこで終える（ftol と同じ扱い）。
+# (評価の回数の下限, 見る評価の数, 減り方の割合, RMS ÷ f_scale の下限)。IMG_5109・IMG_4397 で、最後に 5 px 以内になる当てはめは
+# 1 本も打ち切らない所に決めた（docs/speed.md の I4）
+STALL_RULES = ((30, 20, 0.01, 2.5), (20, 10, 0.01, 25.0))
+
+
+def _stalled(best: list[float], m: int, f_scale: float) -> bool:
+    """これまでの評価のずれの 2 乗和の最小（評価ごと）``best`` から、迷っている（打ち切る）か。"""
+    k = len(best) - 1
+    for n0, w, tol, rel in STALL_RULES:
+        if k >= max(n0, w) and best[k] > m * (rel * f_scale) ** 2 and best[k] > (1 - tol) * best[k - w]:
+            return True
+    return False
+
+
 MAX_PAIRS = 1_500_000  # 1 回の残差の計算で扱う（試す点, 観測）の組の数の上限（メモリ。1 組あたり 0.3 kB ほど）
 
 
@@ -455,8 +499,10 @@ def _chunks(sizes: list[int], limit: int) -> list[tuple[int, int]]:
 
 def _batchable(q: LsqRequest) -> bool:
     kw = q.kwargs
+    end = getattr(q.model, "end_prior", None)   # 飛行の終わりの目安は、打った時刻より後のときだけまとめて解く
     return (kw.get("x_scale") == "jac" and kw.get("method", "trf") == "trf" and kw.get("jac", "2-point") == "2-point"
-            and kw.get("bounds") is None and kw.get("diff_step") is not None)
+            and kw.get("bounds") is None and kw.get("diff_step") is not None
+            and (end is None or (q.kind == "image" and end[0] >= q.t_ref)))
 
 
 def solve_batch(reqs: Sequence[LsqRequest]) -> list[Any]:
@@ -486,7 +532,7 @@ def solve_batch(reqs: Sequence[LsqRequest]) -> list[Any]:
             thetas, dxs = [], []
             for a in active:
                 x = x_try[a]
-                h = _compute_absolute_step(sub[a].kwargs["diff_step"], x, x, "2-point")
+                h = fd_steps(sub[a].kwargs["diff_step"], x, sub[a].step_floor)
                 X = np.repeat(x[None], len(x) + 1, axis=0)
                 X[1 + np.arange(len(x)), np.arange(len(x))] = x + h
                 thetas.append(X)
@@ -568,6 +614,8 @@ class BatchGate:
     ``n_tasks`` 個の仕事（ラリー）を ``n_threads`` 個のスレッドで進める。仕事の始めに ``enter``、終わりに ``leave`` を呼ぶ。
     始まるはずの仕事が全部 ``enter`` し、``enter`` した仕事が全部 ``fit_trajectories`` で待つか ``leave`` したら、
     待っている当てはめをまとめて計算する（最後に来たスレッドが計算する）。結果は 1 つずつ解いたときと同じ。
+    ``enter`` した仕事が全部待っているのに、来るはずの仕事が ``GATE_GRACE_S`` 秒来なければ、待たずに計算する
+    （``n_forced`` に数える）。
     """
 
     def __init__(self, n_threads: int = 1, n_tasks: int = 1) -> None:
@@ -576,6 +624,9 @@ class BatchGate:
         self._waiting: list[dict[str, Any]] = []
         self._expected = max(0, min(n_threads, n_tasks))   # まだ ``enter`` していない、すぐに始まるはずの仕事
         self._unstarted = max(0, n_tasks)
+        self._running = 0                 # いま計算しているまとめの数
+        self._changed = time.monotonic()  # 最後に様子が変わった時刻
+        self.n_forced = 0                 # 来るはずの仕事を待たずに計算した回数
 
     def member(self) -> bool:
         with self._cv:
@@ -586,6 +637,7 @@ class BatchGate:
             self._members.add(threading.get_ident())
             self._expected = max(0, self._expected - 1)
             self._unstarted = max(0, self._unstarted - 1)
+            self._changed = time.monotonic()
 
     def leave(self) -> None:
         with self._cv:
@@ -593,6 +645,7 @@ class BatchGate:
             # 空いたスレッドが次の仕事を始める。ただし、まだ始まっていない仕事の数より多くは待たない
             # （2 つのスレッドが続けて抜けて残りの仕事が 1 つのとき、2 つ待つと来ない仕事を待ち続けて止まる）
             self._expected = min(self._expected + 1, self._unstarted)
+            self._changed = time.monotonic()
             self._cv.notify_all()
         self._maybe_run()
 
@@ -600,19 +653,38 @@ class BatchGate:
         slot: dict[str, Any] = {"jobs": jobs, "out": None}
         with self._cv:
             self._waiting.append(slot)
+            self._changed = time.monotonic()
         self._maybe_run()
-        with self._cv:
-            while slot["out"] is None:
-                self._cv.wait()
+        while True:
+            with self._cv:
+                while slot["out"] is None and not self._stuck():
+                    self._cv.wait(GATE_GRACE_S / 4)
+                if slot["out"] is not None:
+                    break
+            self._maybe_run(force=True)
         if isinstance(slot["out"], BaseException):
             raise slot["out"]
         return slot["out"]
 
-    def _maybe_run(self) -> None:
+    def _stuck(self) -> bool:
+        """``enter`` した仕事が全部待っていて、来るはずの仕事が ``GATE_GRACE_S`` 秒来ていない（``_cv`` を持って呼ぶ）。"""
+        return (bool(self._waiting) and not self._running and len(self._waiting) >= len(self._members)
+                and time.monotonic() - self._changed >= GATE_GRACE_S)
+
+    def _maybe_run(self, force: bool = False) -> None:
         with self._cv:
-            if not self._waiting or self._expected > 0 or len(self._waiting) < len(self._members):
+            if force:
+                if not self._stuck():
+                    return
+                self.n_forced += 1
+                logging.getLogger(__name__).warning(
+                    "当てはめの待ち合わせが %.0f 秒進まなかったので、待っている %d 本をそのまま計算します"
+                    "（来るはずの仕事 %d・まだ始まっていない仕事 %d・仕事中のスレッド %d）",
+                    GATE_GRACE_S, len(self._waiting), self._expected, self._unstarted, len(self._members))
+            elif not self._waiting or self._expected > 0 or len(self._waiting) < len(self._members):
                 return
             slots, self._waiting = self._waiting, []
+            self._running += 1
         try:
             res = _fit_now([j for s in slots for j in s["jobs"]])
             k = 0
@@ -625,6 +697,8 @@ class BatchGate:
         with self._cv:
             for s in slots:
                 s["out"] = s.pop("result")
+            self._running -= 1
+            self._changed = time.monotonic()
             self._cv.notify_all()
 
 
