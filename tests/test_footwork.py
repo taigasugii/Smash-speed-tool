@@ -337,10 +337,60 @@ def test_end_gain_weakened_for_shaky_players():
 
 def test_move_distance_not_too_long_for_shaky_corner_camera():
     """S18：揺れ 3 倍の角のカメラで、端の戻しの後に移動距離が長めに出すぎない（揺れで長く出る分と打ち消し合う）。"""
-    old = FootworkOptions(dist_end_jitter_m=None)
+    old = FootworkOptions(dist_end_jitter_m=None, dist_end_jitter_rel=None)
     cam = corner_rally_camera()
     a = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=3.0)["move_distance_m"]
     b = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=3.0, o=old)["move_distance_m"]
+    assert b["bias"] > 0.05, b
+    assert abs(a["bias"]) < 0.05 and abs(a["bias"]) < abs(b["bias"]), (a, b)
+    assert a["p90_abs"] <= b["p90_abs"] + 0.01
+
+
+def test_end_gain_weakened_for_box_shift_on_screen():
+    """S21：画面の横の足元の揺れ ÷ 枠の高さが大きい選手ほど、端の戻しを弱める（0.008 までそのまま、0.035 以上で戻さない）。
+    床の上の揺れ（S18）と小さい方を使う。"""
+    from smash_speed.footwork import _end_gain
+    out = _lunge([2.5, -1.0], [2.5, 1.5], 1.8, 0.8)
+    back = _lunge([0.0, 0.0], [0.0, -1.5], 2.6, 0.8)
+    xy = np.where((T >= 2.6)[:, None], out + back, out)
+    cam = corner_rally_camera()
+    lt = player_tracks(_quiet({"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": xy}, camera=cam), cam)[("o", 0)]
+    assert lt["jitter_rel"].notna().all() and lt["jitter_rel"].max() < 0.008
+
+    def gain(rel, jit=0.0, o=None):
+        w = lt[(lt["t"] >= 1.0) & (lt["t"] <= 2.6)].assign(jitter_m=jit, jitter_rel=rel)
+        return _end_gain(lt, w, 2.6, o or FootworkOptions())
+
+    full = gain(0.0, o=FootworkOptions(dist_end_jitter_rel=None))
+    assert full > 0.1
+    assert gain(0.0) == pytest.approx(full) and gain(0.008) == pytest.approx(full)
+    assert gain(0.0215) == pytest.approx(full / 2, rel=0.01)
+    assert gain(0.035) == 0.0 and gain(0.05) == 0.0
+    assert gain(0.05, o=FootworkOptions(dist_end_jitter_rel=None)) == pytest.approx(full)
+    # 床の上の揺れで半分・画面の揺れで 4 分の 1 なら、小さい方の 4 分の 1
+    assert gain(0.02825, jit=0.125) == pytest.approx(full / 4, rel=0.01)
+    assert gain(0.0, jit=0.125) == pytest.approx(full / 2, rel=0.01)
+
+
+def test_jitter_rel_scales_with_box_noise():
+    """S21：画面の横の足元の揺れ ÷ 枠の高さは、合成の揺れの倍率に比例し、カメラによらない（床の上の揺れは奥行きで変わる）。"""
+    t = np.arange(0, 20, 1 / 30)
+    feet = {"h": np.column_stack([-3 + 0.8 * np.sin(t), 0.6 * np.cos(0.7 * t)]),
+            "o": np.column_stack([3 + 0.8 * np.sin(1.3 * t), 0.6 * np.cos(0.9 * t)])}
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        for scale in (1.0, 3.0):
+            obs = observe_players(t, feet, cam, np.random.default_rng(1), jitter=0.005 * scale, outlier=0.04 * scale,
+                                  drift=0.01 * scale, swing=0.0)
+            for key, tr in player_tracks(obs, cam).items():
+                rel = float(np.nanmedian(tr["jitter_rel"]))
+                assert rel == pytest.approx(0.0068 * scale, rel=0.25), (cam, scale, key, rel)
+
+
+def test_move_distance_not_too_long_for_shaky_side_camera():
+    """S21：揺れ 3 倍の横のカメラで、移動距離が長めに出すぎない（打つときの枠の横ずれで長く出る分を、端の戻しの弱めで打ち消す）。"""
+    old = FootworkOptions(dist_end_jitter_rel=None)
+    a = synthetic_benchmark(n_sessions=2, n_rallies=5, seed=1, noise_scale=3.0)["move_distance_m"]
+    b = synthetic_benchmark(n_sessions=2, n_rallies=5, seed=1, noise_scale=3.0, o=old)["move_distance_m"]
     assert b["bias"] > 0.05, b
     assert abs(a["bias"]) < 0.05 and abs(a["bias"]) < abs(b["bias"]), (a, b)
     assert a["p90_abs"] <= b["p90_abs"] + 0.01

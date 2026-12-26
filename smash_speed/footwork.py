@@ -157,6 +157,10 @@ class FootworkOptions:
     # 揺れの大きい選手は、揺れで道のりが長く出る分が短めを打ち消すので、窓の位置の揺れ（``jitter_m``）が
     # 1 つ目から 2 つ目 [m] へ大きくなるにつれて、端の戻しを 1 → 0 倍に弱める（S18）。None で弱めない
     dist_end_jitter_m: tuple[float, float] | None = (0.07, 0.18)
+    # 打つときに枠が横へずれる分（腕・ラケット）も道のりを長くする。床の上の揺れ（``jitter_m``）は奥行きの向きで大きく出るので、
+    # 横のカメラではこれが小さく、弱まらない（揺れ 3 倍で +0.06〜+0.10 m）。画面の横の足元の揺れ ÷ 枠の高さ（``jitter_rel``）が
+    # 1 つ目から 2 つ目へ大きくなるにつれても 1 → 0 倍に弱め、小さい方を使う（S21）。None で使わない
+    dist_end_jitter_rel: tuple[float, float] | None = (0.008, 0.035)
     # 戻りを見る位置のならし（S8）：移動距離用のならした位置（0.2 秒、揺れの大きい選手は 0.4 秒まで）は、ラリーで
     # いちばんいた所へ短く立ち寄った所を丸めて、戻った時刻が遅れる・戻っていないことになる。戻りは中央値の後に
     # 標準偏差 ``recover_sigma_s`` だけならした位置で見る。0 で前のとおり（移動距離用の位置）
@@ -406,6 +410,16 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
         for _, idx in tr.groupby("segment").groups.items():
             k = np.asarray(idx)
             tr.loc[k, "jitter_m"] = position_jitter(fixed["x"].to_numpy(float)[k], fixed["y"].to_numpy(float)[k], fps)
+        # 区間ごとの、画面の横の足元の揺れ ÷ 枠の高さ（移動距離の端の戻しの弱めに使う。S21）
+        tr["jitter_rel"] = np.nan
+        if has_box:
+            u = g["u"].to_numpy(float)
+            bh = (g["y1"] - g["y0"]).to_numpy(float)
+            for _, idx in tr.groupby("segment").groups.items():
+                k = np.asarray(idx)
+                hk = float(np.nanmedian(bh[k])) if np.isfinite(bh[k]).any() else float("nan")
+                if len(k) >= max(5, int(fps)) and hk > 0:
+                    tr.loc[k, "jitter_rel"] = _frame_noise(u[k]) / hk
         tr["airborne"] = g["airborne"].astype(bool).to_numpy() if "airborne" in g else False
         tr["interpolated"] = g["interpolated"].astype(bool).to_numpy() if "interpolated" in g else False
         tr["foot_uncertain"] = (g["foot_uncertain"].astype(bool).to_numpy()
@@ -482,6 +496,13 @@ def _end_gain(tr: pd.DataFrame, w: pd.DataFrame, t1: float, o: FootworkOptions) 
     if o.dist_end_jitter_m is not None and "jitter_m" in w and w["jitter_m"].notna().any():
         j0, j1 = o.dist_end_jitter_m
         k *= float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
+        if k <= 0:
+            return 0.0
+    if o.dist_end_jitter_rel is not None and "jitter_rel" in w and w["jitter_rel"].notna().any():
+        r0, r1 = o.dist_end_jitter_rel
+        kr = o.dist_end_k * float(np.clip((r1 - float(np.nanmedian(w["jitter_rel"].to_numpy(float)))) / (r1 - r0),
+                                          0.0, 1.0))
+        k = min(k, kr)
         if k <= 0:
             return 0.0
     t = w["t"].to_numpy(float)
