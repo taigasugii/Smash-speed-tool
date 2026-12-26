@@ -263,7 +263,7 @@ def make_app(out: Path):
     """確かめの画面。この PC の自分の画面からだけ使える。"""
     from urllib.parse import urlsplit
 
-    from flask import Flask, abort, jsonify, request, send_from_directory
+    from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
     app = Flask(__name__, static_folder=None)
     plan = json.loads((out / ITEMS_FILE).read_text(encoding="utf-8"))
@@ -296,7 +296,10 @@ def make_app(out: Path):
     def clip(n: int):
         if not 0 <= n < len(items):
             abort(404)
-        return send_from_directory((out / "clips").resolve(), items[n]["id"] + ".mp4", conditional=True, max_age=0)
+        p = (out / "clips").resolve() / (items[n]["id"] + ".mp4")
+        if not p.exists():
+            abort(404)
+        return send_file(p, mimetype="video/mp4", download_name=f"{n}.mp4", conditional=True, max_age=0)      # 元の名前（動画と時刻）は出さない
 
     @app.post("/api/answer")
     def answer():

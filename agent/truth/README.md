@@ -52,6 +52,12 @@ IMG_5288 スマッシュ・IMG_5289 スマッシュレシーブ）。
 
 - 6 か所・240 秒。`pick_windows.py` が、前の 20 区間を除いてくじで引いた。**正解は付けておらず、ここだけの結果も出していない**。基礎打ちの次の確かめに使える。
 
+### 人の確かめ（N17）
+
+- 上の仮の正解を、人が短い場面を見て「打った・打っていない・分からない」と答えるための画面が `smash_speed/hit_check.py`。
+  用意：`python -m smash_speed.hit_check prepare --videos <動画のフォルダ> --drills <保存した検出のフォルダ>`。始めるときは、できた `outputs/hit_check/start.bat` を開く。
+- 答えは `outputs/hit_check/answers.csv`（`labeled_by` は `human`）。ここの仮の正解は書きかえない。誤り率は `python -m smash_speed.hit_check result`。
+
 ## ショットの種類の仮のラベル（`shot_types_by_model.csv`、B7b）
 
 **人の正解ではない。** AI のモデルが、プログラムの判定を見ないでコマと軌道の図から付けた 201 本（`labeled_by` = `model`）。`certainty` は

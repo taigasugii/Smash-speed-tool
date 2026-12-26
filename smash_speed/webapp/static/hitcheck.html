@@ -116,8 +116,8 @@ document.addEventListener("keydown", (e) => {
 setInterval(() => fetch("/api/ping").catch(() => {}), 10000);
 fetch("/api/items").then((r) => r.json()).then((d) => {
   answers = d;
-  const left = d.filter((a) => !a).length;
-  $("left").textContent = left === d.length ? `全部で ${d.length} 件、10 分くらいです。` : left ? `${d.length - left} 件済んでいます。残りは ${left} 件です。` : "全部済んでいます。";
+  const left = d.filter((a) => !a).length, min = Math.ceil(left * 7 / 60);      // 1 件 7 秒ほど
+  $("left").textContent = left === d.length ? `全部で ${d.length} 件、${min} 分くらいです。` : left ? `${d.length - left} 件済んでいます。残りは ${left} 件、${min} 分くらいです。` : "全部済んでいます。";
   if (left && left < d.length) $("start").textContent = "続きから始める";
 });
 </script>
