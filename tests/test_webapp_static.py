@@ -285,3 +285,10 @@ def test_the_fastest_ranking_says_what_was_not_analyzed():
     assert "個の中</b>でのものです" in js and "まだ解析していません" in js and "個に印を付ける" in js
     assert "c.too_fast || (c.rough_kmh ?? 0) * 1.3 >= best.result.kmh" in js      # だいたいの初速の誤差（±30% ほど）を見る
     assert 'id="byhand"' in js and 'go("clip")' in js and "F.n_rest" in _js("views.js")
+
+
+def test_drills_that_cannot_be_compared_lead_to_the_queue():
+    """比べられない前の練習があるときは、理由と、まとめて解析し直す道を出す。"""
+    d, q = _js("drill.js"), _js("queue.js")
+    assert "このままでは比べられません" in d and 'go("queue", { again: ' in d
+    assert "済んだ基礎打ちも選ぶ" in q and "again: again.checked" in q and "このフォルダにない動画" in q

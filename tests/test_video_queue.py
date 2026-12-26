@@ -403,3 +403,50 @@ def test_file_names_match_the_drill_module():
     from smash_speed import drill
 
     assert vq.DRILL_STATS == drill.STATS_FILE and vq.DRILL_DONE == drill.DETECT_INFO_FILE and vq.DRILL_SIDES == drill.SIDES_INFO_FILE
+
+
+def _done_drill(out, name, kind="smash", version=1):
+    d = vq.drill_dir(out, name)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / vq.DRILL_DONE).write_text(json.dumps({"hits_version": version, "detector": "baseline"}), encoding="utf-8")
+    (d / vq.DRILL_STATS).write_text(json.dumps({"kind": kind}), encoding="utf-8")
+    return d
+
+
+def test_done_drills_can_be_analysed_again_together(client, tmp_path, monkeypatch):
+    """済んだ基礎打ちも、選べばまとめて解析し直せる。失敗した動画は前の結果に戻り、ほかの動画は新しい結果になる。"""
+    vids = _videos(tmp_path / "videos", 2)
+    out = tmp_path / "out"
+    dirs = [_done_drill(out, p.stem) for p in vids]
+    items = client.get("/api/queue").get_json()["items"]
+    assert all(it["done"] and it["drill_old"] and not it["drill_model"] for it in items)
+    paths = [str(p) for p in vids]
+    assert not client.post("/api/run/queue", json={"paths": paths}).get_json()["ok"]        # 選ぶ印がなければ、今までどおり
+    monkeypatch.setattr(vq, "frame_count", lambda p: (3000, 1.0))
+    assert client.get("/api/queue/times").get_json()["minutes"] == {}
+    assert set(client.get("/api/queue/times?again=1").get_json()["minutes"]) == set(paths)
+
+    def cmds(item, out_root, cli, model=False, python=None, people=False):
+        assert item.todo == ["drill"]
+        p = vq.drill_dir(out_root, Path(item.path).stem) / vq.DRILL_STATS
+        code = f"import sys; open({str(p)!r}, 'w').write('{{\"kind\": \"new\"}}'); sys.exit({int(item.name == 'drill_0.mp4')})"
+        return [[sys.executable, "-c", code]]
+
+    monkeypatch.setattr(vq, "commands", cmds)
+    tid = client.post("/api/run/queue", json={"paths": paths, "again": True}).get_json()["task"]
+    r = _wait(client, tid)
+    assert r["status"] == "failed" and any("前の結果に戻しました" in x for x in r["lines"])
+    assert [json.loads((d / vq.DRILL_STATS).read_text(encoding="utf-8"))["kind"] for d in dirs] == ["smash", "new"]
+    assert not any((d / "_before.zip").exists() for d in dirs)
+
+
+def test_analysing_again_keeps_the_kind_of_practice(tmp_path):
+    """解析し直しても、画面で選んだ練習の種類のまま（前は「決めていない」に戻った）。"""
+    v = _videos(tmp_path / "videos", 1)[0]
+    _done_drill(tmp_path, v.stem, "clear", 4)
+    it = vq.item_for(v, tmp_path)
+    assert it.done and not it.drill_old
+    cmd = vq.commands(vq.again(it), tmp_path, lambda *a: list(a))[0]
+    assert cmd[cmd.index("--kind") + 1] == "clear"
+    _done_drill(tmp_path, v.stem, None)
+    assert "--kind" not in vq.commands(vq.again(vq.item_for(v, tmp_path)), tmp_path, lambda *a: list(a))[0]

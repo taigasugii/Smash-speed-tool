@@ -422,7 +422,8 @@ def test_compares_with_the_previous_practice_of_the_same_kind(web):
     f = dd / drill.DETECT_INFO_FILE
     info = json.loads(f.read_text(encoding="utf-8"))
     f.write_text(json.dumps({**info, "detector": "tracknet"}), encoding="utf-8")
-    assert client.get("/api/drill/previous").get_json()["previous"] is None           # 前の回は、シャトルの見つけ方が違う
+    r = client.get("/api/drill/previous").get_json()                                 # 前の回は、シャトルの見つけ方が違う
+    assert r["previous"] is None and [x["video"] for x in r["apart"]] == ["old.mp4", "last.mp4"]     # 解析し直せば比べられる回を知らせる
     f.write_text(json.dumps({**info, "hits_version": drill.HITS_VERSION}), encoding="utf-8")
     assert client.get("/api/drill/previous").get_json()["previous"] is None           # 前の回は、数え方の違う前の版で解析した
     put(dd, "2026-11-20", "", 0.50, 30)
