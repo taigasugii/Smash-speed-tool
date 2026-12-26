@@ -325,6 +325,26 @@ def search_trajectory(maps: list[tuple[int, float, np.ndarray]], camera: Camera,
     return TrajectoryHypothesis(t_i, p0, v0, score, n_in, pd.DataFrame(columns=["frame", "timestamp", "x_px", "y_px"]))
 
 
+def search_launch(maps: list[tuple[int, float, np.ndarray]], camera: Camera, plane: FlightPlane, hit_X: np.ndarray,
+                  t_impact: float, phys: PhysicsParams, scale: float, max_flight_s: float = 0.6
+                  ) -> TrajectoryHypothesis | None:
+    """打つ向きが分からないときに、スマッシュらしい軌道をざっと探す（``search_trajectory`` の 1 段目だけの軽い版。1 回 2 秒弱）。
+
+    向きを ``plane`` から ±24° まで広く調べる代わりに、刻みは粗く、初速（30〜120 m/s）と打ち出し角（−30〜+5°）を
+    スマッシュの範囲に絞る。初速は 1〜2 割遅めに出やすいので、順番を付けるのに使う。
+    """
+    if not maps:
+        return None
+    P, V = _hypotheses(hit_X, plane, (-0.4, 0.0, 0.4), (-0.4, 0.0, 0.4), (-0.3, 0.1), np.arange(-24.0, 25.0, 4.0),
+                       np.arange(-30.0, 6.0, 5.0), np.arange(30.0, 121.0, 5.0))
+    wide, wider, widest = ([(f, t, cv2.dilate(m, np.ones((k, k), np.uint8))) for f, t, m in maps] for k in (9, 17, 33))
+    t_list = [t_impact - 0.004, t_impact]
+    sc, cnt = _score_hypotheses(P, V, t_list, wide, camera, scale, phys, max_flight_s, dt_int=0.004, coarse=[wider, widest])
+    ti, h = np.unravel_index(int(np.argmax(sc)), sc.shape)
+    return TrajectoryHypothesis(t_list[ti], P[h], V[h], float(sc[ti, h]), int(cnt[ti, h]),
+                                pd.DataFrame(columns=["frame", "timestamp", "x_px", "y_px"]))
+
+
 def trajectory_predictor(p0: np.ndarray, v0: np.ndarray, t_ref: float, phys: PhysicsParams, camera: Camera,
                          t_end: float):
     """時刻 t_ref に p0 [m]・v0 [m/s] で打ち出した軌道の予測位置 [px] を返す関数

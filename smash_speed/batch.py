@@ -36,6 +36,7 @@ import pandas as pd
 from smash_speed import events
 from smash_speed.calibration.io import load_calibration
 from smash_speed.camera import Camera
+from smash_speed.detection import guided
 from smash_speed.detection.baseline import BaselineParams, detect_frames
 from smash_speed.errors import AnalysisError
 from smash_speed.geometry import FlightPlane
@@ -294,6 +295,9 @@ MAX_ROUGH_RMS_PX = 10.0    # だいたいの当てはめで、画像上のずれ
 TRIM_RMS_PX = 3.0          # 軌道の後ろを切って当てはめ直すとき、ここまでずれが減れば使う
 TRIM_MIN_FRAMES = 8        # 後ろを切って残す、いちばん少ないコマ数
 MAX_BLIND_S = 3.5 / 30     # 打ってから最初に写るまでがこれより長いと怪しいとみなす（30 fps で 3.5 コマ。fps の高い動画でも同じ時間）
+SHORT_TRACK_FRAMES = 5     # つながったコマがこれ以下だと、だいたいの初速はほとんど決まらない（本当は 380 km/h でも 20〜290 km/h になる）
+SHORT_TRACK_KMH = 200.0    # 短い軌道でこれより遅く出たものは、画像から探し直す（1 個 2 秒弱かかるので、速く出たものはそのまま使う）
+SHORT_TRACK_SCORE = 6.0    # 探し直した軌道の点数の下限（通ったコマ数くらい。本物は 5〜13、別の物をつないだ軌道は 4 以下だった）
 MAX_TOO_FAST = 4           # 上位 n_select 個に足す数の上限（1 個に数十秒かかる）
 
 
@@ -465,6 +469,36 @@ def _rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camer
             "landing": {"x": round(float(land[0]), 3), "y": round(float(land[1]), 3)}}
 
 
+def _short_track_estimate(r: dict[str, Any], frames: list[tuple[int, float, np.ndarray]], scale: float,
+                          camera: Camera, cfg: dict[str, Any]) -> dict[str, Any]:
+    """軌道が短くて初速が決まらない候補を、打点から打ち出したスマッシュの軌道を画像の上で探して見直す。
+
+    速いスマッシュは流れて写り、4 コマしかつながらないことがある。はっきり通る軌道がなければ ``r`` のまま返す。
+    """
+    if r["status"] != "ok" or r["n_frames"] > SHORT_TRACK_FRAMES or r["too_fast"]:
+        return r
+    if r["rough_kmh"] >= SHORT_TRACK_KMH and not r["doubtful"]:
+        return r
+    ev, phys = cfg.get("events", {}), PhysicsParams.from_config(cfg)
+    hit, land = (np.array([r[k]["x"], r[k]["y"]]) for k in ("hitter", "landing"))
+    off = ev.get("contact_offset_m", 0.3)
+    X0 = np.r_[hit + off * (land - hit) / max(float(np.linalg.norm(land - hit)), 1e-9), ev.get("hit_height_m", 2.5)]
+    toward = 1.0 if land[0] >= hit[0] else -1.0
+    plane = FlightPlane(np.array([X0[0], X0[1], 0.0]), np.array([toward, 0.0, 0.0]))
+    t = r["t_impact"]
+    maps = guided.evidence_maps([f for f in frames if t - 0.1 <= f[1] <= t + 0.7])
+    s = guided.search_launch(maps, camera, plane, X0, t, phys, scale)
+    if s is None or s.score < SHORT_TRACK_SCORE or s.v0[2] >= 0:
+        return r
+    d = s.v0[:2] / max(float(np.linalg.norm(s.v0[:2])), 1e-9)
+    hit = s.p0[:2] - off * d
+    land = simulate_until_ground(s.p0, s.v0, s.t_impact, phys, n_dense=200)["pos"][-1, :2]
+    return {**r, "rough_kmh": float(s.speed0 * 3.6), "doubtful": False, "smash_like": bool(s.speed0 * 3.6 >= 120.0),
+            "note": "続けて写ったコマが少ないので、だいたいの初速は画像から探し直しました",
+            "hitter": {"x": round(float(hit[0]), 3), "y": round(float(hit[1]), 3)},
+            "landing": {"x": round(float(land[0]), 3), "y": round(float(land[1]), 3)}}
+
+
 def _thumbnail(frame: np.ndarray, uv: np.ndarray, scale: float, path: Path) -> None:
     img = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
     pts = (uv * scale).round().astype(int)
@@ -570,6 +604,7 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
             c.status, c.note = "no_track", "打球音の直後に始まるシャトルの軌道が見つかりません"
         else:
             r, out_tr = min(tried, key=rank)
+            r = _short_track_estimate(r, frames, scale, camera, cfg)
             for k, v in r.items():
                 setattr(c, k, v)
             # 詳しい解析では、サムネイルに描いたのと同じ軌道（ここで選んだ軌道）だけを使う
