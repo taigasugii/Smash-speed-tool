@@ -151,6 +151,9 @@ class FootworkOptions:
     # ``dist_end_k`` 倍だけ戻した分のうち、動きの向きに沿って道のりを延ばす分を足す。0 で使わない
     dist_end_k: float = 0.8
     dist_end_dir_s: float = 0.15     # 端の動きの向きを見る長さ [s]
+    # 揺れの大きい選手は、揺れで道のりが長く出る分が短めを打ち消すので、窓の位置の揺れ（``jitter_m``）が
+    # 1 つ目から 2 つ目 [m] へ大きくなるにつれて、端の戻しを 1 → 0 倍に弱める（S18）。None で弱めない
+    dist_end_jitter_m: tuple[float, float] | None = (0.07, 0.18)
     # 戻りを見る位置のならし（S8）：移動距離用のならした位置（0.2 秒、揺れの大きい選手は 0.4 秒まで）は、ラリーで
     # いちばんいた所へ短く立ち寄った所を丸めて、戻った時刻が遅れる・戻っていないことになる。戻りは中央値の後に
     # 標準偏差 ``recover_sigma_s`` だけならした位置で見る。0 で前のとおり（移動距離用の位置）
@@ -468,13 +471,20 @@ def _end_gain(tr: pd.DataFrame, w: pd.DataFrame, t1: float, o: FootworkOptions) 
     ガウスでならした位置は、もとの位置から σ²/2 × 加速度ほどずれる。端の位置をその ``dist_end_k`` 倍だけ戻し、
     戻した分のうち窓の外へ道のりを延ばす向き（始めは動きと逆、終わりは動きの向き）の成分だけを足す。
     打つ前後に高く浮いた本の終わりの端（跳んだ所で足元が飛ぶ）、ならしていない位置（``truth_track``）は戻さない。
+    位置の揺れの大きい選手は ``dist_end_jitter_m`` で弱める（S18）。
     """
     if o.dist_end_k <= 0 or len(w) < 2 or "ax" not in w or "dist_sigma_s" not in w:
         return 0.0
+    k = o.dist_end_k
+    if o.dist_end_jitter_m is not None and "jitter_m" in w and w["jitter_m"].notna().any():
+        j0, j1 = o.dist_end_jitter_m
+        k *= float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
+        if k <= 0:
+            return 0.0
     t = w["t"].to_numpy(float)
     xy = w[["x", "y"]].to_numpy(float)
     seg = w["segment"].to_numpy(int)
-    shift = -o.dist_end_k * (w["dist_sigma_s"].to_numpy(float) ** 2 / 2)[:, None] * w[["ax", "ay"]].to_numpy(float)
+    shift = -k * (w["dist_sigma_s"].to_numpy(float) ** 2 / 2)[:, None] * w[["ax", "ay"]].to_numpy(float)
     jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
     jumped = bool(np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m)
     gain = 0.0

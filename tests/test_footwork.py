@@ -314,6 +314,38 @@ def test_move_distance_brings_back_the_shaved_window_ends():
     assert _end_gain(truth_track(T, xy), truth_track(T, xy).iloc[30:79], 2.6, FootworkOptions()) == 0.0
 
 
+def test_end_gain_weakened_for_shaky_players():
+    """S18：窓の位置の揺れが大きい選手ほど、端の戻しを弱める（0.07 m までそのまま、0.18 m 以上で戻さない）。"""
+    from smash_speed.footwork import _end_gain
+    out = _lunge([2.5, -1.0], [2.5, 1.5], 1.8, 0.8)
+    back = _lunge([0.0, 0.0], [0.0, -1.5], 2.6, 0.8)
+    xy = np.where((T >= 2.6)[:, None], out + back, out)
+    cam = corner_rally_camera()
+    lt = player_tracks(_quiet({"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": xy}, camera=cam), cam)[("o", 0)]
+
+    def gain(jit, o=None):
+        w = lt[(lt["t"] >= 1.0) & (lt["t"] <= 2.6)].assign(jitter_m=jit)
+        return _end_gain(lt, w, 2.6, o or FootworkOptions())
+
+    full = gain(0.0, FootworkOptions(dist_end_jitter_m=None))
+    assert full > 0.1
+    assert gain(0.0) == pytest.approx(full) and gain(0.07) == pytest.approx(full)
+    assert gain(0.125) == pytest.approx(full / 2, rel=0.01)
+    assert gain(0.18) == 0.0 and gain(0.3) == 0.0
+    assert gain(0.3, FootworkOptions(dist_end_jitter_m=None)) == pytest.approx(full)
+
+
+def test_move_distance_not_too_long_for_shaky_corner_camera():
+    """S18：揺れ 3 倍の角のカメラで、端の戻しの後に移動距離が長めに出すぎない（揺れで長く出る分と打ち消し合う）。"""
+    old = FootworkOptions(dist_end_jitter_m=None)
+    cam = corner_rally_camera()
+    a = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=3.0)["move_distance_m"]
+    b = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=3.0, o=old)["move_distance_m"]
+    assert b["bias"] > 0.05, b
+    assert abs(a["bias"]) < 0.05 and abs(a["bias"]) < abs(b["bias"]), (a, b)
+    assert a["p90_abs"] <= b["p90_abs"] + 0.01
+
+
 def test_move_distance_bias_halved_on_synthetic_rallies():
     """S5：合成ラリーの 1 本ごとの移動距離の短めが、揺れなしで半分以下になる。"""
     off = FootworkOptions(dist_end_k=0.0)
