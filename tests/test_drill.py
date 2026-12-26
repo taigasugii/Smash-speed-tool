@@ -123,3 +123,24 @@ def test_feed_scenes_follow_the_real_feeds():
     d = seen[(seen.timestamp >= t0) & (seen.timestamp < t1 - 0.05) & (seen.source == "shuttle")]
     assert len(d) >= 4 and np.abs(d.x_px - cam.project(p0[None])[0, 0]).max() < 30
     assert not ob.det.duplicated(["frame", "track_id"])[ob.det.visible == 0].any()
+
+
+def test_outside_sounds_stay_between_rallies_and_keep_the_truth():
+    """打ち合いの外の音と動き（``OutsideOptions``）は、とぎれの間だけに足され、正解は変わらない。"""
+    from dataclasses import replace
+
+    from smash_speed.synth_drill import DrillOptions, FeedOptions, OutsideOptions, make_drill_scene, observe_drill
+    from smash_speed.synth_rally import named_rally_camera
+
+    cfg = load_config()
+    phys, cam = PhysicsParams.from_config(cfg), named_rally_camera("oblique", cfg)
+    o = DrillOptions(n_streaks=4, streak_hits=(2, 5), feed=FeedOptions())
+    scene = make_drill_scene(np.random.default_rng(3), phys, "drive", o)
+    a = observe_drill(scene, cam, 30.0, np.random.default_rng(4), o)
+    b = observe_drill(scene, cam, 30.0, np.random.default_rng(4), replace(o, outside=OutsideOptions()))
+    pd.testing.assert_frame_equal(a.truth.hits, b.truth.hits)
+    new = sorted(set(b.onsets) - set(a.onsets))
+    assert set(a.onsets) <= set(b.onsets) and len(new) >= 3
+    s = b.truth.streaks
+    assert not any(((s.t_start < t) & (t < s.t_end)).any() for t, _ in new)
+    assert (b.det.visible > 0).sum() >= (a.det.visible > 0).sum()
