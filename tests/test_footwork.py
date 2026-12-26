@@ -325,6 +325,37 @@ def test_move_distance_bias_halved_on_synthetic_rallies():
         assert a["p90_abs"] <= b["p90_abs"]
 
 
+def test_recovery_seen_on_short_visit_to_base():
+    """S8：打った後、いちばんいた所へ短く立ち寄ってすぐ次へ動く選手。移動距離用のならした位置では立ち寄りが丸まって
+    「戻っていない」になるが、弱くならした位置なら正解から 1 コマ以内で戻った時刻が出る。"""
+    out = _lunge([3.0, 0.0], [3.0, 2.5], 1.8, 0.8)
+    back = _lunge([0.0, 0.0], [0.0, -2.2], 2.6, 0.6)      # 3.2 秒に、いちばんいた所の 0.3 m 手前まで戻り
+    again = _lunge([0.0, 0.0], [0.0, 2.0], 3.2, 0.6)      # すぐ次の球へ動く
+    xy = out + np.where((T >= 2.6)[:, None], back, 0.0) + np.where((T >= 3.2)[:, None], again, 0.0)
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": xy}
+    base = np.array([3.0, 0.0])
+    truth = shot_footwork(truth_track(T, xy), 2.6, 1.0, 3.9, base)["recovery_s"]
+    assert 0.35 < truth < 0.5
+    off = FootworkOptions(recover_sigma_s=0.0)
+    for cam in (corner_rally_camera(), rally_camera(CFG)):
+        players = _quiet(feet, camera=cam)
+        after = shot_footwork(player_tracks(players, cam)[("o", 0)], 2.6, 1.0, 3.9, base)["recovery_s"]
+        assert after is not None and abs(after - truth) <= 1 / FPS + 0.002, (truth, after)   # 値は 1 ms に丸める
+        # 前のとおり（移動距離用の位置）では戻っていないことになる
+        assert shot_footwork(player_tracks(players, cam, o=off)[("o", 0)], 2.6, 1.0, 3.9, base, off)["recovery_s"] is None
+
+
+def test_recovery_time_closer_on_synthetic_rallies():
+    """S8：合成ラリーの戻るまでの時間の差が、揺れなし・2 倍で、移動距離用の位置で見るより小さい。"""
+    off = FootworkOptions(recover_sigma_s=0.0)
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        for noise in (0.0, 2.0):
+            a = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=noise)["recovery_s"]
+            b = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=noise, o=off)["recovery_s"]
+            assert a["n"] >= b["n"]
+            assert a["p90_abs"] < b["p90_abs"] and abs(a["bias"]) < abs(b["bias"]), (noise, a, b)
+
+
 def test_peak_restore_brings_back_the_smoothed_peak():
     """S1：ならして削れた 1 回の踏み込みの最高の速さを戻す。止まっている・跳んだ・窓の端の山は戻さない。"""
     from smash_speed.footwork import peak_restore

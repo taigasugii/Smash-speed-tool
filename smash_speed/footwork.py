@@ -115,6 +115,10 @@ class FootworkOptions:
     # ``dist_end_k`` 倍だけ戻した分のうち、動きの向きに沿って道のりを延ばす分を足す。0 で使わない
     dist_end_k: float = 0.8
     dist_end_dir_s: float = 0.15     # 端の動きの向きを見る長さ [s]
+    # 戻りを見る位置のならし（S8）：移動距離用のならした位置（0.2 秒、揺れの大きい選手は 0.4 秒まで）は、ラリーで
+    # いちばんいた所へ短く立ち寄った所を丸めて、戻った時刻が遅れる・戻っていないことになる。戻りは中央値の後に
+    # 標準偏差 ``recover_sigma_s`` だけならした位置で見る。0 で前のとおり（移動距離用の位置）
+    recover_sigma_s: float = 0.03
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -237,6 +241,13 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                 px[k] = _smooth(fixed["x"].to_numpy(float)[k], fps, mo2.median_s, o.react_refine_sigma_s)
                 py[k] = _smooth(fixed["y"].to_numpy(float)[k], fps, mo2.median_s, o.react_refine_sigma_s)
             tr["vx_fine"], tr["vy_fine"] = _velocity(tr.assign(x=px, y=py))
+        # 戻りを見る、弱くならした位置（S8）
+        if o.recover_sigma_s > 0:
+            for _, idx in tr.groupby("segment").groups.items():
+                k = np.asarray(idx)
+                px[k] = _smooth(fixed["x"].to_numpy(float)[k], fps, mo2.median_s, o.recover_sigma_s)
+                py[k] = _smooth(fixed["y"].to_numpy(float)[k], fps, mo2.median_s, o.recover_sigma_s)
+            tr["x_rec"], tr["y_rec"] = px.copy(), py.copy()
         # ならした位置の加速度（移動距離の窓の端の戻しに使う。S5）
         vx, vy = _velocity(tr)
         tr["ax"], tr["ay"] = _velocity(tr.assign(x=vx, y=vy))
@@ -520,7 +531,8 @@ def shot_footwork(tr: pd.DataFrame, t_hit: float, t_prev: float | None, t_next: 
             rec_s = 0.0
         else:
             w = _window(tr, t_hit, t_next if t_next is not None else t_hit + o.recover_max_s)
-            back = np.hypot(*(w[["x", "y"]].to_numpy(float) - base).T) <= o.recover_m if len(w) else np.zeros(0, bool)
+            cols = ["x_rec", "y_rec"] if "x_rec" in w else ["x", "y"]
+            back = np.hypot(*(w[cols].to_numpy(float) - base).T) <= o.recover_m if len(w) else np.zeros(0, bool)
             if back.any():
                 rec_s = float(w["t"].to_numpy(float)[np.flatnonzero(back)[0]]) - t_hit
     row.update(base_x_m=_r(base[0] if base is not None else None, 2), base_y_m=_r(base[1] if base is not None else None, 2),
