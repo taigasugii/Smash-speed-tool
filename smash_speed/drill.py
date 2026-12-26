@@ -384,7 +384,7 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     lap("hits")
     t_lo = float(det.timestamp.min())
     minutes = max((float(det.timestamp.max()) - t_lo) / 60.0, 1e-9)
-    info = {"video": str(o.video), "video_warnings": meta.warnings, "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "n_frames": int(len(det)),
+    info = {"video": str(o.video), "video_warnings": meta.warnings, "recorded_at": recorded_at(meta), "frame_size": [int(meta.width), int(meta.height)], "duration_s": round(minutes * 60.0, 2), "start_s": round(t_lo, 3), "n_frames": int(len(det)),
             "n_visible": n_vis, "n_tracks": int(tab.selected.sum()), "n_onsets": None if onsets is None else len(onsets),
             "n_hits": len(hits), "hits_version": HITS_VERSION, "hits_per_min": round(len(hits) / minutes, 2),
             "detector": "tracknet" if tracknet is not None else ("detections" if det_path is not None else "baseline"),
@@ -1167,7 +1167,8 @@ def join_maybe_miss(segments: pd.DataFrame) -> pd.DataFrame:
 
 
 def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | None = None, kind: str | None = None,
-              bin_s: float = TREND_BIN_S, repair: TempoRepair | None = None, join_misses: bool = True) -> dict[str, Any]:
+              bin_s: float = TREND_BIN_S, repair: TempoRepair | None = None, join_misses: bool = True,
+              start_s: float | None = None) -> dict[str, Any]:
     """動画 1 本の練習のまとめ（``drill_stats.json`` の中身）。
 
     ``hits`` は ``hits.csv``（列 ``t, side``）、``segments`` は ``drill_segments.csv``（G4）。
@@ -1178,6 +1179,8 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
     見つけた打球には見落としと見つけすぎがあるので（G5）、``join_misses`` なら打球の見落としだけかもしれない区切り（``maybe_miss``）を
     つないで数え（``n_streaks_joined``）、1 本だけのもの（``MIN_STREAK_HITS`` 本未満）は続いた打ち合いに数えず（``n_single``）、``repair``（既定は ``TempoRepair()``）で打球の間を直してからテンポと続いた本数を出す。
     正解の打球から出すときは ``repair=NO_REPAIR`` にする。
+
+    ``trend`` の時刻は、長さ ``duration_s`` の解析した所の始まり ``start_s``（動画の先頭からなら 0）から数える。
     """
     hits = hits.sort_values("t").reset_index(drop=True)
     seg = segments.sort_values("t_start").reset_index(drop=True)
@@ -1216,19 +1219,24 @@ def summarize(hits: pd.DataFrame, segments: pd.DataFrame, duration_s: float | No
         "tempo_by_side": by_side,
         "ends": {k: {"n": int(v), "share": round(float(v / len(seg)), 3)} for k, v in ends.items()},
     }
-    # 時間の中の変化（bin_s ごと）
+    # 時間の中の変化（bin_s ごと。動画の始まりから。長さが分からないときは最初の打球から）
     trend = []
+    if duration_s and len(hits):
+        begin = float(start_s or 0.0)
+        # 始まりを書いていない前の結果で、途中から解析したものは、最初の打球から数える
+        t0 = begin if begin - 1.0 <= t0 and float(hits.t.max()) <= begin + dur + 1.0 else t0
     if len(hits) and dur > 0:
         edges = np.arange(t0, t0 + dur + bin_s, bin_s)
         for a, b in zip(edges[:-1], edges[1:]):
             dt = iv.dt[(iv.t >= a) & (iv.t < b)].to_numpy(float)
-            sg = seg[(seg.t_start >= a) & (seg.t_start < b)]
+            in_bin = ((seg.t_start >= a) & (seg.t_start < b)).to_numpy(bool)
+            sg = seg[in_bin]
             trend.append({"t_start": round(float(a - t0), 1), "t_end": round(float(min(b, t0 + dur) - t0), 1),
                           "n_hits": int(((hits.t >= a) & (hits.t < b)).sum()),
                           "tempo_s": (round(float(np.mean(dt) if alternating else np.median(dt)), 3)
                                       if len(dt) >= MIN_BIN_INTERVALS else None),
                           "n_streaks": int(len(sg)),
-                          "streak_hits_median": float(np.median(sg.n_hits)) if len(sg) else None,
+                          "streak_hits_median": float(np.median(n[in_bin])) if len(sg) else None,
                           # とぎれる割合：打球 1 本あたりのとぎれの数（続いた打ち合いの数 / 打球の数）
                           "break_rate": round(len(sg) / max(int(((hits.t >= a) & (hits.t < b)).sum()), 1), 3)
                           if len(sg) else None})
@@ -1274,7 +1282,7 @@ def summarize_dir(out_dir: Path, kind: str | None = None, progress: Callable[[st
     info = json.loads((out / DETECT_INFO_FILE).read_text(encoding="utf-8")) if (out / DETECT_INFO_FILE).exists() else {}
     if kind is None and info.get("video"):
         kind = load_drill_kind(Path(info["video"]).stem)
-    stats = summarize(hits, seg, info.get("duration_s"), kind)
+    stats = summarize(hits, seg, info.get("duration_s"), kind, start_s=info.get("start_s"))
     stats["video"] = info.get("video")
     sides_path = out / SIDES_INFO_FILE
     if sides_path.exists():

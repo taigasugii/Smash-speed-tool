@@ -45,6 +45,37 @@ def test_trend_words_say_tempo_dropped():
     assert "打つ間隔が" in words and "長くなった" in words
 
 
+def test_trend_time_is_counted_from_the_start_of_the_video():
+    # 100 秒たってから打ち始めた 5 分の動画。始めの 2 分に入るのは 20 秒分だけで、打球は動画の終わりまである
+    t = 100.0 + np.arange(200)
+    hits = pd.DataFrame({"t": t, "side": ["h", "o"] * 100})
+    seg = pd.DataFrame([(0, t[0], t[-1], 200, 100, 100, "", "")],
+                       columns=["segment", "t_start", "t_end", "n_hits", "n_h", "n_o", "end", "reason"])
+    trend = summarize(hits, seg, 300.0)["trend"]
+    assert [b["t_start"] for b in trend] == [0.0, 120.0, 240.0]
+    assert [b["n_hits"] for b in trend] == [20, 120, 60]
+    # 途中から（1000 秒から）解析したときは、解析した所の始まりから数える
+    late = summarize(hits.assign(t=hits.t + 1000), seg.assign(t_start=seg.t_start + 1000, t_end=seg.t_end + 1000), 300.0,
+                     start_s=1000.0)["trend"]
+    assert [b["n_hits"] for b in late] == [20, 120, 60]
+    # 始まりを書いていない前の結果でも、打球がグラフの外へ落ちない
+    old = summarize(hits.assign(t=hits.t + 1000), seg.assign(t_start=seg.t_start + 1000, t_end=seg.t_end + 1000), 300.0)["trend"]
+    assert sum(b["n_hits"] for b in old) == 200
+
+
+def test_trend_streak_length_counts_missed_hits_like_the_summary():
+    # 12 本続いた打ち合いのうち 3 本を見落とした動画。まとめの本数（見落としを足した 12 本）と、2 分ごとの本数がそろう
+    rows, segs = [], []
+    for k in range(40):
+        t = k * 15 + np.arange(12.0)
+        rows += [(t[j], "ho"[j % 2]) for j in range(12) if j not in (3, 7, 10)]
+        segs.append((k, t[0], t[-1], 9, 5, 4, "", ""))
+    seg = pd.DataFrame(segs, columns=["segment", "t_start", "t_end", "n_hits", "n_h", "n_o", "end", "reason"])
+    st = summarize(pd.DataFrame(rows, columns=["t", "side"]), seg, 600.0)
+    assert st["streak_hits"]["median"] == 12
+    assert [b["streak_hits_median"] for b in st["trend"]] == [12.0] * 5
+
+
 def test_steady_session_says_no_change():
     hits, seg, dur = _session([0.6], n_streaks=30, pause=8.0)
     words = summarize(hits, seg, dur)["trend_words"]
