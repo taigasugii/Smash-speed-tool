@@ -59,6 +59,7 @@ class Candidate:
     smash_like: bool = False          # 下向きで速い（スマッシュらしい）
     doubtful: bool = False            # 推定が怪しい（ありえない速さ・ずれが大きいなど）
     too_fast: bool = False            # 怪しいのは速すぎることだけ（本当に速いスマッシュのことがある）
+    redone: bool = False              # だいたいの初速を、軌道の後ろを切るか画像から探し直して出した（はじめの推定では決まらなかった）
     note: str = ""
     n_frames: int = 0
     t_impact: float | None = None
@@ -298,16 +299,21 @@ MAX_BLIND_S = 3.5 / 30     # 打ってから最初に写るまでがこれより
 SHORT_TRACK_FRAMES = 5     # つながったコマがこれ以下だと、だいたいの初速はほとんど決まらない（本当は 380 km/h でも 20〜290 km/h になる）
 SHORT_TRACK_KMH = 200.0    # 短い軌道でこれより遅く出たものは、画像から探し直す（1 個 2 秒弱かかるので、速く出たものはそのまま使う）
 SHORT_TRACK_SCORE = 6.0    # 探し直した軌道の点数の下限（通ったコマ数くらい。本物は 5〜13、別の物をつないだ軌道は 4 以下だった）
-MAX_TOO_FAST = 4           # 上位 n_select 個に足す数の上限（1 個に数十秒かかる）
+MAX_UNSURE = 4             # はじめの推定で速さが決まらなかった候補を、上位 n_select 個に足す数（1 個に数十秒かかる）
 
 
 def select_candidates(cands: list[Candidate], n_select: int) -> list[Candidate]:
-    """最初から詳しく解析する候補に印を付ける：スマッシュらしいものを速い順に ``n_select`` 個と、だいたいの推定では速すぎて
-    順番が付かないもの（``too_fast``。画像上のずれが小さい順に ``MAX_TOO_FAST`` 個まで）。スマッシュらしいものを速い順に返す。"""
+    """最初から詳しく解析する候補に印を付ける。スマッシュらしいものを速い順に返す。
+
+    はじめの推定でスマッシュらしかったものを速い順に ``n_select`` 個選び、はじめの推定では速さが決まらなかったもの
+    （``too_fast``・``redone``）を速い順に足す。足すのは、合わせて ``n_select + MAX_UNSURE`` 個まで。
+    速さが確かでないものは別に数え、確かなものを上位から押し出さないようにする。
+    """
     ok = [c for c in cands if c.status == "ok"]
     ranked = sorted([c for c in ok if c.smash_like], key=lambda c: -(c.rough_kmh or 0))
-    unsure = sorted([c for c in ok if c.too_fast], key=lambda c: c.rough_rms_px or 0)
-    for c in ranked[:n_select] + (unsure[:MAX_TOO_FAST] if n_select > 0 else []):
+    sure = [c for c in ranked if not c.redone][:n_select]
+    unsure = sorted([c for c in ok if c.too_fast or (c.smash_like and c.redone)], key=lambda c: -(c.rough_kmh or 0))
+    for c in sure + (unsure[:n_select + MAX_UNSURE - len(sure)] if n_select > 0 else []):
         c.selected = True
     return ranked
 
@@ -371,21 +377,31 @@ def rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camera
     """打つ人・着地点が分からないまま、だいたいの初速を出す（``_rough_estimate``）。
 
     打った直後のコマは振ったラケットと重なって写ることがあるので、打点が決まらない・合わないときは
-    最初の 1 点を除いてもう一度試す。それでも合わない長い軌道は、着地した後・打ち返された後までつながっていることが
-    多いので、ずれが小さくなるまで後ろを切って当てはめ直す。
+    最初の 1 点を除いてもう一度試す。
     """
     r = _rough_estimate(obs_t, obs_uv, t_onset, camera, cfg, yaw_step_deg)
     if len(obs_t) >= 5 and (r["status"] in ("off_court", "fit_failed") or (r.get("rough_rms_px") or 0) > 10):
         r2 = _rough_estimate(obs_t[1:], obs_uv[1:], t_onset, camera, cfg, yaw_step_deg)
         if r2["status"] == "ok" and (r["status"] != "ok" or r2["rough_rms_px"] < 0.5 * r["rough_rms_px"]):
             r2["note"] = ("。".join(x for x in [r2.get("note", ""), "打った直後の 1 コマ目はラケットなどと重なっているとみなして除きました"] if x))
-            r = r2
-    if r["status"] == "ok" and r["rough_rms_px"] > MAX_ROUGH_RMS_PX:
-        n = len(obs_t)
-        for m in range(n - max(1, n // 10), TRIM_MIN_FRAMES - 1, -max(1, n // 10)):
-            r2 = _rough_estimate(obs_t[:m], obs_uv[:m], t_onset, camera, cfg, yaw_step_deg)
-            if r2["status"] == "ok" and r2["rough_rms_px"] <= TRIM_RMS_PX:
-                return r2
+            return r2
+    return r
+
+
+def _trimmed_estimate(r: dict[str, Any], obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camera: Camera,
+                      cfg: dict[str, Any]) -> dict[str, Any]:
+    """画像上のずれが大きい候補を、軌道の後ろを切って見直す。
+
+    長い軌道は、着地した後・打ち返された後までつながっていることが多い。ずれが小さくなるまで切り、ならなければ ``r`` の
+    まま返す。どの軌道を使うかを決めた後にかける（前にかけると、別の物の軌道が、切ってずれが小さくなって選ばれてしまう）。
+    """
+    if r["status"] != "ok" or r["rough_rms_px"] <= MAX_ROUGH_RMS_PX:
+        return r
+    n = len(obs_t)
+    for m in range(n - max(1, n // 10), TRIM_MIN_FRAMES - 1, -max(1, n // 10)):
+        r2 = _rough_estimate(obs_t[:m], obs_uv[:m], t_onset, camera, cfg)
+        if r2["status"] == "ok" and r2["rough_rms_px"] <= TRIM_RMS_PX:
+            return {**r2, "redone": True}
     return r
 
 
@@ -461,6 +477,7 @@ def _rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camer
     if gap > 3.5 and float(t[0]) - t_impact > MAX_BLIND_S:
         doubt.append(f"打ってから {gap:.0f} コマ後まで写っていません")
     return {"status": "ok", "t_impact": t_impact, "rough_kmh": float(kmh), "rough_rms_px": float(f.rms_px),
+            "late": bool(gap > 3.5),
             "n_frames": int(len(t)), "doubtful": bool(doubt), "note": "。".join(doubt),
             "smash_like": bool(f.v0[2] < 0 and kmh >= 120.0 and not doubt),
             "too_fast": bool(fast and len(doubt) == 1 and f.v0[2] < 0
@@ -493,7 +510,7 @@ def _short_track_estimate(r: dict[str, Any], frames: list[tuple[int, float, np.n
     d = s.v0[:2] / max(float(np.linalg.norm(s.v0[:2])), 1e-9)
     hit = s.p0[:2] - off * d
     land = simulate_until_ground(s.p0, s.v0, s.t_impact, phys, n_dense=200)["pos"][-1, :2]
-    return {**r, "rough_kmh": float(s.speed0 * 3.6), "doubtful": False, "smash_like": bool(s.speed0 * 3.6 >= 120.0),
+    return {**r, "rough_kmh": float(s.speed0 * 3.6), "doubtful": False, "smash_like": bool(s.speed0 * 3.6 >= 120.0), "redone": True,
             "note": "続けて写ったコマが少ないので、だいたいの初速は画像から探し直しました",
             "hitter": {"x": round(float(hit[0]), 3), "y": round(float(hit[1]), 3)},
             "landing": {"x": round(float(land[0]), 3), "y": round(float(land[1]), 3)}}
@@ -596,7 +613,8 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
 
         def rank(item: tuple[dict[str, Any], pd.DataFrame]) -> tuple[int, float]:
             r = item[0]
-            return (0 if r["status"] == "ok" and not r.get("doubtful") else 1 if r["status"] == "ok" else 2,
+            # fps の高い動画でも、打ってすぐに始まる軌道を優先する（ゆっくり動く別の物は、ずれが小さくても後から始まる）
+            return (0 if r["status"] == "ok" and not r.get("doubtful") and not r.get("late") else 1 if r["status"] == "ok" else 2,
                     r.get("rough_rms_px") or 1e9)
 
 
@@ -604,7 +622,9 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
             c.status, c.note = "no_track", "打球音の直後に始まるシャトルの軌道が見つかりません"
         else:
             r, out_tr = min(tried, key=rank)
+            r = _trimmed_estimate(r, out_tr.timestamp.to_numpy(), out_tr[["x_px", "y_px"]].to_numpy(), c.t_onset, camera, cfg)
             r = _short_track_estimate(r, frames, scale, camera, cfg)
+            r.pop("late", None)       # 軌道を選ぶときだけに使う
             for k, v in r.items():
                 setattr(c, k, v)
             # 詳しい解析では、サムネイルに描いたのと同じ軌道（ここで選んだ軌道）だけを使う
