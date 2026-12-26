@@ -26,7 +26,6 @@ SEGMENTS_FILE = "drill_segments.csv"    # ``drill.SEGMENTS_FILE``
 ROUGH_SHARE = 0.4
 MIN_HITS = 10                           # これより打球が少なければ決めない
 
-ROUGH_LABEL = "目安"
 SHOOT_TIP = "次に撮るときは、2 人の打つ所（ラケットを振る所）が両方とも画面に入るように、カメラを離すか向きを変えてください。"
 NOT_COMPARED = "続いた本数は、打つ所が写っていない打球が多い回があるので、比べていない"
 
