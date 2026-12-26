@@ -413,7 +413,7 @@ def drill_section(stats: dict[str, Any]) -> str:
     share = None if stats.get("active_share") is None else 100 * stats["active_share"]
     tiles = [("打球", f"{stats['n_hits']}", f"1 分あたり {_f(stats.get('hits_per_min'))} 本"),
              ("打ち合っていた時間", f"{_f(active_min, '{:.1f}')} 分", f"全体の {_f(share)}%"),
-             ("続いた打ち合い", f"{stats['n_streaks']} 回", f"本数のまん中の値 {_f(sh['median'], '{:g}')}・最長 {_f(sh['max'])}"
+             ("続いた打ち合い" + ("（目安）" if stats.get("rough_share") else ""), f"{stats['n_streaks']} 回", f"本数のまん中の値 {_f(sh['median'], '{:g}')}・最長 {_f(sh['max'])}"
               + (f"（1 本だけの {stats['n_single']} 回は数えない）" if stats.get("n_single") else "")),
              ("打つ間隔（テンポ）", f"{_f(t['mean_s' if alt else 'median_s'], '{:.2f}')} 秒",
               "短い間と長い間が交互なので平均" if alt else f"平均 {_f(t['mean_s'], '{:.2f}')} 秒")]
@@ -423,7 +423,7 @@ def drill_section(stats: dict[str, Any]) -> str:
     rows = [["打つ間隔のまん中の値", f"{_f(t['median_s'], '{:.2f}')} 秒"],
             ["打つ間隔のばらつき（真ん中の半分の幅）", f"{_f(t['iqr_s'], '{:.2f}')} 秒"],
             ["打つ間隔のばらつき（平均に対する揺れ）", f"{_f(None if t['cv'] is None else 100 * t['cv'])}%"],
-            ["10 本以上続いた打ち合いの割合", f"{_f(None if long_share is None else 100 * long_share)}%"]]
+            ["10 本以上続いた打ち合いの割合" + ("（目安）" if stats.get("rough_share") else ""), f"{_f(None if long_share is None else 100 * long_share)}%"]]
     for s in ("h", "o"):
         v = stats["tempo_by_side"][s]
         if v["n"]:
@@ -431,11 +431,12 @@ def drill_section(stats: dict[str, Any]) -> str:
     ends = "、".join(f"{k} {v['n']} 回（{100 * v['share']:.0f}%）" for k, v in stats.get("ends", {}).items())
     words = stats.get("trend_words") or []
     charts = (trend_svg(stats["trend"], "tempo_s", f"2 分ごとの打つ間隔の{'平均' if alt else 'まん中の値'}（秒。上ほどゆっくり）")
-              + trend_svg(stats["trend"], "streak_hits_median", "2 分ごとの続いた本数のまん中の値", "{:.0f}")
+              + trend_svg(stats["trend"], "streak_hits_median", "2 分ごとの続いた本数のまん中の値" + ("（目安）" if stats.get("rough_share") else ""), "{:.0f}")
               + trend_svg(stats["trend"], "break_rate", "2 分ごとのとぎれる割合（打球 1 本あたり）"))
     return ('<section><h2>基礎打ち</h2>'
             f'<p class="note">{escape(_drill_kind_label(stats.get("kind")))}</p>'
             f'<div class="tiles">{tiles_html}</div>'
+            + (f'<p id="rough">{escape(stats["rough_words"])}</p>' if stats.get("rough_words") else "")
             + '<table class="kv"><tbody>' + "".join(f'<tr><td>{escape(k)}</td><td class="n">{escape(v)}</td></tr>'
                                                 for k, v in rows) + "</tbody></table>"
             + (f'<p class="note">とぎれ方（画面の上で分かる所だけ）：{escape(ends)}。</p>' if ends else "")
@@ -467,8 +468,10 @@ def _with_summary_link(html: str, summary: Path) -> str:
 
 def write_drill_report(out_dir: str | Path, stats: dict[str, Any]) -> Path:
     """基礎打ちの出力先に ``report.html`` を書く。"""
+    from smash_speed.drill_sure import mark
+
     path = Path(out_dir) / REPORT_FILE
-    html = build_drill_report(stats)
+    html = build_drill_report(mark(stats, out_dir))
     from smash_speed.practice_summary import DRILL_STATS_FILE, write_summary
 
     if (Path(out_dir) / DRILL_STATS_FILE).exists():

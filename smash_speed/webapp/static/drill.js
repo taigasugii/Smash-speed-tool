@@ -91,6 +91,7 @@ App.views.drill = {
     const sided = (r.segments || []).some((s) => s.n_h + s.n_o);
     const kpi = (l, v, unit, s, main = false) => `<div class="kpi ${main ? "main" : ""}"><div class="l">${l}</div>
       <div class="v">${v}<small>${unit}</small></div><div class="s">${s}</div></div>`;
+    const rough = st.rough_share ? "（目安）" : "";     // 打つ所が写っていない動画（drill_sure）
     const ends = Object.entries(st.ends || {}).sort((a, b) => b[1].n - a[1].n).map(([k, v]) => `${esc(k)} ${v.n} 回`).join("・");
     const sides = ["h", "o"].filter((k) => bs[k] && bs[k].median_s != null)
       .map((k) => `${sideName[k]}が打った後 ${fmt(bs[k].median_s, 2)} 秒`).join("・");
@@ -101,11 +102,12 @@ App.views.drill = {
         ${kpi("打つ間隔（テンポ）", fmt(tp.alternating ? tp.mean_s : tp.median_s, 2), "秒",
           tp.alternating ? "短い間と長い間が交互なので平均" : `まん中の値。平均 ${fmt(tp.mean_s, 2)} 秒`, true)}
         ${kpi("打った数", st.n_hits ?? "—", "本", `1 分あたり ${fmt(st.hits_per_min, 1)} 本`)}
-        ${kpi("続いた打ち合い", st.n_streaks ?? "—", "回", `まん中 ${sh.median ?? "—"} 本・最長 ${sh.max ?? "—"} 本`)}
+        ${kpi(`続いた打ち合い${rough}`, st.n_streaks ?? "—", "回", `まん中 ${sh.median ?? "—"} 本・最長 ${sh.max ?? "—"} 本`)}
         ${kpi("打ち合っていた時間", fmt((st.active_share || 0) * 100, 0), "%", `${fmt((st.active_s || 0) / 60, 1)} 分 / ${fmt((st.duration_s || 0) / 60, 1)} 分`)}
       </div>
+      ${st.rough_words ? `<div class="callout" id="rough" style="margin-top:12px">${esc(st.rough_words)}</div>` : ""}
       <ul class="small" style="margin:12px 0 0;padding-left:18px">
-        <li>${LONG} 本以上続いた打ち合い：${fmt((sh.share_10_plus || 0) * 100, 0)}%</li>
+        <li>${LONG} 本以上続いた打ち合い${rough}：${fmt((sh.share_10_plus || 0) * 100, 0)}%</li>
         ${sides ? `<li>${sides}</li>` : ""}
         ${sided ? `<li>打った数：${["h", "o"].map((k) => `${sideName[k]} ${r.segments.reduce((a, s) => a + s["n_" + k], 0)} 本`).join("・")}（続いた打ち合いの中）</li>` : ""}
         ${ends ? `<li>終わり方：${ends}</li>` : ""}
@@ -140,12 +142,16 @@ App.views.drill = {
       .filter(([, k]) => p[k] != null && n[k] != null)
       .map(([l, k, d, unit, m, less, more]) => {
         const a = +(p[k] * m).toFixed(d), b = +(n[k] * m).toFixed(d);
+        const mark = (x) => k !== "tempo_s" && x.rough ? "（目安）" : "";
+        if (k !== "tempo_s" && (p.rough || n.rough))
+          return `<tr><td>${l}</td><td class="r" data-l="前の回">${fmt(a, d)} ${unit}${mark(p)}</td><td class="r" data-l="今回"><b>${fmt(b, d)} ${unit}</b>${mark(n)}</td><td data-l="違い" class="muted">—</td></tr>`;
         return `<tr><td>${l}</td><td class="r" data-l="前の回">${fmt(a, d)} ${unit}</td><td class="r" data-l="今回"><b>${fmt(b, d)} ${unit}</b></td><td data-l="違い">${a === b ? "同じ" : `${fmt(Math.abs(b - a), d)} ${unit === "%" ? "ポイント" : unit}${b < a ? less : more}`}</td></tr>`;
       });
     if (!rows.length) return;
     const when = p.date === n.date ? "同じ日" : p.date.replace(/-0?/g, "/");
     card.appendChild(h(`<div id="prev" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 6px">前の同じ練習と比べる（${esc(when)}の ${esc(p.video)}）</h3>
       <div style="overflow:auto"><table class="tbl"><thead><tr><th></th><th class="r">前の回</th><th class="r">今回</th><th>違い</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+      ${p.rough || n.rough ? `<p class="small" style="margin:6px 0 0">${p.rough && n.rough ? "どちらの回も" : p.rough ? "前の回は" : "今回は"}、打つ所が画面に写っていない打球が多いので、続いた本数は目安です。増えた・減ったとは言えません。</p>` : ""}
       <p class="muted small" style="margin:6px 0 0">撮る場所や明るさが違うと、数え方も少し変わります。1 回の違いより、何回かの動きを見てください。${r.n_before > 1 ? ` <a href="#" onclick="go('history');return false">全部の回の記録を見る</a>` : ""}</p></div>`));
   },
 

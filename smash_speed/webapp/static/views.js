@@ -569,7 +569,7 @@ App.views.list = {
     if (!rows.length) tb.appendChild(h(`<tr><td colspan="5" class="muted">まだありません。「基礎打ちの解析」か「ショットの一覧」で解析すると、ここに並びます</td></tr>`));
     for (const R of rows) {
       const what = R.kind === "drill"
-        ? [R.label, R.n != null ? `${R.n} 本` : "", R.longest ? `最長 ${R.longest} 本続いた` : ""]
+        ? [R.label, R.n != null ? `${R.n} 本` : "", R.longest ? `最長 ${R.longest} 本続いた${R.rough ? "（目安）" : ""}` : ""]
         : [R.n != null ? `${R.n} 本` : "", R.n_rallies != null ? `ラリー ${R.n_rallies} 回` : "", R.fastest ? `スマッシュの最高 ${fmt(R.fastest, 0)} km/h` : ""];
       const tr = h(`<tr><td><b>${esc(R.name)}</b>${R.video_exists ? "" : `<div class="muted small">動画が元の場所にありません</div>`}</td>
         <td>${R.kind === "drill" ? "基礎打ち" : "ショットの一覧"}</td><td>${esc(what.filter(Boolean).join("・"))}</td>
