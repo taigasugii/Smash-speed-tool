@@ -288,7 +288,11 @@ MAX_PLAUSIBLE_KMH = 450.0  # これより速い推定は失敗とみなす（男
 
 # だいたいの初速がありえない速さになった球のうち、詳しく解析してみる条件。本当に速いスマッシュほど、最初の数コマが
 # ラケットと重なったり流れて写ったりして、だいたいの推定では探す範囲の上の端（612 km/h）に張り付くことがある
-TOO_FAST_MIN_FRAMES = 6    # 4〜5 コマしかない軌道は、詳しく解析しても速さが決まらない
+TOO_FAST_MIN_FRAMES = 6    # 4〜5 コマしかない軌道は、別の物をつないだだけのことが多いので、下のずれまでのものだけにする
+TOO_FAST_SHORT_RMS_PX = 3.0  # 本当に速いスマッシュは 4 コマしか写らないことがあり、そのときのずれは 1 px 前後（別の物をつないだものは数十 px）
+MAX_ROUGH_RMS_PX = 10.0    # だいたいの当てはめで、画像上のずれがこれより大きいと怪しいとみなす
+TRIM_RMS_PX = 3.0          # 軌道の後ろを切って当てはめ直すとき、ここまでずれが減れば使う
+TRIM_MIN_FRAMES = 8        # 後ろを切って残す、いちばん少ないコマ数
 MAX_BLIND_S = 3.5 / 30     # 打ってから最初に写るまでがこれより長いと怪しいとみなす（30 fps で 3.5 コマ。fps の高い動画でも同じ時間）
 MAX_TOO_FAST = 4           # 上位 n_select 個に足す数の上限（1 個に数十秒かかる）
 
@@ -363,14 +367,21 @@ def rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camera
     """打つ人・着地点が分からないまま、だいたいの初速を出す（``_rough_estimate``）。
 
     打った直後のコマは振ったラケットと重なって写ることがあるので、打点が決まらない・合わないときは
-    最初の 1 点を除いてもう一度試す。
+    最初の 1 点を除いてもう一度試す。それでも合わない長い軌道は、着地した後・打ち返された後までつながっていることが
+    多いので、ずれが小さくなるまで後ろを切って当てはめ直す。
     """
     r = _rough_estimate(obs_t, obs_uv, t_onset, camera, cfg, yaw_step_deg)
     if len(obs_t) >= 5 and (r["status"] in ("off_court", "fit_failed") or (r.get("rough_rms_px") or 0) > 10):
         r2 = _rough_estimate(obs_t[1:], obs_uv[1:], t_onset, camera, cfg, yaw_step_deg)
         if r2["status"] == "ok" and (r["status"] != "ok" or r2["rough_rms_px"] < 0.5 * r["rough_rms_px"]):
             r2["note"] = ("。".join(x for x in [r2.get("note", ""), "打った直後の 1 コマ目はラケットなどと重なっているとみなして除きました"] if x))
-            return r2
+            r = r2
+    if r["status"] == "ok" and r["rough_rms_px"] > MAX_ROUGH_RMS_PX:
+        n = len(obs_t)
+        for m in range(n - max(1, n // 10), TRIM_MIN_FRAMES - 1, -max(1, n // 10)):
+            r2 = _rough_estimate(obs_t[:m], obs_uv[:m], t_onset, camera, cfg, yaw_step_deg)
+            if r2["status"] == "ok" and r2["rough_rms_px"] <= TRIM_RMS_PX:
+                return r2
     return r
 
 
@@ -441,14 +452,15 @@ def _rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camer
     fast = kmh > MAX_PLAUSIBLE_KMH
     if fast:
         doubt.append(f"だいたいの推定では {kmh:.0f} km/h になり、速さが決まりません")
-    if f.rms_px > 10.0:
+    if f.rms_px > MAX_ROUGH_RMS_PX:
         doubt.append(f"画像上のずれが大きい（{f.rms_px:.0f} px）")
     if gap > 3.5 and float(t[0]) - t_impact > MAX_BLIND_S:
         doubt.append(f"打ってから {gap:.0f} コマ後まで写っていません")
     return {"status": "ok", "t_impact": t_impact, "rough_kmh": float(kmh), "rough_rms_px": float(f.rms_px),
             "n_frames": int(len(t)), "doubtful": bool(doubt), "note": "。".join(doubt),
             "smash_like": bool(f.v0[2] < 0 and kmh >= 120.0 and not doubt),
-            "too_fast": bool(fast and len(doubt) == 1 and f.v0[2] < 0 and len(t) >= TOO_FAST_MIN_FRAMES),
+            "too_fast": bool(fast and len(doubt) == 1 and f.v0[2] < 0
+                             and (len(t) >= TOO_FAST_MIN_FRAMES or f.rms_px <= TOO_FAST_SHORT_RMS_PX)),
             "hitter": {"x": round(float(hit[0]), 3), "y": round(float(hit[1]), 3)},
             "landing": {"x": round(float(land[0]), 3), "y": round(float(land[1]), 3)}}
 
