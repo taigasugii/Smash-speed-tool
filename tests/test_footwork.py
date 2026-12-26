@@ -423,6 +423,38 @@ def test_peak_restore_brings_back_the_smoothed_peak():
     assert peak_restore(tr.iloc[:0], 1.6, 3.05, o) is None
 
 
+def test_peak_restore_weakened_for_shaky_players():
+    """S19：窓の位置の揺れが大きい選手ほど、最高の速さの戻す分を弱める（0.07 m までそのまま、0.22 m 以上で戻さない）。"""
+    from smash_speed.footwork import peak_restore
+
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": _lunge([2.5, -1.0], [2.5, 1.0], 2.0, 0.6)}
+    tr = player_tracks(_quiet(feet, camera=corner_rally_camera()), corner_rally_camera())[("o", 0)]
+    plain = peak_restore(tr, 1.6, 3.2, FootworkOptions(restore_peak=False))
+    old = FootworkOptions(restore_jitter_m=None)
+
+    def peak(jit, o=None):
+        return peak_restore(tr.assign(jitter_m=jit), 1.6, 3.2, o or FootworkOptions())
+
+    full = peak(0.0, old)
+    assert full > plain + 0.5
+    assert peak(0.0) == pytest.approx(full) and peak(0.07) == pytest.approx(full)
+    assert peak(0.145) == pytest.approx((plain + full) / 2, rel=0.01)
+    assert peak(0.22) == pytest.approx(plain) and peak(0.4) == pytest.approx(plain)
+    assert peak(0.4, old) == pytest.approx(full)
+    # 揺れが出ていない（列がない・すべて空）ときはそのまま戻す
+    assert peak_restore(tr.drop(columns="jitter_m"), 1.6, 3.2, FootworkOptions()) == pytest.approx(full)
+    assert peak(np.nan) == pytest.approx(full)
+
+
+def test_move_peak_not_worse_for_shaky_corner_camera():
+    """S19：揺れ 3 倍の角のカメラで、1 本ごとの最高の速さの戻しが差を大きくしない（戻しすぎて高く出ていた）。"""
+    cam = corner_rally_camera()
+    a = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=3.0)["move_peak_mps"]
+    b = synthetic_benchmark(n_sessions=1, n_rallies=4, camera=cam, noise_scale=3.0,
+                            o=FootworkOptions(restore_jitter_m=None))["move_peak_mps"]
+    assert a["median_abs"] < b["median_abs"] - 0.1 and a["p90_abs"] <= b["p90_abs"], (a, b)
+
+
 def test_quad_baseline_follows_acceleration():
     """S10：2 次式の基準は、加速する動きを追い、真ん中の短い跳びは基準に入れない。"""
     from smash_speed.footwork import _gap_baseline, _quad_baseline

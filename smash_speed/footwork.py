@@ -135,6 +135,9 @@ class FootworkOptions:
     restore_slack: float = 1.2       # 位置の差から出る上限（最小躍度なら 1.875 × 差 ÷ 長さ）の余裕の倍率
     restore_edge_s: float = 0.1      # 山が窓の端からこれ以内なら戻さない（山の形が窓で切れている）[s]
     restore_jump_m: float = 0.3      # 打つ前後（``jump_window_s``）にこれより高く浮いた本は戻さない（跳んだ所の足元の飛び）[m]
+    # 揺れの大きい選手は、揺れで山の幅が広がって戻しすぎ（角のカメラの 3 倍で戻した本が +0.5 m/s）、揺れで山がもとから高く出るので、
+    # 窓の位置の揺れ（``jitter_m``）が 1 つ目から 2 つ目 [m] へ大きくなるにつれて、戻す分を 1 → 0 倍に弱める（S19）。None で弱めない
+    restore_jitter_m: tuple[float, float] | None = (0.07, 0.22)
     # 動き出しの確かめ（S3）：位置の揺れ（``movement.position_jitter``）が ``react_jitter_ref_m`` より大きい選手は、
     # 速さ ``react_mps`` × 揺れ / react_jitter_ref_m（``react_max_factor`` 倍まで）を続けて超えた所を
     # 動き出しと確かめ、時刻はそこから ``react_mps`` を上回り続けていた始めまで戻す。0 で使わない。
@@ -518,6 +521,7 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     山の前後で位置が動いた差 D からの上限（最小躍度なら 1.875 D / T。``restore_slack`` 倍）も超えない。
     次の本は戻さない（ならした山のまま）：山の前後の差が ``restore_min_m`` より小さい（止まっていた本の揺れ）、
     山が窓の端に近い（山の形が切れている）、打つ前後に高く浮いた（跳んだ所で足元が飛ぶ）。
+    位置の揺れの大きい選手は、戻す分を ``restore_jitter_m`` で弱める（S19）。
     ならしていない位置（``truth_track``。``peak_sigma_s`` の列がない）はそのままの山。
     """
     w = _window(tr, t0, t1)
@@ -536,6 +540,12 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
     if np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m:
         return pk
+    gain = 1.0
+    if o.restore_jitter_m is not None and "jitter_m" in w and w["jitter_m"].notna().any():
+        j0, j1 = o.restore_jitter_m
+        gain = float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
+        if gain <= 0:
+            return pk
     # 山の形は、ならしの広がりの分だけ窓の外も見る
     sig = float(np.nanmedian(w["peak_sigma_s"].to_numpy(float)))
     if not np.isfinite(sig) or sig <= 0:
@@ -544,8 +554,9 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     t = ww["t"].to_numpy(float)
     s = np.nan_to_num(ww["peak_speed"].to_numpy(float))
     k = int(np.argmin(np.abs(t - tk)))
-    return max(pk, restored_peak(t, s, ww[["x", "y"]].to_numpy(float), k, pk, sig,
-                                 o.restore_min_ratio, o.restore_min_m, o.restore_slack))
+    v = max(pk, restored_peak(t, s, ww[["x", "y"]].to_numpy(float), k, pk, sig,
+                              o.restore_min_ratio, o.restore_min_m, o.restore_slack))
+    return pk + gain * (v - pk)
 
 
 def reaction_time(tr: pd.DataFrame, t_prev: float, t_hit: float, target: np.ndarray,
