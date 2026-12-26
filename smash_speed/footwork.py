@@ -105,6 +105,14 @@ class FootworkOptions:
     # いちばん高く浮いたコマの枠の高さが、前後の基準からこの割合より変わっていたら、カメラへ近づいた・離れた動きと
     # 跳んだのとが分けられないので、ジャンプは出さない（空欄）
     jump_max_depth: float = 0.03
+    # 跳んで打ったかの 2 次式の基準（S14）：直線の基準は、走ってきて止まりながら跳ぶ所で位置の変わりを追えず、
+    # 浮いた高さが大きく外れて（合成の角のカメラで 0.32 m 跳んで −0.3 m）枠の高さも基準から 5〜30% 変わり、
+    # スマッシュの 6〜8 割が空欄になっていた。True なら、跳んだか・その高さはスプリットステップと同じ 2 次式の基準
+    # （``_quad_baseline``）で見て、枠の高さが ``jump_quad_max_depth`` より変わっていたら空欄、``jump_quad_min_m`` より
+    # 高ければ跳んだとする。足元の飛びで最高の速さを戻さない所（``restore_jump_m``）は前のとおり直線の基準
+    jump_quadratic: bool = True
+    jump_quad_max_depth: float = 0.06
+    jump_quad_min_m: float = 0.12
     edge_px: float = 3.0            # 枠が画面の端からこれ以内なら、体が切れているかもしれない [px]
     max_missing: float = 0.3        # 窓の中の、位置が出ていないコマの割合の上限
     max_interpolated: float = 0.3   # 同・補ったコマの割合の上限
@@ -325,8 +333,13 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                     lift = median_filter(np.nan_to_num(_split_lift(qfoot, qhead, fps, o)), 3, mode="nearest")
             jlift, jdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True)
             jlift = median_filter(np.nan_to_num(jlift), 3, mode="nearest")
+            jqlift, jqdepth = jlift, jdepth
+            if o.jump_quadratic:
+                # 跳んで打ったかは 2 次式の基準で見る（S14）
+                jqlift, jqdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True, quadratic=True)
+                jqlift = median_filter(np.nan_to_num(jqlift), 3, mode="nearest")
         else:
-            lift = fill_lift = jlift = jdepth = np.full(len(g), np.nan)
+            lift = fill_lift = jlift = jdepth = jqlift = jqdepth = np.full(len(g), np.nan)
         fixed = g.copy()
         if not o.use_foot_noise:
             fixed = fixed.drop(columns=[c for c in ("foot_noise_m",) if c in fixed])
@@ -344,7 +357,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                            "peak_sigma_s": s["peak_sigma_s"].to_numpy(float),
                            "dist_sigma_s": s["dist_sigma_s"].to_numpy(float),
                            "segment": s["segment"].to_numpy(int), "lift": lift, "jump_lift": jlift,
-                           "jump_depth": jdepth})
+                           "jump_depth": jdepth, "jump_qlift": jqlift, "jump_qdepth": jqdepth})
         # 動き出しは弱くならした位置の速度で見る（強くならすと動き出しが 0.1 秒ほど早く出る）
         mo2 = mo or MovementOptions()
         px = np.empty(len(tr))
@@ -406,7 +419,7 @@ def truth_track(t: np.ndarray, xy: np.ndarray, lift: np.ndarray | None = None) -
     """正解の足元（ならさない）を ``player_tracks`` と同じ形にする（合成データの正解に使う）。"""
     lift = np.zeros(len(t)) if lift is None else lift
     tr = pd.DataFrame({"t": t, "x": xy[:, 0], "y": xy[:, 1], "segment": 0, "lift": lift, "jump_lift": lift,
-                       "jump_depth": 0.0})
+                       "jump_depth": 0.0, "jump_qlift": lift, "jump_qdepth": 0.0})
     tr["vx"], tr["vy"] = _velocity(tr)
     tr["speed"] = tr["peak_speed"] = np.hypot(tr["vx"], tr["vy"])
     tr["airborne"] = tr["interpolated"] = tr["edge"] = False
@@ -623,14 +636,17 @@ def shot_footwork(tr: pd.DataFrame, t_hit: float, t_prev: float | None, t_next: 
                recovery_m=_r(rec_m, 2), recovery_s=_r(rec_s))
     # ジャンプ
     w = _window(tr, t_hit + o.jump_window_s[0], t_hit + o.jump_window_s[1])
-    lift = w["jump_lift"].to_numpy(float) if len(w) else np.zeros(0)
+    quad = o.jump_quadratic and "jump_qlift" in w
+    lift_c, depth_c = ("jump_qlift", "jump_qdepth") if quad else ("jump_lift", "jump_depth")
+    max_depth, min_m = (o.jump_quad_max_depth, o.jump_quad_min_m) if quad else (o.jump_max_depth, o.jump_min_m)
+    lift = w[lift_c].to_numpy(float) if len(w) else np.zeros(0)
     jump_h = None
     if len(lift) and np.isfinite(lift).any():
         k = int(np.nanargmax(lift))
-        if float(np.nan_to_num(w["jump_depth"].to_numpy(float)[k])) <= o.jump_max_depth:
+        if float(np.nan_to_num(w[depth_c].to_numpy(float)[k])) <= max_depth:
             jump_h = float(lift[k])
     air = bool(w["airborne"].any()) if len(w) else False
-    jump = None if jump_h is None and not air else bool(air or (jump_h is not None and jump_h > o.jump_min_m))
+    jump = None if jump_h is None and not air else bool(air or (jump_h is not None and jump_h > min_m))
     row.update(jump=jump, jump_height_m=_r(jump_h, 2))
     return row
 
@@ -882,7 +898,7 @@ def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30
     ``noise_scale`` は掛けない）。
 
     Returns:
-        スプリットステップの再現率・適合率、その時刻のずれ、ジャンプの再現率・適合率と高さのずれ、
+        スプリットステップの再現率・適合率、その時刻のずれ、ジャンプの再現率・適合率・空欄の本数（確かなスマッシュのうち）と高さのずれ、
         反応の速さ・移動距離・最高の速さ・準備・戻りの時間の、正解との差の中央値・90% 点・平均（``bias``）、
         確かでないとした行の割合
     """
@@ -934,7 +950,7 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
            ) -> dict[str, Any]:
     tp = fp = fn = 0
     dt_err, jh_err = [], []
-    jtp = jfp = jfn = 0
+    jtp = jfp = jfn = jtn = jblank = 0
     diffs: dict[str, list[float]] = {"reaction_s": [], "move_distance_m": [], "move_peak_mps": [], "prep_s": [],
                                      "recovery_s": []}
     for a, b, info in pairs:
@@ -949,7 +965,9 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
                 fp += 1
             elif hp is not None:
                 fn += 1
-        if info["shot_type"] == "smash" and a["jump"] is not None:
+        if info["shot_type"] == "smash" and a["jump"] is None:
+            jblank += 1
+        elif info["shot_type"] == "smash":
             hp = info["jump"]
             if a["jump"] and hp is not None:
                 jtp += 1
@@ -959,6 +977,8 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
                 jfp += 1
             elif hp is not None:
                 jfn += 1
+            else:
+                jtn += 1
         for c in diffs:
             if a[c] is not None and b[c] is not None and np.isfinite([a[c], b[c]]).all():
                 diffs[c].append(float(a[c]) - float(b[c]))
@@ -975,7 +995,7 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
         "split": {"recall": round(tp / max(1, tp + fn), 3), "precision": round(tp / max(1, tp + fp), 3),
                   "tp": tp, "fp": fp, "fn": fn, "dt": q(dt_err)},
         "jump": {"recall": round(jtp / max(1, jtp + jfn), 3), "precision": round(jtp / max(1, jtp + jfp), 3),
-                 "tp": jtp, "fp": jfp, "fn": jfn, "height": q(jh_err)},
+                 "tp": jtp, "fp": jfp, "fn": jfn, "tn": jtn, "blank": jblank, "height": q(jh_err)},
         **{c: q(v) for c, v in diffs.items()},
     }
 

@@ -564,3 +564,51 @@ def test_split_recall_up_under_head_noise_synthetic_rallies():
         a = synthetic_benchmark(camera=cam, noise_scale=0.0, seed=0)
         b = synthetic_benchmark(camera=cam, noise_scale=0.0, seed=0, o=old)
         assert a == b
+
+
+def _stop_at(p_end, d, t_stop, v0=4.0, dec=0.6):
+    """向き ``d`` へ ``v0`` で走ってきて、``dec`` 秒の一定の減速で ``t_stop`` に ``p_end`` で止まる足元。"""
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    tt = T - t_stop
+    s = np.where(tt < -dec, v0 * (tt + dec) - 0.5 * v0 * dec, np.where(tt < 0, -0.5 * v0 / dec * tt ** 2, 0.0))
+    return np.asarray(p_end, float) + np.outer(s, d)
+
+
+def test_jump_found_when_stopping_to_jump():
+    """S14：走ってきて止まりながら 30 cm 跳んで打つ。直線の基準では、止まる動きが浮いた高さに混ざって
+    空欄になる向きがあったが、2 次式の基準ならどの向きでも跳んだと分かり、跳ばずに止まるだけなら跳んでいない。"""
+    old = FootworkOptions(jump_quadratic=False)
+    still = np.tile([3.0, 0.5], (len(T), 1))
+    n_old_blank = 0
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        for d in ([1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]):
+            xy = _stop_at([-4.0, 0.5], d, 3.0)
+            obs = _quiet({"h": xy, "o": still}, {"h": _bump(3.0, 0.3, 0.5)}, cam)
+            r = shot_footwork(player_tracks(obs, cam)[("h", 0)], 3.0, 2.0, None, xy[0])
+            assert r["jump"] is True and abs(r["jump_height_m"] - 0.3) <= 0.03, (d, r["jump_height_m"])
+            n_old_blank += shot_footwork(player_tracks(obs, cam, o=old)[("h", 0)], 3.0, 2.0, None, xy[0],
+                                         old)["jump"] is None
+            r = shot_footwork(player_tracks(_quiet({"h": xy, "o": still}, camera=cam), cam)[("h", 0)], 3.0, 2.0,
+                              None, xy[0])
+            assert r["jump"] is False, (d, r["jump_height_m"])
+    assert n_old_blank >= 2
+
+
+def test_jump_blanks_halved_on_synthetic_rallies():
+    """S14：合成ラリー（揺れ 0・1 倍）で、跳んだかが空欄のスマッシュが半分以下になり、跳んでいないのに跳んだとする本は
+    確かなスマッシュの 1 割以下、高さのずれの中央値は 8 cm 以内（横の遠いカメラで 7 cm ほど。前は止まって跳んだ本だけ
+    出ていて 5 cm）。ジャンプのほかの列は変わらない。"""
+    old = FootworkOptions(jump_quadratic=False)
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        new_n, old_n, n_smash = np.zeros(3, int), np.zeros(3, int), 0
+        for noise in (0.0, 1.0):
+            a = synthetic_benchmark(camera=cam, noise_scale=noise, seed=0)
+            b = synthetic_benchmark(camera=cam, noise_scale=noise, seed=0, o=old)
+            new_n += [a["jump"][c] for c in ("blank", "fp", "fn")]
+            old_n += [b["jump"][c] for c in ("blank", "fp", "fn")]
+            n_smash += sum(a["jump"][c] for c in ("tp", "fp", "fn", "tn", "blank"))
+            assert a["jump"]["height"]["median_abs"] <= 0.08, a["jump"]
+            for c in ("split", "reaction_s", "move_distance_m", "move_peak_mps", "prep_s", "recovery_s"):
+                assert a[c] == b[c], (noise, c)
+        assert old_n[0] >= 10 and new_n[0] <= old_n[0] / 2, (new_n, old_n)
+        assert new_n[1] <= 0.1 * n_smash and new_n[2] <= old_n[2] + 1, (new_n, old_n, n_smash)
