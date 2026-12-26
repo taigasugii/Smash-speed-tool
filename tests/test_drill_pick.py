@@ -71,6 +71,18 @@ def test_picked_hits_drop_extra_sounds_and_keep_the_true_ones():
     assert [h.t for h in a] == [h.t for h in b]
 
 
+def test_the_sound_time_is_kept_before_removing_the_delay():
+    """``t`` は音の遅れを引いた時刻、``t_audio`` は聞こえた時刻のまま（当てはめが打点の距離から遅れを引くので、先に引くと 2 回引く）。"""
+    det, hits = _rally()
+    heard = hits + 0.03
+    found = pick_drill_hits(det, FPS, [(float(t), 30.0) for t in heard], SIZE, drill_rule_hits(det, FPS, [(float(t), 30.0) for t in heard], SIZE))
+    with_sound = [h for h in found if h.t_audio is not None]
+    assert len(with_sound) > 0.9 * len(hits)
+    for h in with_sound:
+        assert np.abs(heard - h.t_audio).min() < 1e-9
+    assert 0.005 < np.median([h.t_audio - h.t for h in with_sound]) < 0.06
+
+
 def test_long_pauses_need_a_clear_hit():
     # 前半と後半の間が 4 秒空き、その間に小さい音だけがある（拾う・つく音）。点の下限を外すと残り、既定では残らない
     det, hits = _rally(40)

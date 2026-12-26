@@ -329,7 +329,7 @@ def pick_drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
     from smash_speed.drill import split_streaks
 
     o = o or PickOptions()
-    cands, _ = candidates(det, fps, onsets, frame_size)
+    cands, lag = candidates(det, fps, onsets, frame_size)
     f = features(cands, det, fps, frame_size, rule)
     raw = model.score(f)
     z = raw + o.rule_bonus * f["rule"].to_numpy(float)
@@ -341,6 +341,7 @@ def pick_drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
     rally = split_streaks([replace(h, side="") for h in rule], det, int(frame_size[0]), int(frame_size[1]))
     pauses = [(x, y) for x, y in zip(tr[:-1], tr[1:]) if y - x > o.long_gap * usual]
     pauses += list(zip(np.r_[-np.inf, rally.t_end], np.r_[rally.t_start, np.inf]))
+    # ``t`` は音の遅れを引いた時刻、``t_audio`` は引く前（``Hit``）。引いた後を入れると、当てはめが打点の距離から遅れをもう一度引く
     out = []
     for i, _ in path:
         c = cands[i]
@@ -350,5 +351,5 @@ def pick_drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
         method = "audio" if c.brk is None else ("audio+track" if c.strength > 0 else c.brk.kind)
         out.append(Hit(c.t, method=method, score=score, audio_strength=c.strength,
                        confidence=round(float(np.clip(1.0 / (1.0 + np.exp(-z[i])), 0.05, 0.99)), 3),
-                       t_track=c.brk.t if c.brk else None, t_audio=c.t if c.strength > 0 else None))
+                       t_track=c.brk.t if c.brk else None, t_audio=c.t + lag if c.strength > 0 else None))
     return out
