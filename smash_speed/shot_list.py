@@ -8,7 +8,7 @@
    混ざらないよう、組の前後で検出を切り分ける。``joint_fit=True`` なら、その後に組の中のショットをつないで
    まとめて当てはめ直し、長いショットからシャトルの終端速度も求める（``rally_fit.fit_rallies``）。
 4. 打球の間隔・シャトルの着地・シャトルが飛んでいるかから、ラリーに区切る（``rallies.split_rallies``）。
-5. 軌道から種類を決める（``shot_types.classify_shots``。ラリーの最初のショットはサーブ）。
+5. 軌道から種類を決める（``shot_types.classify_shots``。ラリーの最初のショットは、サーブらしければサーブ）。
 6. 選手の位置も出すとき（``players=True``）は、選手の動きで短いラリーを確かめ、ラリーの間に拾って返した・
    となりのコートのシャトルをラリーから外す（``rallies_with_players``）。
 
@@ -47,11 +47,12 @@ import pandas as pd
 from smash_speed import events
 from smash_speed.calibration.io import load_calibration, provisional_fields
 from smash_speed.camera import Camera
+from smash_speed.camera_shift import check_camera
 from smash_speed.detection.baseline import BaselineParams, detect_frames
 from smash_speed.errors import AnalysisError
 from smash_speed.doubles import assign_doubles, doubles_brief, pair_sides, prefit_feet, write_doubles
 from smash_speed.hitter import attach_hitters, hitter_at
-from smash_speed.hits import Hit, find_hits
+from smash_speed.hits import Hit, assign_sides, find_hits, player_reach
 from smash_speed.physics import FitOptions, PhysicsParams
 from smash_speed.players import PLAYERS_FILE, PlayerOptions, analyze_players
 from smash_speed.rallies import RallyOptions, split_rallies
@@ -63,13 +64,17 @@ from smash_speed.fit_batch import gate_session
 from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_map, abandon_pool, fit_shots, iter_done,
                                   joint_job, pool_active, pool_executor, resolve_backend, shot_fits_to_shots, worker_env,
                                   worker_pool)
+from smash_speed.speed_range import is_reliable, reliable
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                write_shots)
-from smash_speed.video_io import VideoMeta, extract_audio, load_wav, probe
+from smash_speed.slow_motion import warn_if_slow
+from smash_speed.video_io import VideoMeta, check_video, extract_audio, load_wav, probe
 
 SHOT_LIST_FILE = "shot_list.json"
 DETECTIONS_FILE = "detections.csv"
+# 学習したモデルで探して、シャトルがほとんど見つからなかったときに、すること（今の検出なら見つかることがある）
+TRY_BASELINE_HINT = "「練習させた見つけ方でシャトルを探す」の印を外して、もう一度解析してください（見つかることがあります）。"
 TRACKNET_DIR = "tracknet"         # 学習したモデルの検出の作業場所（``<出力先>/tracknet/detections.csv``）
 TRACKNET_THRESHOLD = 0.25         # 学習したモデルの熱の地図の閾値（F1b：打球の見つけ方で 0.25 が良い）
 BATCH_RALLIES = 8                 # 当てはめをまとめて解くとき（``fit_backend="batch"``）に、1 つのプロセスで同時に進めるラリーの数
@@ -98,6 +103,8 @@ class ShotListOptions:
     hitter_prior: bool = True         # 選手の位置があれば、打つ人の足元を打点の手がかりにする（``fit_shots`` の ``hitter_xy``）
     hit_players: bool = True          # 選手の位置があれば、打球を見つけるのにも使う（``find_hits`` の ``players``。
                                       # どちらの選手にも届かない所の打球を捨て、近い方を打った側にする）
+    drill_hits: str = "auto"          # 打球を基礎打ちの見つけ方（``drill.drill_hits``）で探すか。auto：練習の種類が分かっている動画
+                                      # だけ（``drill.drill_kind_for``）| on | off。打球音がない・手がかりが少ないときは今までどおり
     detections: Path | None = None    # 自前の検出の代わりに使う検出 CSV（``tracknet_train detect`` の出力など。
                                       # 列 frame, x_px, y_px, visible[, track_id]。時刻はコマの番号から付け直す）
     tracknet: Path | None = None      # 学習したモデル（``tracknet_train`` の model.pt）。あればこれで全コマを検出し
@@ -377,15 +384,24 @@ def one_per_frame(det: pd.DataFrame, keep: pd.Series | None = None) -> pd.DataFr
     return out.sort_values("frame", kind="stable").reset_index(drop=True)[det.columns]
 
 
-def shuttle_tracks(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: TrackFilter | None = None
+def shuttle_tracks(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: TrackFilter | None = None,
+                   pick: bool = False, onsets: list[tuple[float, float]] | None = None
                    ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """重なった軌道を含む検出から、シャトルらしい軌道だけを残し（``track_table``）、同じ時間に重なったものから
     選んで（``select_tracks``）1 コマ 1 点にする。
+
+    ``pick`` なら、点の数でなく「このコートのシャトルらしさ」で選ぶ（``track_pick.pick_tracks``。``onsets`` は打球音の候補）。
+    人・ラケット・隣のコートも軌道になる、学習していない検出（``detect_all``）で使う。
 
     Returns:
         (絞り込んだ検出, ``track_table`` の表。列 ``selected`` は選んだ軌道)
     """
     tab = track_table(det, camera, cfg, flt)
+    if pick:
+        from smash_speed.track_pick import pick_tracks, used_points
+
+        tab = pick_tracks(det, tab, camera, cfg, onsets)
+        return one_per_frame(det, used_points(det, tab)), tab
     tab["selected"] = select_tracks(tab, flt)
     return one_per_frame(det, det.track_id.isin(tab.track_id[tab.selected])), tab
 
@@ -649,6 +665,29 @@ def _fit_rally(det: pd.DataFrame, hits: list[Hit], groups: list[list[int]], g: i
                            max_rms_px=max_rms_frac * camera.width)
 
 
+def drill_shot_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, camera: Camera,
+                    players: pd.DataFrame | None = None, rally_gap_s: float = 3.0) -> list[Hit] | None:
+    """基礎打ちの見つけ方（``drill.drill_hits``。続いた打ち合いの並びごと選ぶ）で見つけた打球に、コートの上の打った側を付ける。
+
+    ``find_hits`` は 1 本ずつ決めるので、テンポの速い基礎打ちでは見落とし・見つけすぎが多い。打球音がない・並びを選ぶ手がかりが
+    足りないときは None（``find_hits`` の打球を使う）。
+    """
+    from smash_speed.drill import drill_rule_hits
+    from smash_speed.drill_pick import pick_drill_hits
+
+    if not onsets:
+        return None
+    size = (camera.width, camera.height)
+    hits = pick_drill_hits(det, fps, onsets, size, drill_rule_hits(det, fps, onsets, size))
+    if not hits:
+        return None
+    reach = None
+    if players is not None and len(players) and {"t", "side", "x0", "y0", "x1", "y1"} <= set(players.columns):
+        reach = player_reach(hits, det, players)
+    assign_sides(hits, det, camera, rally_gap_s, reach=reach)
+    return hits
+
+
 def _rally_shots(hs: list[Hit], fits: list[ShotFit], camera: Camera, phys: PhysicsParams, max_kmh: float,
                  max_rms_frac: float) -> list[Shot]:
     """1 ラリー分の当てはめ ``fits``（打球 ``hs`` と同じ順）を ``Shot`` の列にする。"""
@@ -665,6 +704,8 @@ def _rally_shots(hs: list[Hit], fits: list[ShotFit], camera: Camera, phys: Physi
             s.note = f"{why}・{s.note}"
             s.speed_kmh = s.speed_ci_low_kmh = s.speed_ci_high_kmh = s.confidence = None
             s.v0_x_mps = s.v0_y_mps = s.v0_z_mps = None
+        if s.speed_ci_high_kmh is not None:
+            s.speed_ci_high_kmh = min(s.speed_ci_high_kmh, max(max_kmh, s.speed_kmh))   # ありえない速さまでは広げない
         s.note = f"{h.method}・{s.note}" if s.note else h.method
         if s.confidence is None:
             s.confidence = round(h.confidence, 3)  # 初速の信頼区間がなければ、打球の見つけ方の信頼度
@@ -686,14 +727,14 @@ def recorded_at(meta: VideoMeta) -> str | None:
 
 
 def summarize(shots: list[Shot]) -> dict[str, Any]:
-    """種類ごとの本数・平均と最高の初速 [km/h]。"""
+    """種類ごとの本数・平均と最高の初速 [km/h]。``n_reliable`` は確かな初速の本数（0 なら、確かさの低いものだけで出した値）。"""
     out: dict[str, Any] = {}
     for k in SHOT_TYPES:
         mine = [s for s in shots if s.shot_type == k]
         if not mine:
             continue
-        v = [s.speed_kmh for s in mine if s.speed_kmh is not None]
-        out[k] = {"label": SHOT_TYPE_LABELS[k], "n": len(mine),
+        v = [s.speed_kmh for s in reliable(mine)]
+        out[k] = {"label": SHOT_TYPE_LABELS[k], "n": len(mine), "n_reliable": sum(is_reliable(s) for s in mine),
                   "mean_kmh": round(float(np.mean(v)), 1) if v else None,
                   "max_kmh": round(float(np.max(v)), 1) if v else None}
     return out
@@ -717,8 +758,9 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
 
     out = Path(o.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    camera, _ = load_calibration(o.calib)        # まちがいは、時間のかかる動画の読み込みの前に知らせる
     meta = probe(o.video, o.capture_fps, cfg)
-    camera, _ = load_calibration(o.calib)
+    check_video(meta, progress)
     camera = _camera_for_video(camera, meta)
     phys = PhysicsParams.from_config(cfg)
     lap("probe")
@@ -738,12 +780,13 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
         tracknet, det_path = None, o.detections
     if det_path is not None:
         det = load_detections(det_path, meta, o.start_s, o.end_s)
+        warn_if_slow(det, meta, progress)
     else:
         det = detect_all(meta, cfg, o.start_s, o.end_s, o.roi, o.n_tracks, exclusive=False, progress=progress)
     lap("shuttle_detect")
     tracks = None
     if o.filter_tracks:
-        det, tracks = shuttle_tracks(det, camera, cfg)
+        det, tracks = shuttle_tracks(det, camera, cfg, pick=det_path is None, onsets=onsets)
         progress(f"[進行] シャトルらしい軌道 {int(tracks.selected.sum())} / {len(tracks)} 本"
                  f"（重なりを除く前 {int(tracks.keep.sum())} 本）")
     else:
@@ -752,7 +795,8 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     n_vis = int(det.visible.sum())
     if n_vis < 5:
         raise AnalysisError("シャトルがほとんど見つかりませんでした。",
-                            ["コートとシャトルが写っている動画か、検出する範囲が正しいかを確かめてください。"])
+                            ["コートとシャトルが写っている動画か、検出する範囲が正しいかを確かめてください。"]
+                            + ([TRY_BASELINE_HINT] if tracknet is not None else []))
     progress(f"[進行] シャトルが見えたコマ {n_vis} / {len(det)}")
     lap("shuttle_tracks")
 
@@ -766,6 +810,15 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
         lap("players")
     hits = find_hits(det, meta.capture_fps, onsets, camera=camera, rally_gap_s=o.rally_gap_s,
                      players=players if o.hit_players else None)
+    from smash_speed.drill import drill_kind_for
+
+    drill_kind = drill_kind_for(o.video, out) if o.drill_hits == "auto" else None
+    used_drill_hits = False
+    if o.drill_hits == "on" or drill_kind is not None:
+        picked = drill_shot_hits(det, meta.capture_fps, onsets, camera, players if o.hit_players else None, o.rally_gap_s)
+        if picked is not None:
+            hits, used_drill_hits = picked, True
+            progress("[進行] 基礎打ちの動画なので、続いた打ち合いの並びから打球を選んだ")
     progress(f"[進行] 打球 {len(hits)} 本")
     lap("hits")
     workers = o.workers or max(1, min(16, (os.cpu_count() or 2) - 1))
@@ -778,11 +831,16 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     rallies = split_rallies(shots, det, RallyOptions(max_gap_s=o.rally_gap_s), cfg.get("court"))
     write_shots(out / SHOTS_FILE, shots)
     write_rallies(out / RALLIES_FILE, rallies)
+    moved = check_camera(meta, o.calib, o.start_s, o.end_s)
+    if moved is not None:
+        progress(f"[注意] {moved['text']}")
+    lap("camera")
 
     info = {
         "video": str(Path(o.video).resolve()), "calib": str(Path(o.calib).resolve()), **provisional_fields(o.calib),
         "capture_fps": o.capture_fps, "fps": meta.capture_fps, "width": meta.width, "height": meta.height,
-        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "recorded_at": recorded_at(meta),
+        "start_s": o.start_s, "end_s": o.end_s, "roi": o.roi, "video_warnings": meta.warnings, "recorded_at": recorded_at(meta),
+        "camera_moved": moved,
         "audio": str(Path(o.audio).resolve()) if o.audio else None,
         "detector": "tracknet" if tracknet is not None else ("file" if o.detections is not None else "baseline"),
         "detections": str(Path(det_path).resolve()) if det_path is not None else None,
@@ -795,6 +853,7 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
         "n_tracks": None if tracks is None else len(tracks),
         "n_tracks_kept": None if tracks is None else int(tracks.keep.sum()),
         "n_tracks_selected": None if tracks is None else int(tracks.selected.sum()),
+        "drill_hits": used_drill_hits, "drill_kind": drill_kind,
         "n_hits": len(hits), "n_rallies": len(rallies),
         "hit_methods": pd.Series([h.method for h in hits], dtype=object).value_counts().to_dict(),
         "by_type": summarize(shots), "elapsed_s": round(time.time() - t_start, 1),
@@ -930,6 +989,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--footwork", action="store_true",
                     help="ショットごとのフットワークと出来の目安も出す（footwork.csv。選手の位置も出す）")
     ap.add_argument("--no-hit-players", action="store_true", help="打球を見つけるのに選手の位置を使わない")
+    ap.add_argument("--drill-hits", choices=["auto", "on", "off"], default="auto",
+                    help="打球を基礎打ちの見つけ方で探す（auto：練習の種類が分かっている動画だけ）")
     ap.add_argument("--detections", type=Path, default=None,
                     help="自前の検出の代わりに使う検出 CSV（tracknet_train detect の detections.csv など）")
     ap.add_argument("--tracknet", type=Path, default=None, help="学習したモデル（model.pt）で全コマを検出して使う")
@@ -953,7 +1014,7 @@ def main(argv: list[str] | None = None) -> None:
     info = analyze_video(ShotListOptions(a.video, a.calib, a.out, a.capture_fps, a.start, a.end, audio=a.audio,
                                          use_audio=not a.no_audio, filter_tracks=not a.all_tracks,
                                          players=a.players, doubles=a.doubles, hitter_prior=not a.no_hitter_prior,
-                                         hit_players=not a.no_hit_players, footwork=a.footwork, detections=a.detections,
+                                         hit_players=not a.no_hit_players, drill_hits=a.drill_hits, footwork=a.footwork, detections=a.detections,
                                          tracknet=tracknet, tracknet_threshold=a.tracknet_threshold,
                                          tracknet_fallback=fallback, joint_fit=a.joint_fit,
                                          joint_options=JointOptions(estimate_vt=not a.no_estimate_vt),

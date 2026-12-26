@@ -108,23 +108,66 @@ def _split_tracklets(t: np.ndarray, max_gap_s: float) -> list[np.ndarray]:
 
 def _fit(t: np.ndarray, uv: np.ndarray, t_ref: float) -> np.ndarray:
     """``t - t_ref`` の多項式（4 点以上で 2 次、それより少なければ 1 次）の係数 (2, deg+1)。"""
-    deg = 2 if len(t) >= 4 else 1
-    return np.array([np.polyfit(t - t_ref, uv[:, j], deg) for j in range(2)])
+    n = len(t)
+    deg = 2 if n >= 4 else 1
+    b = _time_basis(t, t_ref)
+    if b is None:   # 同じ時刻の点が多く、式が 1 つに決まらない
+        return np.array([np.polyfit(t - t_ref, uv[:, j], deg) for j in range(2)])
+    m, s, s11, beta, gamma, p2, s22 = b
+    c0, c1 = uv.sum(axis=0) / n, s @ uv / s11
+    if deg == 1:
+        return np.stack([c1, c0 - c1 * m], axis=1)
+    c2 = p2 @ uv / s22
+    # c0 + c1·s + c2·(s² - beta·s - gamma)、s = x - m を、x のべきに直す
+    d1 = c1 - c2 * beta
+    return np.stack([c2, d1 - 2.0 * c2 * m, c0 - c2 * gamma - d1 * m + c2 * m * m], axis=1)
+
+
+def _time_basis(t: np.ndarray, t_ref: float) -> tuple | None:
+    """``_fit`` の直交する多項式：1、``s``、``p2 = s² - beta·s - gamma``（``s = t - t_ref - m``、``m`` は平均）と、それぞれの 2 乗和。
+
+    点は 3〜30 個ほどで何万回も呼ばれるので、汎用の最小二乗（``np.polyfit``）の代わりに使う（答えは丸めの誤差の範囲で同じ）。
+    4 点より少なければ 1 次までで、``p2`` は None。式が 1 つに決まらなければ None。
+    """
+    n = len(t)
+    x = t - t_ref
+    m = float(x.sum()) / n
+    s = x - m
+    ss = s * s
+    s11 = float(ss.sum())
+    if not s11 > 1e-12:
+        return None
+    if n < 4:
+        return m, s, s11, 0.0, 0.0, None, 0.0
+    beta, gamma = float(ss @ s) / s11, s11 / n
+    p2 = ss - beta * s - gamma
+    s22 = float(p2 @ p2)
+    if not s22 > 1e-10 * s11 * s11:
+        return None
+    return m, s, s11, beta, gamma, p2, s22
 
 
 def _pos(c: np.ndarray, dt: float | np.ndarray) -> np.ndarray:
-    return np.stack([np.polyval(cj, dt) for cj in c], axis=-1)
+    dt = np.asarray(dt, float)[..., None]
+    y = c[:, 0]
+    for j in range(1, c.shape[1]):
+        y = y * dt + c[:, j]
+    return y
 
 
 def _vel(c: np.ndarray, dt: float) -> np.ndarray:
-    return np.array([np.polyval(np.polyder(cj), dt) for cj in c])
+    return c[:, 0].copy() if c.shape[1] == 2 else 2.0 * c[:, 0] * dt + c[:, 1]
 
 
 def _vel_sigma(t: np.ndarray, t_eval: float, noise_px: float) -> float:
     """``_fit`` で求めた速度の、``t_eval`` での標準偏差 [px/s]（位置の誤差 ``noise_px`` の白色雑音として）。"""
+    b = _time_basis(t, t_eval)
+    if b is not None:
+        m, _, s11, beta, _, p2, s22 = b
+        var = 1.0 / s11 + (0.0 if p2 is None else (2.0 * m + beta) ** 2 / s22)   # 時刻 t_eval（s = -m）での p2 の傾きは -(2m + beta)
+        return float(noise_px * np.sqrt(var))
     deg = 2 if len(t) >= 4 else 1
-    s = t - t_eval
-    A = np.vander(s, deg + 1, increasing=True)
+    A = np.vander(t - t_eval, deg + 1, increasing=True)
     cov = np.linalg.pinv(A.T @ A)
     return float(noise_px * np.sqrt(max(cov[1, 1], 0.0)))
 
@@ -282,7 +325,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               rally_gap_s: float = 3.0, min_lag_pairs: int = 3, lag_tol_s: float = 0.03, weak_scale: float = 0.8,
               audio_before_start: bool = True,
               players: pd.DataFrame | None = None, max_reach: float = 0.8, reach_window_s: float = 0.1,
-              same_side_s: float = 0.6, same_reach_s: float = 0.3, rally_both_sides: bool = True, **break_kw) -> list[Hit]:
+              same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -312,6 +355,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         same_reach_s: 片方の側の選手だけが届く所に続けて出た 2 本の間がこれより短ければ、同じ打球として
             確かでない方を捨てる [s]（相手の打球なら、シャトルがネットを越えるのに最短でもこれくらいかかる。
             選手の近くの別の物の軌道で届く側を間違えることがあるので、``same_side_s`` より短くする）
+        unseen_score: 片方の側の選手しか枠がないとき（打つ所が画面の外・追跡の見落とし）は、打球音とそろった軌道の変化が
+            これ以上の打球を、``max_reach`` より離れていても残す（枠のない側の人が打ったかもしれない）
+        far_score: 両側の枠があっても、打球音とそろった軌道の変化がこれ以上の打球は残す（選手の追跡の方が別の人・別の場所を
+            指していることがある）
         rally_both_sides: 偽なら、軌道の変化のない打球音は、前後どちらかにシャトルが見えていれば打球にする
             （基礎打ちの、続いた打ち合いの最初と最後の打球は、片側にシャトルが見えない）
         **break_kw: ``track_breaks`` に渡す
@@ -399,9 +446,11 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     if (players is not None and det is not None and len(players)
             and {"t", "side", "x0", "y0", "x1", "y1"} <= set(players.columns)):
         # 打った時刻にシャトルがどちらの選手にも届かない所にあれば打球ではない（飛んでいる途中の向きの変化・
-        # 隣のコートのシャトルなど）。シャトルが見えていなければ決められないので残す
+        # 隣のコートのシャトルなど）。シャトルが見えていなければ決められないので残す。打球音とそろったはっきりした向きの変化は、
+        # 選手の枠の方が欠けている・違う人を追っていることがあるので残す
         reach = player_reach(hits, det, players, reach_window_s)
-        keep = [i for i, r in enumerate(reach) if not r or min(r.values()) <= max_reach]
+        keep = [i for i, (h, r) in enumerate(zip(hits, reach)) if not r or min(r.values()) <= max_reach
+                or (h.method == "audio+track" and h.score >= (unseen_score if len(r) < 2 else far_score))]
         hits, reach = [hits[i] for i in keep], [reach[i] for i in keep]
         if same_side_s > 0:
             # 同じ選手だけが届く所に続けて出た 2 本は同じ打球（交互の決まりで側を割り振る前に除く）

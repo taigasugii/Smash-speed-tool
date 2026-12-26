@@ -23,9 +23,9 @@ ROOT = Path(__file__).resolve().parents[2]
 CAMERA = "corner_low"
 N_SESSIONS, N_RALLIES = 3, 5
 SEED = 0
-# 作った時点の値（再現率 0.586・適合率 0.439・打った側 0.867。3 本の動画・15 ラリー）から、たまたまの数本の違いでは
+# N5 で軌道の選び方を直した時点の値（再現率 0.781・適合率 0.637・打った側 0.890。3 本の動画・15 ラリー。前は 0.594・0.463・0.868）から、たまたまの数本の違いでは
 # 落ちないように余裕をとった基準
-MIN = {"recall": 0.50, "precision": 0.37, "side_accuracy": 0.78}
+MIN = {"recall": 0.69, "precision": 0.55, "side_accuracy": 0.80}
 
 
 def run(ctx: dict[str, Any] | None = None) -> dict[str, Any]:

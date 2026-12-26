@@ -22,24 +22,32 @@ App.views.calib = {
 
   async render(el, opts = {}) {
     if (!requireVideo(el)) return;
+    if (App.calib && App.calib.error) toast(App.calib.error, "bad");
     if (!App.landmarks) App.landmarks = await api.get("/api/landmarks");
     this.el = el;
+    this.video = App.meta.path;
     const st = App.state;
     this.view = st.calib_view || (App.calib && App.calib.view) || null;
     this.points = { ...(st.draft_points || {}) };
     this.skipped = new Set(st.draft_skipped || []);
     this.auto = { ...(st.draft_auto || {}) };   // 自動で置いた点（名前 → "snapped"）
+    this.hints = st.draft_hints || null;        // 点のほかの手がかり（仮の合わせのネットの帯の点・主点）
     this.autoSkipped = new Set();
     this.solved = null;
     this.extra = false;
     if (opts.step) return this.step(opts.step);
+    const pv = await api.get("/api/calib/provisional");
+    this.prov = (pv.ok && pv.provisional) || null;   // モデルが作った「仮の合わせ」
     if (App.calib && !App.calib.error && !opts.fresh) return this.summary();
+    // 人の合わせがまだなければ、仮の合わせを見せて「使う・直す・自分で合わせる」を選んでもらう
+    if (this.prov && !opts.fresh && !Object.keys(this.points).length) return this.provisionalStep();
     return this.step(this.view ? (Object.keys(this.points).length ? "points" : "points") : "view");
   },
 
   leave() { this.unbindKeys(); this.saveDraft(); },
   unbindKeys() { if (this.keyh) { window.removeEventListener("keydown", this.keyh); this.keyh = null; } },
-  saveDraft() { if (this.points) App.save({ draft_points: this.points, draft_skipped: [...this.skipped], draft_auto: this.auto, calib_view: this.view }); },
+  // 別の動画を開いた後にこの画面を離れるときは、前の動画の途中を今の動画に書かない
+  saveDraft() { if (this.points && App.meta && App.meta.path === this.video) App.save({ draft_points: this.points, draft_skipped: [...this.skipped], draft_auto: this.auto, draft_hints: this.hints, calib_view: this.view }); },
 
   header(active) {
     const steps = [["view", "カメラの位置"], ["points", "点をクリック"], ["check", "確認して保存"]];
@@ -61,27 +69,159 @@ App.views.calib = {
     if (name === "check") return this.checkStep();
   },
 
+  // ---------------- 人を消した画像 ----------------
+  /**
+   * 「人を消した画像」と「今のコマ」を切り替えるボタン。前後 1 分を重ねて作るので、選手に隠れたラインや角も見える。
+   * 作った画像は this.bg に残し、近くのコマなら手順を移っても使い回す。コマを動かすと、ふつうのコマに戻る。
+   */
+  addBackground(left, fv, tl) {
+    const row = h(`<div class="row" id="bgrow" style="margin:8px 2px"><button class="btn sm" id="bg"></button><span class="muted small" id="bgmsg" style="flex:1;min-width:180px"></span></div>`);
+    left.appendChild(row);
+    const btn = $("#bg", row), msg = $("#bgmsg", row);
+    const paint = (on) => {
+      btn.disabled = false;
+      btn.textContent = on ? "今のコマに戻す" : "人を消した画像で見る";
+      msg.textContent = on ? `前後 1 分のコマ ${this.bg.n} 枚を重ねた画像です。あまり動かなかった人は、うすく残ることがあります。`
+        : "選手でラインが隠れているときに使います（作るのに 10〜30 秒）。";
+    };
+    fv.opt.onStill = paint;
+    paint(false);
+    btn.onclick = async () => {
+      if (fv.still) return fv.setStill(null);
+      const same = this.bg && this.bg.video === App.meta.path && Math.abs(this.bg.time - tl.t) <= 20;
+      if (!same) {
+        if (tl.playing) tl.togglePlay();
+        btn.disabled = true; btn.textContent = "作っています…"; msg.textContent = "前後 1 分のコマを重ねています（10〜30 秒）。";
+        const at = tl.index, r = await api.post("/api/calib/background", { frame: at });
+        if (!row.isConnected) return;
+        if (!r.ok) { paint(false); msg.textContent = r.error; return; }
+        const img = new Image();
+        const loaded = await new Promise((res) => {
+          img.onload = () => res(true); img.onerror = () => res(false);
+          img.src = `/api/calib/background_image?id=${encodeURIComponent(r.id)}&w=2560`;
+        });
+        if (!row.isConnected) return;
+        if (!loaded) { paint(false); msg.textContent = "画像を読み込めませんでした。もう一度押してください。"; return; }
+        this.bg = { id: r.id, time: r.time, n: r.n, video: App.meta.path, img };
+        if (tl.index !== at) return paint(false);   // 作っている間にコマを動かした
+      }
+      fv.setStill(this.bg.img);
+    };
+  },
+
+  // ---------------- 仮の合わせを確かめる画面 ----------------
+  /** 仮の合わせのカメラの位置から、手順 ① の答え（打つ人は左の半面）を作る。 */
+  viewFromCamera([x, y]) {
+    const edge = Math.abs(y) / 3.05 > Math.abs(x) / 6.7 ? (y < 0 ? "bottom" : "top") : (x < 0 ? "left" : "right");
+    return { edge, hitter: "left", theta: Court.thetaFrom(edge, "left"), camXY: [x, y] };
+  },
+
+  provisionalStep() {
+    const p = this.prov;
+    this.unbindKeys();
+    this.el.innerHTML = "";
+    this.offerReuse();
+    const ws = h(`<div class="workspace"><div class="left"></div><div class="side stack"></div></div>`);
+    this.el.appendChild(ws);
+    const left = $(".left", ws), side = $(".side", ws);
+    const fv = new FrameView(left, {
+      width: 2560, loupe: false,
+      draw: (ctx, f) => {
+        drawCourtOverlay(ctx, f, p.overlay, 0.95);
+        for (const q of Object.values(p.points)) drawMarker(ctx, f, q[0], q[1], "#06b6d4");
+      },
+    });
+    const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), keys: false });
+    this.addBackground(left, fv, tl);
+    side.appendChild(h(`<div class="card" id="prov"><h2>プログラムが作った「仮の合わせ」があります</h2>
+      <p class="desc">動画の上に、仮の合わせのコート（黄色）とネット（ピンク）を重ねています。<b>黄色い線が、実際のコートのラインに重なっていますか？</b>
+        選手でラインが隠れているときは、下の時間軸で動かすか、「人を消した画像で見る」を押してください。</p>
+      <div class="stack" style="margin-top:12px">
+        <button class="btn primary block" id="accept">重なっている → この合わせを使う</button>
+        <button class="btn block" id="adjust">少しずれている → 点を直す</button>
+        <button class="btn ghost block" id="scratch">使わずに、自分で合わせる</button></div>
+      <p class="muted small" style="margin:12px 0 0">「この合わせを使う」を押すまでは、仮のままです。押すと、あなたが確かめたコート合わせとして保存します。</p></div>`));
+    side.appendChild(h(`<div class="card" style="padding:12px"><b>仮の合わせの中身</b>
+      <p class="muted small" style="margin:6px 0 0">使った点 ${p.n_points} 個（水色の印）・点のずれの平均 ${fmt(p.rmse_px, 1)} px</p>
+      ${p.note ? `<details class="adv"><summary>作ったときのメモ</summary><p class="muted small">${esc(p.note)}</p></details>` : ""}</div>`));
+    $("#accept", side).onclick = () => this.acceptProvisional();
+    $("#adjust", side).onclick = () => {
+      if (!this.view) this.view = this.viewFromCamera(p.camera_center);
+      this.points = { ...p.points }; this.auto = {}; this.skipped = new Set(); this.history = [];
+      this.hints = { ...p.hints, from: "provisional", time: p.time };
+      this.saveDraft(); this.step("check");
+    };
+    $("#scratch", side).onclick = () => {
+      this.points = {}; this.auto = {}; this.skipped = new Set(); this.hints = null;
+      this.step(this.view ? "points" : "view");
+    };
+    tl.seek(p.time != null ? p.time : App.state.start != null ? +App.state.start : 0);
+  },
+
+  // ---------------- 同じカメラ位置で撮った、ほかの動画の合わせ ----------------
+  /** ほかの動画の合わせのうち、この動画のラインに重なるものがあれば、画面の上に出す（三脚を動かさずに何本も撮ったとき）。 */
+  async offerReuse() {
+    const box = h(`<div id="reuse"></div>`), video = App.meta.path;
+    this.el.prepend(box);
+    if (this.reuse === undefined || this.reuseVideo !== video) {
+      box.appendChild(h(`<div class="callout" style="margin-bottom:14px">前に合わせた動画に、同じカメラ位置のものがないか調べています…（下の操作は、そのまま進めてかまいません）</div>`));
+      const r = await api.post("/api/calib/reusable", { frame: nearestFrame(App.state.start ?? 0) });
+      if (!App.meta || App.meta.path !== video) return;
+      this.reuse = (r.ok && r.found) || null; this.reuseVideo = video;
+      box.innerHTML = "";
+    }
+    const f = this.reuse;
+    if (!f || !box.isConnected) return;
+    const c = h(`<div class="card" style="margin-bottom:14px"><h2>「${esc(f.name)}」と同じカメラ位置のようです</h2>
+      <p class="desc">その動画のコート合わせを、この動画でも使えます（${f.by === "background" ? "背景がぴったり重なりました" : `${f.lines} 本のラインが重なりました`}${f.off_px > 1.5 ? "。カメラが少しだけ動いたかもしれないので、よく見てください" : ""}）。次の画面で、線が重なっているかを確かめてから保存してください。</p>
+      <button class="btn primary" id="doreuse">この合わせを重ねて確かめる →</button></div>`);
+    $("#doreuse", c).onclick = () => {
+      this.points = { ...f.points }; this.auto = {}; this.skipped = new Set(); this.history = [];
+      this.hints = Object.keys(f.hints || {}).length ? { ...f.hints } : null;
+      this.view = f.view || this.view;
+      this.saveDraft(); this.step("check");
+    };
+    box.appendChild(c);
+  },
+
+  async acceptProvisional() {
+    let r = await api.post("/api/calib/accept_provisional", {});
+    if (!r.ok && r.exists) {
+      if (!confirm("この動画には、保存したコート合わせがもうあります。\n仮の合わせで置きかえますか？（前のコート合わせは消えます）")) return;
+      r = await api.post("/api/calib/accept_provisional", { overwrite: true });
+    }
+    if (!r.ok) return toast(r.error, "bad");
+    App.calib = r.calib;
+    Object.assign(App.state, { calib: r.path, draft_points: {}, draft_auto: {}, draft_hints: null });
+    this.points = {}; this.auto = {}; this.hints = null;
+    if (!this.view) this.view = this.viewFromCamera(r.calib.camera_center);
+    toast("コート合わせを保存しました", "ok");
+    calibDone("home");
+  },
+
   // ---------------- 保存済みのときの画面 ----------------
   summary() {
     const c = App.calib;
     const k = rmseScale();
     const bad = c.rmse_px >= 8 * k || c.n_points < 6;
     const q = bad ? ["bad", "要確認"] : c.rmse_px < 3 * k ? ["ok", "良好"] : ["warn", "まずまず"];
-    const reasons = (c.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
+    const reasons = calibWarnList(c.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
     this.el.appendChild(h(`<div class="card"><h2>${bad ? "保存済みのコート合わせに問題がありそうです" : "このカメラ位置のコート合わせは済んでいます"}</h2>
       <p class="desc">${bad ? "点が少ないか、クリックした位置とコートの形が合っていません。このまま解析すると速度が大きくずれるので、<b>最初からやり直す</b>のがおすすめです。" : "カメラを動かしていなければ、このまま使えます。"}</p>
-      <div class="quality"><span class="big">${fmt(c.rmse_px, 1)} px</span><span class="badge ${q[0]}">${q[1]}</span><span class="muted">${c.n_points} 点を使用${(c.excluded || []).length ? `（${c.excluded.length} 点は合わないため除外）` : ""}・ファイル：${esc(App.state.calib)}</span></div>
+      <div class="quality"><span class="big">${fmt(c.rmse_px, 1)} px</span><span class="badge ${q[0]}">${q[1]}</span><span class="muted">${c.n_points} 点を使用${(c.excluded || []).length ? `（${c.excluded.length} 点は合わないため除外）` : ""}・ファイル：<span title="${esc(App.state.calib)}">${esc((App.state.calib || "").split(/[\\/]/).pop())}</span></span></div>
       ${reasons ? `<ul class="muted small" style="margin:10px 0 0">${reasons}</ul>` : ""}
       <div class="row" style="margin-top:14px">
         <button class="btn ${bad ? "" : "primary"}" id="use">このまま使う（次へ）</button>
         <button class="btn" id="check">重ねて確認する</button>
         <button class="btn" id="edit">点を直す</button>
         <button class="btn ${bad ? "primary" : ""}" id="redo">最初からやり直す</button>
+        ${this.prov ? `<button class="btn ghost" id="seeprov">仮の合わせを見る</button>` : ""}
         <button class="btn ghost" id="load">別のファイルを読み込む…</button></div></div>`));
-    $("#use", this.el).onclick = () => go("plane");
-    $("#check", this.el).onclick = () => { this.points = { ...c.points }; this.step("check"); };
-    $("#edit", this.el).onclick = () => { this.points = { ...c.points }; this.step(this.view ? "points" : "view"); };
-    $("#redo", this.el).onclick = () => { this.points = {}; this.skipped = new Set(); this.auto = {}; this.step("view"); };
+    if (this.prov) $("#seeprov", this.el).onclick = () => this.provisionalStep();
+    $("#use", this.el).onclick = () => calibDone();
+    $("#check", this.el).onclick = () => { this.points = { ...c.points }; this.hints = c.hints || null; this.step("check"); };
+    $("#edit", this.el).onclick = () => { this.points = { ...c.points }; this.hints = c.hints || null; this.step(this.view ? "points" : "view"); };
+    $("#redo", this.el).onclick = () => { this.points = {}; this.hints = null; this.skipped = new Set(); this.auto = {}; this.step("view"); };
     $("#load", this.el).onclick = async () => {
       const p = await pickPath("file", { label: "キャリブレーション", pattern: "*.json" });
       if (!p) return;
@@ -93,20 +233,21 @@ App.views.calib = {
 
   // ---------------- ① カメラの位置 ----------------
   viewStep() {
+    if (!Object.keys(this.points).length) this.offerReuse();
     this.el.appendChild(this.header("view"));
     const v = this.view || {};
     let edge = v.edge || null, hitter = v.hitter || null, camXY = v.camXY || null;
     const L = 6.7, Wd = 3.05, S = 34, M = 3.2;           // 図の縮尺 [px/m] と余白 [m]
     const Wpx = (2 * L + 2 * M) * S, Hpx = (2 * Wd + 2 * M) * S;
     const X = (x) => (x + L + M) * S, Y = (y) => (Wd + M - y) * S;
-    const card = h(`<div class="grid2" style="grid-template-columns: 1.25fr 1fr">
+    const card = h(`<div class="grid2 wide-left">
       <div class="card"><h2>カメラと打つ人の位置を教えてください</h2>
         <p class="desc">上から見たコートの図です。<b>① カメラを置いた場所</b>をコートの外側でクリックし、<b>② スマッシュを打つ人がいる半面</b>をクリックしてください。</p>
         <div id="pick"></div>
         <div class="row" style="margin-top:8px" id="ans"></div></div>
       <div class="card"><h2>動画の様子（参考）</h2><p class="desc">この映像と見比べて選んでください。</p><img id="thumb" style="width:100%;border-radius:8px"></div></div>`);
     this.el.appendChild(card);
-    $("#thumb", card).src = `/api/frame?i=${nearestFrame(App.state.start ?? 0)}&w=960`;
+    $("#thumb", card).src = frameUrl(nearestFrame(App.state.start ?? 0), 960);
     const draw = () => {
       let s = `<svg class="court-pick" viewBox="0 0 ${Wpx} ${Hpx}" xmlns="http://www.w3.org/2000/svg">
         <rect class="zone" x="0" y="0" width="${Wpx}" height="${Hpx}" data-z="out" fill="#f8fafc"/>
@@ -170,7 +311,7 @@ App.views.calib = {
   async solve() {
     const n = Object.keys(this.points).length;
     if (n < 5) { this.solved = null; return; }
-    const r = await api.post("/api/calib/solve", { points: this.points });
+    const r = await api.post("/api/calib/solve", { points: this.points, hints: this.hints });
     this.solved = r.ok ? r : null;
     this.autoSkipped = new Set();
     if (this.solved && n >= 6) {
@@ -250,7 +391,8 @@ App.views.calib = {
     this.fv = fv;
     const tl = new Timeline(left, { onSeek: (t, i) => { this.frameIdx = i; fv.show(i); }, keys: false });
     this.tl = tl;
-    left.appendChild(h(`<p class="muted small" style="margin:8px 2px">選手でラインが隠れているときは、下の時間軸で見やすいコマに動かしてください。
+    this.addBackground(left, fv, tl);
+    left.appendChild(h(`<p class="muted small" style="margin:8px 2px">選手でラインが隠れているときは、時間軸で見やすいコマに動かすか、「人を消した画像で見る」を押してください。
       拡大：マウスホイール　移動：右ドラッグ（またはスペース＋ドラッグ）　ルーペで角をよく見てクリック</p>`));
 
     const warn = h(`<div></div>`);
@@ -330,7 +472,7 @@ App.views.calib = {
     window.addEventListener("keydown", this.keyh);
     this.solve().then(refresh);
     // 候補を見ているときは、候補を出したコマを見せる（ほかのコマでは選手の位置などが違う）
-    tl.seek(this.proposals && this.propTime != null ? this.propTime : App.state.start != null ? +App.state.start : 0);
+    tl.seek(this.proposals && this.propTime != null ? this.propTime : this.hints && this.hints.time != null ? this.hints.time : App.state.start != null ? +App.state.start : 0);
   },
 
   /** クリックなしで候補を出す（1〜2 分。進み具合は下の処理の欄に出る）。 */
@@ -338,7 +480,7 @@ App.views.calib = {
     const frame = this.frameIdx ?? nearestFrame(App.state.start ?? 0);
     const started = await Task.start("propose_calib", { frame, view: this.view }, async (okk) => {
       this.proposing = false;
-      if (!okk) { toast("候補を出せませんでした（下のログを見てください）", "bad"); if (this.fv && this.fv.el.isConnected) refresh(); return; }
+      if (!okk) { toast("候補を出せませんでした（理由は画面の下に出ています）", "bad"); if (this.fv && this.fv.el.isConnected) refresh(); return; }
       const r = await api.get("/api/calib/proposals");
       const list = (r.ok && r.proposals) || [];
       if (!list.length) {
@@ -368,6 +510,7 @@ App.views.calib = {
     $("#use", card).onclick = () => {
       const p = this.proposals[this.propSel];
       this.points = { ...p.points };
+      this.hints = null;
       this.auto = Object.fromEntries(Object.keys(p.points).map((n) => [n, "snapped"]));
       this.skipped = new Set(); this.unconfirmed = []; this.history = [];
       this.proposals = null;
@@ -394,7 +537,7 @@ App.views.calib = {
       btn = ["snap4", "もう一度自動で合わせる", ""];
     } else if (floor.length >= 4) {
       body = `<b>残りの点を自動で合わせられます</b>
-        <p class="muted small" style="margin:6px 0">クリックした ${floor.length} 点をもとに、映っているコートのラインを探して、ほかの点を自動で置きます（10 秒ほど）。選手でラインが隠れていないコマで押してください。</p>`;
+        <p class="muted small" style="margin:6px 0">クリックした ${floor.length} 点をもとに、映っているコートのラインを探して、ほかの点を自動で置きます（10 秒ほど）。選手でラインが隠れていないコマか、「人を消した画像」で押してください。</p>`;
       btn = ["snap4", "残りの点を自動で合わせる", "primary"];
     } else if (corners.length >= 1) {
       const n = corners[corners.length - 1];
@@ -422,14 +565,15 @@ App.views.calib = {
     $("#snap", card).onclick = async (e) => {
       e.target.disabled = true; e.target.textContent = "ラインを探しています…";
       const frame = this.frameIdx ?? nearestFrame(App.state.start ?? 0);
+      const background = this.fv.still && this.bg ? this.bg.id : null;   // 人を消した画像を見ていたら、その画像で合わせる
       let clicks, r;
       if (btn[0] === "snap1") {
         const n = corners[corners.length - 1];
         clicks = { [n]: this.points[n] };
-        r = await api.post("/api/calib/oneclick", { name: n, point: this.points[n], frame, view: this.view });
+        r = await api.post("/api/calib/oneclick", { name: n, point: this.points[n], frame, background, view: this.view });
       } else {
         clicks = { ...this.points };   // 2 回目からは、前に吸い付けた点も手がかりに使う（クリックより正確）
-        r = await api.post("/api/calib/snap", { points: clicks, frame });
+        r = await api.post("/api/calib/snap", { points: clicks, frame, background });
       }
       if (!r.ok) { toast(r.error, "bad"); refresh(); return; }
       // 前に自動で置いた点は消して置き直す。測れた点（2 本のラインとも見つかった交点）だけを使い、
@@ -494,7 +638,7 @@ App.views.calib = {
   // ---------------- ③ 確認して保存 ----------------
   async checkStep() {
     this.el.appendChild(this.header("check"));
-    const r = await api.post("/api/calib/solve", { points: this.points, k1: !!App.state.calib_k1 });
+    const r = await api.post("/api/calib/solve", { points: this.points, k1: !!App.state.calib_k1, hints: this.hints });
     if (!r.ok) { this.el.appendChild(h(`<div class="callout bad">${esc(r.error)}</div>`)); return; }
     const ws = h(`<div class="workspace"><div class="left"></div><div class="side stack"></div></div>`);
     this.el.appendChild(ws);
@@ -508,6 +652,7 @@ App.views.calib = {
       },
     });
     const tl = new Timeline(left, { onSeek: (t, i) => fv.show(i), keys: false });
+    this.addBackground(left, fv, tl);
     const k = rmseScale();
     const q = r.rmse < 3 * k ? ["ok", "良好です"] : r.rmse < 8 * k ? ["warn", "使えますが、赤い点を直すとよくなります"] : ["bad", "ずれが大きいです。赤い点を直してください"];
     if (r.rmse > 20) side.appendChild(h(`<div class="callout bad"><b>このままでは使えません。</b>いくつかの点が、名前と違う場所をクリックしているようです（例：ネットポストの「上端」と「根元」、手前と奥の取り違え）。下の一覧の上から順に、ずれの大きい点を「直す」で確認してください。</div>`));
@@ -527,7 +672,7 @@ App.views.calib = {
       $(".pointlist", list).appendChild(row);
     }
     side.appendChild(list);
-    for (const w of r.warnings.filter((w) => !w.includes("再投影誤差") && !w.includes("推定から外しました"))) side.appendChild(h(`<div class="callout warn">${esc(w)}</div>`));
+    for (const w of r.warnings.filter((w) => !w.includes("再投影誤差") && !w.includes("推定から外しました"))) side.appendChild(h(`<div class="callout warn">${esc(calibWarnText(w))}</div>`));
     const save = h(`<div class="card"><div class="stack"></div>
       <label class="row small" style="margin-top:8px"><input type="checkbox" id="k1"> レンズのゆがみも補正する（超広角で撮った場合）</label>
       <div class="row" style="margin-top:12px"><button class="btn" id="back">← 点を直す</button><button class="btn primary" id="save" style="flex:1">保存して次へ →</button></div></div>`);
@@ -541,12 +686,14 @@ App.views.calib = {
 「点ごとのずれ」の上の方（赤）の点を直すことをおすすめします。
 
 それでも保存しますか？`)) return;
-      const res = await api.post("/api/calib/save", { points: this.points, k1: k1.checked, time: tl.t, view: this.view, path: App.state.calib });
+      if (this.hints && this.hints.from === "provisional" && App.calib
+        && !confirm("この動画には、保存したコート合わせがもうあります。\n直した合わせで置きかえますか？（前のコート合わせは消えます）")) return;
+      const res = await api.post("/api/calib/save", { points: this.points, k1: k1.checked, time: tl.t, view: this.view, path: App.state.calib, hints: this.hints });
       if (!res.ok) return toast(res.error, "bad");
-      App.calib = res.calib; App.state.calib = res.path; App.state.draft_points = {}; this.points = {}; this.auto = {}; App.save({ draft_auto: {} });
+      App.calib = res.calib; App.state.calib = res.path; App.state.draft_points = {}; this.points = {}; this.auto = {}; this.hints = null; App.save({ draft_auto: {}, draft_hints: null });
       toast("コートの合わせ込みを保存しました", "ok");
-      go("plane");
+      calibDone();
     };
-    tl.seek(App.state.start != null ? +App.state.start : 0);
+    tl.seek(this.hints && this.hints.time != null ? this.hints.time : App.state.start != null ? +App.state.start : 0);
   },
 };

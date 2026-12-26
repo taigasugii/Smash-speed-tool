@@ -68,7 +68,7 @@ def _slow_noise(n: int, fps: float, tau_s: float, rng: np.random.Generator) -> n
 def observe_players(t: np.ndarray, feet: dict[str, np.ndarray], camera: Camera, rng: np.random.Generator,
                     jitter: float = 0.005, outlier_rate: float = 0.05, outlier: float = 0.04,
                     drift: float = 0.01, swing: float = 0.12, height_m: float = 1.75,
-                    lift: dict[str, np.ndarray] | None = None) -> pd.DataFrame:
+                    lift: dict[str, np.ndarray] | None = None, height_noise: float = 0.0) -> pd.DataFrame:
     """足元の軌跡（側 → (n, 2)）を写した ``players.csv`` の形。揺れの大きさは枠の高さに対する割合。
 
     ``lift``（側 → (n,) [m]）があれば、そのコマは足が床からその高さだけ浮いている（スプリットステップ・ジャンプ。
@@ -77,6 +77,10 @@ def observe_players(t: np.ndarray, feet: dict[str, np.ndarray], camera: Camera, 
     揺れは 4 つ：コマごとの小さな揺れ（``jitter``）、ときどき大きく外れるコマ（``outlier``）、
     0.2 秒ほど続くゆっくりした揺れ（``drift``。足の開き・体の傾き）、止まって打つたびに枠が横へ広がる分
     （``swing``。腕とラケットを伸ばすと、枠の下の辺の中央が 0.35 秒ほど横へずれる）。
+
+    ``height_noise`` は枠の上の辺だけのコマごとの揺れ（枠の高さに対する割合の標準偏差）。実動画の枠の高さは
+    コマごとに 0.9〜1.8% 揺れる（頭の向き・腕の上げ下げ）が、上の 4 つは足元と頭を同じだけ動かすので高さは変わらない。
+    既定の 0 では乱数を引かず、前と同じ結果になる。
     """
     rows = []
     fps = 1.0 / float(np.median(np.diff(t)))
@@ -100,8 +104,11 @@ def observe_players(t: np.ndarray, feet: dict[str, np.ndarray], camera: Camera, 
         uv = foot + noise
         X = floor_point(camera, uv)
         w = 0.4 * h
+        top = uv[:, 1] - h
+        if height_noise > 0:
+            top = top + rng.normal(0, height_noise, n) * h
         rows.append(pd.DataFrame({
             "frame": np.arange(n), "t": t, "side": side, "player": 0, "x": X[:, 0], "y": X[:, 1],
-            "u": uv[:, 0], "v": uv[:, 1], "x0": uv[:, 0] - w / 2, "y0": uv[:, 1] - h, "x1": uv[:, 0] + w / 2,
+            "u": uv[:, 0], "v": uv[:, 1], "x0": uv[:, 0] - w / 2, "y0": top,"x1": uv[:, 0] + w / 2,
             "y1": uv[:, 1], "score": 0.9, "interpolated": False, "airborne": False}))
     return pd.concat(rows, ignore_index=True).sort_values(["frame", "side"]).reset_index(drop=True)

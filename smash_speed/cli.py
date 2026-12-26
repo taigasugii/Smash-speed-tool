@@ -52,7 +52,7 @@ def cmd_calibrate(a: argparse.Namespace, cfg: dict) -> int:
         if res is None:
             print("中止しました")
             return 1
-    save_calibration(res, a.out, video=str(a.video), frame_time_s=a.time)
+    save_calibration(res, a.out, video=str(a.video), frame_time_s=a.time, time_scale=meta.time_scale)
     print(f"保存しました: {a.out}  RMSE {res.rmse_px:.2f} px  f = {res.camera.f:.0f} px  "
           f"カメラ位置 {res.camera.center.round(2)} m")
     for n, e in zip(res.names, res.errors_px):
@@ -209,7 +209,7 @@ def cmd_analyze(a: argparse.Namespace, cfg: dict) -> int:
         audio_path=Path(a.audio) if a.audio else None, ci_method=a.ci, overlay=not a.no_overlay,
         force=a.force, name=a.name, roi=[float(v) for v in a.roi.split(",")] if a.roi else None,
     )
-    row = analyze(o, cfg)
+    row = analyze(o, cfg, progress=lambda m: print(m, flush=True))
     lo, hi = row["speed_initial_ci_low_kmh"], row["speed_initial_ci_high_kmh"]
     print(f"\n初速      {row['speed_initial_kmh']:.1f} km/h（{row['speed_initial_mps']:.1f} m/s）"
           f"  95%CI {lo:.0f}–{hi:.0f} km/h")
@@ -236,6 +236,9 @@ def cmd_find_smashes(a: argparse.Namespace, cfg: dict) -> int:
     print("速い順（だいたいの初速。打つ人・着地点を確認すると変わります）")
     for c in ok[:15]:
         print(f"  #{c.id:2d}  {c.t_onset:7.2f} s  {c.rough_kmh:6.0f} km/h  {'スマッシュらしい' if c.smash_like else ''}")
+    fast = [f"#{c.id}（{c.t_onset:.2f} s）" for c in cands if c.too_fast and c.selected]
+    if fast:
+        print(f"だいたいの推定では速すぎて順番が付かないので、詳しく解析して確かめるもの：{'、'.join(fast)}")
     print(f"出力: {a.out}")
     return 0
 
@@ -429,7 +432,9 @@ def cmd_synth(a: argparse.Namespace, cfg: dict) -> int:
 def cmd_summarize(a: argparse.Namespace, cfg: dict) -> int:
     from smash_speed.report import summarize
 
-    files = sorted(Path(a.results).glob("**/result.csv"))
+    from smash_speed.safe_file import is_hidden
+
+    files = [p for p in sorted(Path(a.results).glob("**/result.csv")) if not is_hidden(p)]   # 一覧から外したものは集計しない
     if not files:
         print("result.csv が見つかりません", file=sys.stderr)
         return 1
@@ -719,7 +724,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI を実行し、終了コードを返す。"""
     args = build_parser().parse_args(argv)
     cfg = load_config(args.config if args.command != "train" else None)
-    from smash_speed.errors import AnalysisError
+    from smash_speed.errors import AnalysisError, plain_error
 
     try:
         return int(args.func(args, cfg) or 0)
@@ -729,6 +734,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(line, flush=True)
         return 2
     except Exception as e:  # noqa: BLE001  想定外の失敗：詳細を残しつつ、最後に要点を出す
+        plain = plain_error(e, list(sys.argv[1:] if argv is None else argv))
+        if plain is not None:
+            print(*plain.report_lines(), sep="\n", flush=True)
+            return 2
         import traceback
 
         traceback.print_exc()

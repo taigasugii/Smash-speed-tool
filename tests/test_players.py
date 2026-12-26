@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -67,6 +69,29 @@ def test_choose_tracklets_allows_short_overlap():
     # 長く重なる軌跡（別の人）は、許す幅を超えるので一緒には選ばない
     spans.loc[1, "t0"] = 13.0
     assert choose_tracklets(spans, 0.4) == [0, 2]
+
+
+def test_first_download_without_a_network_says_what_to_do(tmp_path, monkeypatch):
+    """最初の 1 回の取り込みができなければ、英語の長い表示でなく、つないでやり直すように言う。途中のファイルは残さない。"""
+    import urllib.error
+    import urllib.request
+
+    from smash_speed.errors import AnalysisError
+
+    def broken(url, path):
+        Path(path).write_bytes(b"half")
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr(urllib.request, "urlretrieve", broken)
+    with pytest.raises(AnalysisError) as e:
+        ensure_model("yolox_s", tmp_path, progress=lambda m: None)
+    assert "取り込めません" in e.value.message and "インターネット" in e.value.hints[0]
+    assert not list(tmp_path.iterdir())
+    from smash_speed import pose
+
+    monkeypatch.setattr(pose, "MODEL_DIR", tmp_path)
+    with pytest.raises(AnalysisError, match="体の動き"):
+        pose.mediapipe_model_path()
 
 
 def test_ensure_model_uses_existing_file_and_rejects_unknown(tmp_path):
@@ -248,3 +273,25 @@ def test_foot_noise_is_larger_for_the_far_player():
     near = foot_noise_m(_box_track(cam, t, [pts[0]]), cam)[0]
     far = foot_noise_m(_box_track(cam, t, [pts[-1]]), cam)[0]
     assert far > near
+
+
+def test_fill_gaps_interpolates_only_short_gaps():
+    """M6：選んだ点の間の抜けを補う（``_fill_gaps``）。``max_gap_s`` より長い抜けは補わず、補った行に印を付ける。"""
+    from smash_speed.players import _fill_gaps
+
+    cols = ["x", "y", "u", "v", "x0", "y0", "x1", "y1"]
+    frames = np.arange(60)
+    frame_t = pd.Series(frames / FPS, index=frames)
+    f = frames[np.r_[0:10, 20:30, 50:60]]     # 10 コマ（0.33 秒）と 20 コマ（0.67 秒）の抜け
+    track = pd.DataFrame({"frame": f, "t": f / FPS, "score": 0.9})
+    for i, c in enumerate(cols):
+        track[c] = f * 2.0 + i
+    out = _fill_gaps(track.sample(frac=1.0, random_state=0), frame_t, PlayerOptions())
+    assert out["frame"].tolist() == list(range(30)) + list(range(50, 60))
+    assert out.index.tolist() == list(range(len(out)))
+    filled = out[out["interpolated"]]
+    assert filled["frame"].tolist() == list(range(10, 20))
+    assert filled["score"].isna().all() and not out.loc[~out["interpolated"], "score"].isna().any()
+    # 前後の位置から直線で補う
+    for i, c in enumerate(cols):
+        assert np.allclose(out[c], out["frame"] * 2.0 + i)

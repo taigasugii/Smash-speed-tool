@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from smash_speed.config import load_config
-from smash_speed.doubles import (DOUBLES_FILE, FORMATION_FILE, PairTracks, analyze_doubles, assign_doubles,
+from smash_speed.doubles import (DOUBLES_FILE, FORMATION_FILE, DoublesOptions, PairTracks, analyze_doubles, assign_doubles,
                                  classify_formation, classify_gap, doubles_brief, formation_table, gap_events, gaps_svg,
                                  pair_sides, pick_hitter, prefit_feet, rotation_events, rotation_stats, write_doubles)
 from smash_speed.hitter import hitter_at
@@ -202,6 +202,43 @@ def test_pick_hitter_uses_reach_and_court_distance():
     assert got[0] == pytest.approx([-5.0, 1.5]) and got[1] is None or got[1] is not None
 
 
+def test_pick_hitter_fills_a_box_lost_behind_the_partner():
+    """打った人の枠が打った時刻の前後で抜けても（相方に隠れた）、前後の枠をつないで比べる（S15）。"""
+    camera = clutter_camera("corner_low", CFG)
+    t = np.arange(60) / 30.0
+    feet = {"h0": np.tile([-2.0, -1.5], (60, 1)), "h1": np.tile([-5.0, 1.5], (60, 1)),
+            "o0": np.tile([2.0, 0.0], (60, 1)), "o1": np.tile([5.0, 0.0], (60, 1))}
+    full = truth_players(t, feet, camera)
+    # h1 の枠が 1.0 秒の前後 0.3 秒だけない
+    lost = (full["side"] == "h") & (full["player"] == 1) & ((full["t"] - 1.0).abs() <= 0.3)
+    players = full[~lost].reset_index(drop=True)
+    tracks = PairTracks(players, camera)
+    uv = camera.project(np.array([[-5.0, 1.5, 2.4]]))
+    shuttle = (np.array([1.0]), uv)
+    # つながないと、見えている h0 しか候補がない
+    old = pick_hitter(tracks, "h", 1.0, shuttle, [np.array([-4.8, 1.2])], DoublesOptions(gap_fill_s=0.0))
+    assert old.player == 0 and old.n_candidates == 1
+    # つなげば、打点に近い h1
+    pick = pick_hitter(tracks, "h", 1.0, shuttle, [np.array([-4.8, 1.2])])
+    assert pick.player == 1 and pick.n_candidates == 2 and pick.conf > 0.9
+    assert pick.filled_xy == (pytest.approx(-5.0, abs=0.05), pytest.approx(1.5, abs=0.05))
+    # ショットの足元も、つないだ足元で埋まる
+    shot = Shot(t_hit_s=1.0, side="h", shot_type="clear", speed_kmh=100.0, hit_x_m=-4.8, hit_y_m=1.2)
+    assign_doubles([shot], players, camera=camera)
+    assert shot.hitter_id == player_label("h", 1) and shot.hitter_x_m == pytest.approx(-5.0, abs=0.05)
+    # 画像の手がかりだけでも h1 を選ぶが、つないだ枠なので確かとはしない（打点の手がかりにしない）
+    pick = pick_hitter(tracks, "h", 1.0, shuttle)
+    assert pick.player == 1 and pick.conf <= DoublesOptions().filled_max_conf < DoublesOptions().prior_min_conf
+    det = pd.DataFrame({"timestamp": [1.0], "x_px": [uv[0, 0]], "y_px": [uv[0, 1]], "visible": [1]})
+    assert prefit_feet([1.0], ["h"], players, det, camera) == [None]
+    # 両方見えているときは前と同じ
+    both = pick_hitter(PairTracks(full, camera), "h", 1.0, shuttle)
+    assert both == pick_hitter(PairTracks(full, camera), "h", 1.0, shuttle, None, DoublesOptions(gap_fill_s=0.0))
+    # 抜けが長すぎれば、つながない
+    far = (full["side"] == "h") & (full["player"] == 1) & ((full["t"] - 1.0).abs() <= 0.9)
+    assert pick_hitter(PairTracks(full[~far], camera), "h", 1.0, shuttle).n_candidates == 1
+
+
 def test_hitters_on_synthetic_doubles(scene):
     """合成のダブルスで、正解の打球の時刻・側から打った人を選ぶ（画像の手がかりだけ・打点つき）。"""
     sc, players, people = scene["scene"], scene["players"], scene["people"]
@@ -368,3 +405,32 @@ def test_auto_needs_two_players_on_both_sides(scene):
     each, info = track_sides(people, scene["frame_t"], CFG, PlayerOptions(per_side=0, auto_each_side=True))
     assert info["per_side"] == {"h": 2, "o": 1}
     assert each[each["side"] == "o"].reset_index(drop=True).equals(auto[auto["side"] == "o"].reset_index(drop=True))
+
+
+def test_player_stats_counts_shares_zones_and_movement():
+    """M6：選手ごとのまとめ（``player_stats``）。打った人の分からない球は数えず、打った場所は自分の半面だけ数える。"""
+    from smash_speed.doubles import player_stats
+
+    shots = [Shot(1.0, side="h", shot_type="smash", speed_kmh=250.0, hitter_id="P1", hitter_x_m=-5.5, hitter_y_m=0.0),
+             Shot(2.0, side="h", shot_type="smash", speed_kmh=280.0, hitter_id="P1", hitter_x_m=-1.0, hitter_y_m=-2.5),
+             Shot(3.0, side="h", shot_type="clear", hitter_id="P2", hitter_x_m=0.5, hitter_y_m=0.0),   # 相手の半面
+             Shot(4.0, side="h", shot_type="drive", hitter_id=""),                                   # 打った人が分からない
+             Shot(5.0, side="o", shot_type="drive", speed_kmh=120.0, hitter_id="P3", hitter_x_m=3.0, hitter_y_m=2.5)]
+    movement = {"players": {"h0": {"side": "h", "player": 0, "distance_m": 51.2, "distance_per_min_m": 30.1,
+                                   "max_speed_mps": 4.2,
+                                   "zones": {"grid": [[0.1, 0.1, 0.0], [0.2, 0.1, 0.1], [0.0, 0.3, 0.1]]}}}}
+    st = player_stats(shots, movement)
+    assert list(st) == ["P1", "P2", "P3"]
+    p1, p2, p3 = st["P1"], st["P2"], st["P3"]
+    assert p1["n_shots"] == 2 and p2["n_shots"] == 1 and p3["n_shots"] == 1
+    assert p1["share_of_pair"] == pytest.approx(2 / 3, abs=1e-3) and p3["share_of_pair"] == 1.0
+    assert p1["mean_kmh"] == 265.0 and p1["max_kmh"] == 280.0 and p1["fastest"]["t"] == 2.0
+    assert p2["mean_kmh"] is None and p2["fastest"] is None
+    assert p1["by_type"] == {"smash": {"label": p1["by_type"]["smash"]["label"], "n": 2}}
+    # 後ろ・中央に 1 本、前・y− に 1 本。相手の半面で打った P2 の球は区画に数えない
+    assert p1["zones"][2][1] == 1 and p1["zones"][0][0] == 1 and (p1["n_front"], p1["n_mid"], p1["n_back"]) == (1, 0, 1)
+    assert (p2["n_front"], p2["n_mid"], p2["n_back"]) == (0, 0, 0)
+    # 動きのまとめは P1（h の 0 番）にだけ付く
+    assert p1["distance_m"] == 51.2 and p1["max_speed_mps"] == 4.2
+    assert (p1["time_front"], p1["time_mid"], p1["time_back"]) == (0.2, 0.4, 0.4)
+    assert "distance_m" not in p2

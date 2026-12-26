@@ -23,6 +23,7 @@ class FrameView {
     this.hud = $(".hud", this.el);
     this.tipEl = $(".tip", this.el);
     this.img = null; this.index = -1; this.want = -1; this.loading = false;
+    this.still = null;      // コマの代わりに出す画像（人を消した画像など）。コマを動かすと元に戻る
     this.zoom = 1; this.cx = null; this.cy = null;
     this.mouse = null; this.dragStart = null; this.panStart = null; this.mode = "click";
     const [zin, zout, zfit] = $$(".zoomctl button", this.el);
@@ -37,6 +38,7 @@ class FrameView {
 
   show(i) {
     if (!App.meta) return;
+    this.setStill(null);
     i = Math.max(0, Math.min(App.meta.n_frames - 1, Math.round(i)));
     this.want = i;
     if (!this.loading) this._load();
@@ -53,8 +55,17 @@ class FrameView {
       if (this.want !== i) this._load();
     };
     img.onerror = () => { this.loading = false; };
-    img.src = `/api/frame?i=${i}&w=${w}`;
+    img.src = frameUrl(i, w);
   }
+
+  /** コマの代わりに画像を出す（null でコマに戻す）。拡大している位置はそのまま。 */
+  setStill(img) {
+    if (this.still === img) return;
+    this.still = img;
+    this.redraw();
+    if (this.opt.onStill) this.opt.onStill(!!img);
+  }
+  get shown() { return this.still || this.img; }
 
   // ---- 座標変換 ----
   get base() { const r = this.canvas.getBoundingClientRect(); return Math.min(r.width / this.W, r.height / this.H); }
@@ -96,15 +107,16 @@ class FrameView {
     const ctx = this.ctx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#111318"; ctx.fillRect(0, 0, r.width, r.height);
-    if (!this.img) {
+    const img = this.shown;
+    if (!img) {
       ctx.fillStyle = "#9aa1ad"; ctx.font = "14px sans-serif"; ctx.textAlign = "center";
       ctx.fillText(App.meta ? "読み込み中…" : "動画が開かれていません", r.width / 2, r.height / 2);
       return;
     }
-    const k = this.img.naturalWidth / this.W;  // 元の動画 px → 取得した画像 px
+    const k = img.naturalWidth / this.W;  // 元の動画 px → 取得した画像 px
     const [ox, oy] = this.origin, s = this.scale;
     ctx.imageSmoothingEnabled = this.zoom < 4;
-    ctx.drawImage(this.img, 0, 0, this.img.naturalWidth, this.img.naturalHeight, -ox * s, -oy * s, this.W * s, this.H * s);
+    ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, -ox * s, -oy * s, this.W * s, this.H * s);
     if (this.opt.draw) this.opt.draw(ctx, this);
     if (this.dragStart && this.mouse && this.mode === "rect") {
       ctx.strokeStyle = "#22d3ee"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
@@ -116,7 +128,7 @@ class FrameView {
   }
 
   _drawLoupe(k) {
-    if (!this.opt.loupe || !this.mouse || !this.img || this.panStart) { this.loupe.style.display = "none"; return; }
+    if (!this.opt.loupe || !this.mouse || !this.shown || this.panStart) { this.loupe.style.display = "none"; return; }
     const [x, y] = this.mouse;
     const [u, v] = this.toImage(x, y);
     if (u < 0 || v < 0 || u > this.W || v > this.H) { this.loupe.style.display = "none"; return; }
@@ -125,7 +137,7 @@ class FrameView {
     const lc = this.lctx;
     lc.imageSmoothingEnabled = false;
     lc.fillStyle = "#000"; lc.fillRect(0, 0, L, L);
-    lc.drawImage(this.img, (u - half) * k, (v - half) * k, 2 * half * k, 2 * half * k, 0, 0, L, L);
+    lc.drawImage(this.shown, (u - half) * k, (v - half) * k, 2 * half * k, 2 * half * k, 0, 0, L, L);
     if (this.opt.drawLoupe) this.opt.drawLoupe(lc, u, v, mag, L);
     lc.strokeStyle = "#ef4444"; lc.lineWidth = 2;
     lc.beginPath(); lc.moveTo(L / 2, L / 2 - 26); lc.lineTo(L / 2, L / 2 - 6); lc.moveTo(L / 2, L / 2 + 6); lc.lineTo(L / 2, L / 2 + 26);
@@ -179,8 +191,39 @@ class FrameView {
       }
       this.redraw();
     });
+    this._bindTouch(pos);
     window.addEventListener("keydown", (e) => { if (e.code === "Space" && this.el.isConnected && e.target.tagName !== "INPUT") { this.spaceDown = true; e.preventDefault(); } });
     window.addEventListener("keyup", (e) => { if (e.code === "Space") this.spaceDown = false; });
+  }
+
+  // スマホ：2 本指で拡大・移動、範囲を囲む時だけ 1 本指でなぞる（1 本指の軽いタップは、ブラウザがクリックとして送ってくる）
+  _bindTouch(pos) {
+    const c = this.canvas;
+    let pinch = null;
+    const two = (e) => { const [a, b] = [pos(e.touches[0]), pos(e.touches[1])]; return [Math.hypot(a[0] - b[0], a[1] - b[1]), (a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+    c.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) { e.preventDefault(); pinch = two(e); this.dragStart = null; this.mouse = null; }
+      else if (this.mode === "rect") { e.preventDefault(); this.dragStart = this.mouse = pos(e.touches[0]); }
+    }, { passive: false });
+    c.addEventListener("touchmove", (e) => {
+      if (pinch && e.touches.length === 2) {
+        e.preventDefault();
+        const [d, x, y] = two(e), [d0, x0, y0] = pinch;
+        this.zoomAt(d / Math.max(1, d0), x0, y0);
+        this.cx = (this.cx ?? this.W / 2) - (x - x0) / this.scale; this.cy = (this.cy ?? this.H / 2) - (y - y0) / this.scale;
+        this._clamp(); this.redraw();
+        pinch = [d, x, y];
+      } else if (this.mode === "rect" && this.dragStart) { e.preventDefault(); this.mouse = pos(e.touches[0]); this.redraw(); }
+    }, { passive: false });
+    c.addEventListener("touchend", (e) => {
+      if (pinch) { if (e.touches.length < 2) pinch = null; e.preventDefault(); return; }
+      if (this.mode !== "rect" || !this.dragStart) return;
+      e.preventDefault();
+      const t = e.changedTouches[0];   // 離した所で、マウスを離したときと同じ処理をする
+      window.dispatchEvent(new MouseEvent("mouseup", { clientX: t.clientX, clientY: t.clientY, button: 0 }));
+      this.mouse = null; this.redraw();
+    }, { passive: false });
+    c.addEventListener("touchcancel", () => { pinch = null; this.dragStart = null; this.redraw(); });
   }
 }
 
@@ -216,30 +259,47 @@ function drawCourtOverlay(ctx, fv, overlay, alpha = 0.9) {
 }
 
 // ---------------- タイムライン ----------------
+const ZOOM_S = 20;            // 長い動画で広げて見せる時間軸の幅 [s]
+const ZOOM_FROM_S = 60;       // これより長い動画に出す
+
 class Timeline {
   /** opt: { onSeek(t), marks: [[t, strength]], range: [t0, t1] } */
   constructor(host, opt = {}) {
     this.opt = opt;
     this.el = h(`<div class="player"><div class="timeline"><canvas></canvas></div>
+      <div class="timeline hidden" title="今の位置のまわりの ${ZOOM_S} 秒を広げたもの"><canvas></canvas></div>
       <div class="ctl">
         <span class="time">0.000 s</span>
         <button class="btn sm" data-d="-1s">« 1秒</button><button class="btn sm" data-d="-1">‹ 1コマ</button>
         <button class="btn sm primary" data-play>▶ 再生</button>
+        <button class="btn sm" data-slow title="4 分の 1 の速さで再生します">ゆっくり</button>
         <button class="btn sm" data-d="1">1コマ ›</button><button class="btn sm" data-d="1s">1秒 »</button>
         <span class="spacer" style="flex:1"></span>
         <span class="muted small keyhint"><span class="kbd">←</span><span class="kbd">→</span> 1コマ　<span class="kbd">Shift</span>+<span class="kbd">←</span><span class="kbd">→</span> 1秒</span>
       </div></div>`);
     host.appendChild(this.el);
-    this.canvas = $("canvas", this.el);
+    [this.canvas, this.zoom] = $$("canvas", this.el);
+    this.z0 = 0;                // 広げた時間軸の左端 [s]
+    this.zoom.parentElement.classList.toggle("hidden", !this.long);
     if (opt.keys === false) $(".keyhint", this.el).remove();
     this.t = 0; this.playing = false;
     $$("[data-d]", this.el).forEach((b) => b.onclick = () => this.step(b.dataset.d));
     $("[data-play]", this.el).onclick = () => this.togglePlay();
-    const seekAt = (e) => { const r = this.canvas.getBoundingClientRect(); this.seek(((e.clientX - r.left) / r.width) * this.dur); };
-    let drag = false;
-    this.canvas.addEventListener("mousedown", (e) => { drag = true; seekAt(e); });
-    window.addEventListener("mousemove", (e) => drag && seekAt(e));
-    window.addEventListener("mouseup", () => drag = false);
+    this.rate = 1;              // 再生の速さ
+    $("[data-slow]", this.el).onclick = (e) => { this.rate = this.rate === 1 ? 0.25 : 1; e.target.classList.toggle("on", this.rate !== 1); };
+    this.drag = null;           // なぞっている時間軸
+    const seekAt = (e) => {
+      const r = this.drag.getBoundingClientRect(), x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      this.seek(this.drag === this.zoom ? this.z0 + x * ZOOM_S : x * this.dur);
+    };
+    for (const c of [this.canvas, this.zoom]) {
+      c.addEventListener("mousedown", (e) => { this.drag = c; seekAt(e); });
+      // スマホ：時間軸の上を指でなぞって動かす
+      for (const ev of ["touchstart", "touchmove"]) c.addEventListener(ev, (e) => { e.preventDefault(); this.drag = c; seekAt(e.touches[0]); }, { passive: false });
+      c.addEventListener("touchend", () => { this.drag = null; });
+    }
+    window.addEventListener("mousemove", (e) => this.drag && seekAt(e));
+    window.addEventListener("mouseup", () => { this.drag = null; });
     this.keyh = (e) => {
       if (!this.el.isConnected || e.target.tagName === "INPUT" || this.opt.keys === false) return;
       if (e.key === "ArrowRight") { this.step(e.shiftKey ? "1s" : "1"); e.preventDefault(); }
@@ -248,6 +308,7 @@ class Timeline {
     window.addEventListener("keydown", this.keyh);
     new ResizeObserver(() => this.draw()).observe(this.canvas);
   }
+  get long() { return this.dur > ZOOM_FROM_S; }
   get dur() { return App.meta ? App.meta.duration : 1; }
   get index() { return App.meta ? nearestFrame(this.t) : 0; }
   seek(t) {
@@ -269,20 +330,35 @@ class Timeline {
     $("[data-play]", this.el).textContent = this.playing ? "■ 停止" : "▶ 再生";
     if (!this.playing) return;
     this.until = until;
+    // 動画の時刻を、時計に合わせて進める（コマの用意が間に合わないときは飛ばす。1 コマずつ進めると、混んでいる PC では遅く見える）
+    let t0, w0, rate, last = null;
     const tick = () => {
       if (!this.playing || !this.el.isConnected) return;
-      if (this.index >= App.meta.n_frames - 1 || (this.until !== null && this.t >= this.until)) { this.togglePlay(); return; }
-      this.step("1");
+      if (this.index >= App.meta.n_frames - 1 || (this.until !== null && this.index >= nearestFrame(this.until))) { this.togglePlay(); return; }
+      const now = performance.now();
+      if (this.t !== last || rate !== this.rate) { t0 = this.t; w0 = now; rate = this.rate; }     // 始めたとき・途中で動かしたとき
+      const t = t0 + (now - w0) / 1000 * rate;
+      this.seek(this.until !== null ? Math.min(t, this.until) : t);
+      last = this.t;
       setTimeout(tick, 1000 / Math.min(App.meta.fps, 30));
     };
     tick();
   }
   playRange(t0, t1) { if (this.playing) this.togglePlay(); this.seek(t0); this.togglePlay(t1); }
   draw() {
-    const c = this.canvas, dpr = window.devicePixelRatio || 1, r = c.getBoundingClientRect();
+    this.strip(this.canvas, 0, this.dur);
+    if (!this.long) return;
+    // なぞっている間は、広げた方の範囲を動かさない（指の下で目盛りがずれないように）
+    if (this.drag !== this.zoom && (this.t < this.z0 + ZOOM_S * 0.1 || this.t > this.z0 + ZOOM_S * 0.9)) this.z0 = this.t - ZOOM_S / 2;
+    this.z0 = Math.max(0, Math.min(this.dur - ZOOM_S, this.z0));
+    this.strip(this.zoom, this.z0, this.z0 + ZOOM_S);
+  }
+  /** 時間軸 1 本（a〜b 秒）を描く。 */
+  strip(c, a, b) {
+    const dpr = window.devicePixelRatio || 1, r = c.getBoundingClientRect(), span = b - a;
     c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
     const ctx = c.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const W = r.width, H = r.height, X = (t) => (t / this.dur) * W;
+    const W = r.width, H = r.height, X = (t) => ((t - a) / span) * W;
     ctx.fillStyle = "#f1f3f6"; ctx.fillRect(0, 18, W, H - 26);
     const rg = this.opt.range ? this.opt.range() : null;
     if (rg && rg[0] != null && rg[1] != null) {
@@ -290,13 +366,13 @@ class Timeline {
       ctx.fillStyle = "#2563eb"; ctx.fillRect(X(rg[0]) - 1, 14, 2, H - 18); ctx.fillRect(X(rg[1]) - 1, 14, 2, H - 18);
     }
     const marks = this.opt.marks ? this.opt.marks() : [];
-    const maxS = Math.max(1, ...marks.map((m) => m[1]));
+    const maxS = marks.reduce((x, m) => Math.max(x, m[1]), 1);
     ctx.fillStyle = "#f97316";
-    for (const [t, s] of marks) { const hgt = 6 + 20 * Math.sqrt(s / maxS); ctx.fillRect(X(t) - 1, H - 8 - hgt, 2, hgt); }
+    for (const [t, s] of marks) { if (t < a || t > b) continue; const hgt = 6 + 20 * Math.sqrt(s / maxS); ctx.fillRect(X(t) - 1, H - 8 - hgt, 2, hgt); }
     // 目盛り
     ctx.fillStyle = "#9aa1ad"; ctx.font = "10px sans-serif"; ctx.textAlign = "center";
-    const stepS = [0.1, 0.5, 1, 5, 10, 30, 60].find((s) => this.dur / s < 16) || 120;
-    for (let t = 0; t <= this.dur; t += stepS) { ctx.fillRect(X(t), 18, 1, 4); ctx.fillText(t.toFixed(stepS < 1 ? 1 : 0), X(t), 12); }
+    const stepS = [0.1, 0.5, 1, 5, 10, 30, 60].find((s) => span / s < 16) || 120;
+    for (let t = Math.ceil(a / stepS) * stepS; t <= b; t += stepS) { ctx.fillRect(X(t), 18, 1, 4); ctx.fillText(t.toFixed(stepS < 1 ? 1 : 0), X(t), 12); }
     ctx.fillStyle = "#1a1d23"; ctx.fillRect(X(this.t) - 1, 14, 3, H - 16);
   }
 }

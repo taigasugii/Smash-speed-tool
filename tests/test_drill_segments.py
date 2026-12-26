@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pandas as pd
 import pytest
 
 from smash_speed.config import load_config
-from smash_speed.drill import (DETECT_INFO_FILE, END_IN_VIEW, END_OUT_OF_VIEW, HITS_FILE, SEGMENT_COLUMNS,
+from smash_speed.drill import (DETECT_INFO_FILE, HITS_VERSION, END_IN_VIEW, END_OUT_OF_VIEW, HITS_FILE, SEGMENT_COLUMNS,
                                SEGMENTS_FILE, SegmentOptions, clip_streaks, drop_floor_bounces, hits_table,
                                match_breaks, match_segments, score_drill_segments, segments_for_dir, split_streaks,
                                synthetic_segments_benchmark, truth_streaks)
@@ -64,6 +65,20 @@ def test_same_side_twice_after_a_pause_splits():
     det = _det(7.0, [(0.9, 6.5)])
     seg = split_streaks(_hits(t, sides), det, W, H)
     assert seg.n_hits.tolist() == [3, 3] and seg.reason.iloc[0] == "same_side"
+
+
+def test_one_missed_hit_of_the_partner_does_not_split():
+    # 相手の打球を 1 本見落として同じ人が続いて見えても、間が 2 本分ほどでシャトルが高いままなら続いている。床の近くまで落ちれば区切る
+    t = np.r_[1.0 + 0.7 * np.arange(7), 5.2 + 1.4 + 0.7 * np.arange(6)]
+    sides = list("hohohoh") + list("hohoho")
+    det = _det(t[-1] + 1, [(0.9, t[-1] + 0.5)])
+    mid = det.timestamp.between(5.2, 6.6)
+    det.loc[mid, "y_px"] = 500.0
+    seg = split_streaks(_hits(t, sides), det, W, H)
+    assert seg.n_hits.tolist() == [13]
+    assert len(split_streaks(_hits(t, sides), det, W, H, SegmentOptions(same_miss_factor=0.0))) == 2
+    det.loc[mid, "y_px"] = 1000.0
+    assert split_streaks(_hits(t, sides), det, W, H).n_hits.tolist() == [7, 6]
 
 
 def test_end_kind_in_view_and_out_of_view():
@@ -187,6 +202,23 @@ def test_segments_for_dir_writes_csv(tmp_path):
     seg = segments_for_dir(tmp_path, progress=lambda s: None)
     saved = pd.read_csv(tmp_path / SEGMENTS_FILE)
     assert saved.n_hits.tolist() == seg.n_hits.tolist() == [6, 4]
+
+
+@pytest.mark.parametrize("before, after", [(None, None), (1, 1), (2, HITS_VERSION), (HITS_VERSION, HITS_VERSION)])
+def test_remaking_segments_updates_the_version_only_when_hits_are_the_same(tmp_path, before, after):
+    # 版 2 から変わったのは区切りのつなぎ方だけなので、区切りを作り直せば今の版になる。打球の見つけ方が違う版 1 はそのまま
+    t = 1.0 + 0.6 * np.arange(6)
+    _det(t[-1] + 2, [(t[0], t[-1] + 0.5)]).to_csv(tmp_path / DETECTIONS_FILE, index=False)
+    hits_table(_hits(t)).to_csv(tmp_path / HITS_FILE, index=False)
+    path = tmp_path / DETECT_INFO_FILE
+    info = {"frame_size": [W, H], "video": "練習.mp4", **({} if before is None else {"hits_version": before})}
+    path.write_text(json.dumps(info), encoding="utf-8")
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    segments_for_dir(tmp_path, progress=lambda s: None)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved.pop("hits_version", None) == after
+    assert saved == {"frame_size": [W, H], "video": "練習.mp4"}
+    assert path.stat().st_mtime == 1_700_000_000      # 画面に出す「解析した日時」は変えない
 
 
 @pytest.fixture(scope="module")

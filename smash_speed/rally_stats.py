@@ -28,8 +28,10 @@ import numpy as np
 
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, read_rallies,
                                read_shots, shots_of)
+from smash_speed.speed_range import is_reliable, reliable
 
 STATS_FILE = "stats.json"
+MAX_RUN_MPS = 9.0         # 選手の最高の速さがこれを超えたら、位置の取り違えが混ざっているとみなす
 LANDING_FILE = "landing.svg"
 
 # ラリーの本数の分布の区切り（下限, 上限, 名前）
@@ -49,8 +51,11 @@ def _summary(values: Iterable[float | None]) -> dict[str, Any]:
 
 
 def _speeds(shots: list[Shot]) -> dict[str, Any]:
-    v = [s.speed_kmh for s in shots if s.speed_kmh is not None]
-    return {"n_speed": len(v), "mean_kmh": round(float(np.mean(v)), 1) if v else None,
+    """平均と最高の初速。確かさの低いものは入れない。低いものしかないとき（``n_reliable`` = 0）は、それで出す。"""
+    v = [s.speed_kmh for s in reliable(shots)]
+    n = sum(s.speed_kmh is not None for s in shots)
+    ok = sum(is_reliable(s) for s in shots)
+    return {"n_speed": n, "n_reliable": ok, "n_low_confidence": n - ok, "mean_kmh": round(float(np.mean(v)), 1) if v else None,
             "max_kmh": round(float(np.max(v)), 1) if v else None}
 
 
@@ -256,6 +261,9 @@ def write_stats(out_dir: str | Path, shots: list[Shot] | None = None, rallies: l
     rallies = read_rallies(out_dir / RALLIES_FILE) if rallies is None and (out_dir / RALLIES_FILE).exists() \
         else (rallies or [])
     st = rally_stats(shots, rallies, court)
+    from smash_speed.shot_patterns import shot_patterns
+
+    st["patterns"] = shot_patterns(shots, court)   # 打った人ごとの配球とショットのつながり
     movement = load_movement(out_dir)
     if movement is not None:
         st["players"] = movement_stats(movement)
