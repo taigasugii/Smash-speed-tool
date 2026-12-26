@@ -612,3 +612,47 @@ def test_jump_blanks_halved_on_synthetic_rallies():
                 assert a[c] == b[c], (noise, c)
         assert old_n[0] >= 10 and new_n[0] <= old_n[0] / 2, (new_n, old_n)
         assert new_n[1] <= 0.1 * n_smash and new_n[2] <= old_n[2] + 1, (new_n, old_n, n_smash)
+
+
+def _split_under_drift(cam, seed, h, o=None):
+    """止まった o の選手（枠の揺れが合成の 3 倍）が、2.0 秒の 0.05 秒前を山に h [m] 跳んだ（h 0 なら跳ばない）ときの、
+    スプリットステップの判定（True／False／None＝決めない）。"""
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": np.tile([3.0, 0.5], (len(T), 1))}
+    d = observe_players(T, feet, cam, np.random.default_rng(seed), jitter=0.015, outlier_rate=0.05, outlier=0.12,
+                        drift=0.03, swing=0, lift={"o": _bump(1.95, h, 0.24)} if h > 0 else None)
+    tr = player_tracks(d, cam, o=o)[("o", 0)]
+    return shot_footwork(tr, 2.8, 2.0, None, np.array([3.0, 0.5]), o)["split_step"]
+
+
+def test_split_step_left_blank_for_shaky_players():
+    """S16：枠の揺れが大きい選手では、揺れと分けられない高さのスプリットステップを決めない（空欄）。跳んでいないのに
+    跳んだとする数が前より減り、高く（15 cm）跳んだのは前とほぼ同じだけ見つける。揺れのない選手は前と同じ。"""
+    old = FootworkOptions(split_noise_k=0)
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        new_fp = sum(_split_under_drift(cam, s, 0.0) is True for s in range(20))
+        old_fp = sum(_split_under_drift(cam, s, 0.0, old) is True for s in range(20))
+        new_hit = sum(_split_under_drift(cam, s, 0.15) is True for s in range(20))
+        old_hit = sum(_split_under_drift(cam, s, 0.15, old) is True for s in range(20))
+        assert old_fp >= 10 and new_fp <= 0.6 * old_fp, (new_fp, old_fp)
+        assert new_hit >= old_hit - 3, (new_hit, old_hit)
+        assert [_split_with_head_noise(cam, s, "jump", 0.05) for s in range(5)] == \
+            [_split_with_head_noise(cam, s, "jump", 0.05, old) for s in range(5)]
+
+
+def test_split_precision_up_for_shaky_synthetic_rallies():
+    """S16：合成ラリーの揺れ 3 倍で、スプリットステップの適合率が上がり、F1 が下がらない。揺れ 1 倍は 1 つも変わらない。
+    ほかの列は変わらない。"""
+    old = FootworkOptions(split_noise_k=0)
+
+    def f1(s):
+        return 2 * s["tp"] / max(1, 2 * s["tp"] + s["fp"] + s["fn"])
+
+    cam = corner_rally_camera()
+    a = synthetic_benchmark(camera=cam, noise_scale=3.0, seed=0)
+    b = synthetic_benchmark(camera=cam, noise_scale=3.0, seed=0, o=old)
+    assert a["split"]["precision"] > b["split"]["precision"] and f1(a["split"]) >= f1(b["split"]), \
+        (a["split"], b["split"])
+    for c in ("reaction_s", "move_distance_m", "move_peak_mps", "prep_s", "recovery_s", "jump"):
+        assert a[c] == b[c], c
+    assert synthetic_benchmark(camera=cam, noise_scale=1.0, seed=0) == \
+        synthetic_benchmark(camera=cam, noise_scale=1.0, seed=0, o=old)

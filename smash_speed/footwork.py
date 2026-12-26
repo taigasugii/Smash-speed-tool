@@ -9,7 +9,8 @@
   上がった分を、その位置の 1 m の縦の長さ [px] で割って「浮いた高さ」にする（足と頭の小さい方。足だけ・頭だけの
   動きは踏み込み・伸び上がりなので数えない）。``split_min_m``〜``split_max_m`` の山があればスプリットステップ、その時刻と
   相手の打った時刻の差（負なら打つ前）を出す。基準は前後の範囲を半分ずつに分けた 4 つの中央値に当てた 2 次式で、
-  動き出し・止まり（加速）の位置の変わりも追う（S10。直線だと浮いた高さに混ざる）。
+  動き出し・止まり（加速）の位置の変わりも追う（S10。直線だと浮いた高さに混ざる）。枠の揺れが大きい選手で、山が
+  その選手の足の揺れの ``split_noise_k`` 倍以下なら、揺れと分けられないので決めない（空欄。S16）。
 - **反応の速さ**：相手が打ってから、打つ所（自分が打った時の足元）へ向かって ``react_mps`` より速く
   ``react_hold_s`` 続けて動き出すまで [s]。打つ所へ向かう向き（速度と打つ所への向きのなす角の cos が
   ``toward_cos`` 以上）だけを数える。負なら相手が打つ前に動き出した（読んでいた）。相手が打つ ``react_lead_s`` 前から
@@ -91,6 +92,12 @@ class FootworkOptions:
     split_head_slack_max_m: float = 0.03
     split_head_smooth_s: float = 0.1
     split_head_confirm_m: float = 0.02
+    # 揺れの大きい選手のスプリットステップ（S16）：足の枠のゆっくりした揺れは、跳びと同じ形で枠ごと上下するので、
+    # 揺れ 2〜3 倍（低いカメラの奥の選手に近い）では跳んでいない窓のいちばん高い浮きも 5〜7 cm 出て、適合率が 0.77〜0.82 に
+    # 下がっていた。閾値を上げても、本当の跳び（5〜12 cm）を同じだけ落として F1 は上がらない。そこで、いちばん高い浮きが
+    # その選手の足の浮いた高さのコマごとの揺れ（``_frame_noise``）の ``split_noise_k`` 倍以下なら、決めない（空欄）。
+    # 揺れが 2 cm より小さい選手（実動画は 0.6〜1.2 cm、合成の 0〜1 倍）では ``split_min_m`` より下なので変わらない。0 で使わない
+    split_noise_k: float = 2.0
     react_mps: float = 1.0          # これより速く動いたら動き出したとみなす [m/s]
     react_hold_s: float = 0.1       # その速さが続く長さ [s]
     react_lead_s: float = 0.2       # 相手が打つこれだけ前からの動き出しも数える（読んで動いた）[s]
@@ -315,6 +322,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
         step = np.diff(t)
         fps = 1.0 / float(np.median(step)) if len(step) and np.median(step) > 0 else 30.0
         has_box = all(c in g for c in ("u", "v", "x0", "y0", "x1", "y1"))
+        split_unsure = 0.0
         if camera is not None and has_box:
             lift, depth = _lift(g, camera, *o.lift_gap_s, with_depth=True)
             # 枠の高さが変わったコマ（カメラへ近づく・離れる動き）は浮いたとみなさない
@@ -331,6 +339,8 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                     fill_lift = np.where(both, np.fmin(lift, qfill), lift)
                 if o.split_quadratic:
                     lift = median_filter(np.nan_to_num(_split_lift(qfoot, qhead, fps, o)), 3, mode="nearest")
+                    # これ以下の浮きは揺れと分けられない（S16）
+                    split_unsure = o.split_noise_k * _frame_noise(qfoot)
             jlift, jdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True)
             jlift = median_filter(np.nan_to_num(jlift), 3, mode="nearest")
             jqlift, jqdepth = jlift, jdepth
@@ -357,7 +367,8 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                            "peak_sigma_s": s["peak_sigma_s"].to_numpy(float),
                            "dist_sigma_s": s["dist_sigma_s"].to_numpy(float),
                            "segment": s["segment"].to_numpy(int), "lift": lift, "jump_lift": jlift,
-                           "jump_depth": jdepth, "jump_qlift": jqlift, "jump_qdepth": jqdepth})
+                           "jump_depth": jdepth, "jump_qlift": jqlift, "jump_qdepth": jqdepth,
+                           "split_unsure_m": split_unsure})
         # 動き出しは弱くならした位置の速度で見る（強くならすと動き出しが 0.1 秒ほど早く出る）
         mo2 = mo or MovementOptions()
         px = np.empty(len(tr))
@@ -606,7 +617,10 @@ def shot_footwork(tr: pd.DataFrame, t_hit: float, t_prev: float | None, t_next: 
         if len(lift) and np.isfinite(lift).any() and not moving:
             k = int(np.nanargmax(lift))
             split = bool(o.split_min_m < lift[k] <= o.split_max_m)
-            if split:
+            # 揺れの大きい選手で、揺れと分けられない高さなら決めない（S16）
+            if split and "split_unsure_m" in w and lift[k] <= float(w["split_unsure_m"].iloc[0]):
+                split = None
+            elif split:
                 split_dt, split_h = float(w["t"].iloc[k]) - t_prev, float(lift[k])
     row.update(split_step=split, split_dt_s=_r(split_dt), split_height_m=_r(split_h))
     # 反応・移動・準備
