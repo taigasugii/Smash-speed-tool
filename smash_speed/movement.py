@@ -9,6 +9,7 @@
    ``smooth_s``（0.2 秒）、最高の速さには ``peak_smooth_s``（0.12 秒。強くならすと速い踏み込みの山が削れる）。
    合成の足の動き（``synth_players``。実動画で測った揺れと、打つときに枠が横へ広がる分を入れたもの）で、
    移動距離 ±4%・最高の速さ ±11% ほど（30 fps）。位置の揺れ（``position_jitter``）が大きい選手は、どちらのならしも強くする（S2）。
+   最高の速さは、ならしで削れた山の分を戻す（``track_peak``。揺れの小さい選手ほど多く戻す。S9）。
 2. ``max_gap_s`` より長く位置が出ていない所で区間を分け、区間をまたいでは数えない。
 3. 移動距離はならした点の間の距離の合計。いた時間はコマの間隔で数え、自分の半面の 9 つの区画（ネットからの深さ
    前・中・後 × 幅。``rally_stats.zone_of`` と同じ分け方）ごとの割合と、``cell_m`` 四方のマスごとの秒数（ヒートマップ）にする。
@@ -24,6 +25,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -72,6 +74,15 @@ class MovementOptions:
     jitter_ref_m: float = 0.09
     dist_jitter_ref_m: float = 0.12
     max_jitter_factor: float = 2.0
+    # 最高の速さの、ならしで削れた分の戻し（S9。``track_peak``。1 本ごとの ``footwork.peak_restore`` と同じ形）。
+    # False なら前のとおり、ならした速さの山のまま
+    restore_peak: bool = True
+    restore_cand: float = 0.8        # いちばん高い山のこの割合以上の山を、戻して比べる
+    restore_min_ratio: float = 0.6   # 戻す倍率の上限は 1 / これ
+    restore_min_m: float = 0.5       # 山の前後の位置の差がこれより小さい山は戻さない [m]
+    restore_slack: float = 1.2       # 位置の差から出る上限の余裕の倍率
+    restore_min_dur_s: float = 0.3   # 見積もった動きの長さがこれより短い山は戻さない [s]
+    restore_jitter_m: float = 0.08   # 戻す分に 1 − 揺れ / これ を掛ける（0 で掛けない）[m]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -133,7 +144,7 @@ def smooth_track(track: pd.DataFrame, o: MovementOptions | None = None) -> pd.Da
     out = g[[c for c in ("frame", "t", "side", "player") if c in g]].copy()
     out["raw_x"], out["raw_y"] = g["x"].to_numpy(float), g["y"].to_numpy(float)
     out["segment"] = _segments(t, o.max_gap_s)
-    for c in ("x", "y", "speed", "peak_speed", "peak_sigma_s", "dist_sigma_s", "dt"):
+    for c in ("x", "y", "speed", "peak_speed", "peak_sigma_s", "dist_sigma_s", "jitter_m", "dt"):
         out[c] = np.nan
     out["outlier"] = False
     if g.empty:
@@ -162,10 +173,97 @@ def smooth_track(track: pd.DataFrame, o: MovementOptions | None = None) -> pd.Da
         out.loc[k, "x"], out.loc[k, "y"] = sx, sy
         out.loc[k, "speed"], out.loc[k, "peak_speed"] = _speed(ts, sx, sy), _speed(ts, px, py)
         out.loc[k, "peak_sigma_s"], out.loc[k, "dist_sigma_s"] = peak_s, dist_s
+        out.loc[k, "jitter_m"] = jit
         # いた時間：前後のコマとの間隔の半分ずつ（区間の端は 1 コマ分）
         d = np.diff(ts)
         out.loc[k, "dt"] = (np.r_[frame_dt, d] + np.r_[d, frame_dt]) / 2 if len(ts) > 1 else frame_dt
     return out
+
+
+@lru_cache(maxsize=1)
+def _min_jerk_ratio() -> tuple[np.ndarray, np.ndarray]:
+    """最小躍度の動き（長さ T）をガウス（標準偏差 σ）でならしたときの、山の比（ならした山 ÷ 本当の山）を T/σ ごとに。"""
+    q = np.linspace(0.5, 40.0, 400)
+    tau = np.linspace(-1.5, 2.5, 4000)   # T = 1 の単位
+    dt = tau[1] - tau[0]
+    v = np.where((tau >= 0) & (tau <= 1), 30 * tau ** 2 * (1 - tau) ** 2, 0.0)
+    return q, np.array([gaussian_filter1d(v, (1.0 / x) / dt).max() / 1.875 for x in q])
+
+
+def _cross(t: np.ndarray, s: np.ndarray, k: int, level: float, step: int) -> float:
+    """``k`` から ``step`` の向きに進んで、``s`` が ``level`` を下回る時刻（コマの間は直線）。"""
+    i = k
+    while 0 <= i + step < len(s) and s[i + step] > level:
+        i += step
+    j = i + step
+    if not 0 <= j < len(s) or s[i] == s[j]:
+        return float(t[i])
+    return float(t[j] + (level - s[j]) * (t[i] - t[j]) / (s[i] - s[j]))
+
+
+def restored_peak(t: np.ndarray, s: np.ndarray, xy: np.ndarray, k: int, pk: float, sig: float,
+                  min_ratio: float, min_m: float, slack: float, min_dur_s: float = 0.0) -> float:
+    """ならした速さ ``s`` の ``k`` の山（高さ ``pk``、ならしの幅 ``sig`` [s]）を、ならしで削れる前の高さに戻す（S1・S9）。
+
+    山の半値幅から、ならしの分（2.355σ）を 2 乗で引いて動きの長さ T を見積もり（最小躍度なら半値幅 = 0.541 T）、
+    最小躍度の動きをならしたときの山の比 r(T/σ) で割る（r は ``min_ratio`` より小さくしない）。
+    山の前後で位置 ``xy`` が動いた差 D からの上限（最小躍度なら 1.875 D / T。``slack`` 倍）も超えない。
+    半値幅がならしの幅より狭い、T が ``min_dur_s`` より短い（1 コマで位置が飛ぶなど）、D が ``min_m`` より小さい
+    （止まっていた所の揺れ）ときは ``pk`` のまま。
+    """
+    f2 = (_cross(t, s, k, pk / 2, 1) - _cross(t, s, k, pk / 2, -1)) ** 2 - (2.3548 * sig) ** 2
+    if f2 <= 0:
+        return pk
+    dur = math.sqrt(f2) / 0.5412
+    if dur < min_dur_s:
+        return pk
+    q, ratio = _min_jerk_ratio()
+    r = max(min_ratio, float(np.interp(dur / sig, q, ratio)))
+    # 山の前後の、速さが山の 1 割を下回る（または上がり始める）所までの位置の差
+    a = b = k
+    while a > 0 and s[a - 1] > 0.1 * pk and s[a - 1] <= s[a] * 1.05:
+        a -= 1
+    while b < len(s) - 1 and s[b + 1] > 0.1 * pk and s[b + 1] <= s[b] * 1.05:
+        b += 1
+    d = float(np.hypot(*(xy[b] - xy[a])))
+    if d < min_m:
+        return pk
+    return max(pk, min(pk / r, slack * 1.875 * d / dur))
+
+
+def track_peak(track: pd.DataFrame, o: MovementOptions | None = None) -> tuple[float, float] | None:
+    """1 人の最高の速さ [m/s] とその時刻。ならした速さ（``peak_speed``）の山のうち、いちばん高い山の
+    ``restore_cand`` 倍以上のものを、ならしで削れた分を戻して（``restored_peak``）比べる（S9）。位置がなければ None。"""
+    o = o or MovementOptions()
+    peak = track["peak_speed"].to_numpy(float)
+    if not len(peak) or not np.isfinite(peak).any():
+        return None
+    k = int(np.nanargmax(peak))
+    best = (float(peak[k]), float(track["t"].iloc[k]))
+    if not o.restore_peak or "peak_sigma_s" not in track:
+        return best
+    top = best[0]
+    for _, g in track.groupby("segment"):
+        t = g["t"].to_numpy(float)
+        s = np.nan_to_num(g["peak_speed"].to_numpy(float))
+        sig = g["peak_sigma_s"].to_numpy(float)
+        xy = g[["x", "y"]].to_numpy(float)
+        w = 1.0
+        if o.restore_jitter_m > 0 and "jitter_m" in g:
+            jit = float(np.nanmedian(g["jitter_m"].to_numpy(float))) if g["jitter_m"].notna().any() else float("nan")
+            w = float(np.clip(1.0 - jit / o.restore_jitter_m, 0.0, 1.0)) if np.isfinite(jit) else 0.0
+        if w <= 0:
+            continue
+        for i in range(1, len(s) - 1):
+            # 区間の端の山は形が切れているので戻さない
+            if s[i] < o.restore_cand * top or s[i] < s[i - 1] or s[i] < s[i + 1] or not np.isfinite(sig[i]) or sig[i] <= 0:
+                continue
+            v = restored_peak(t, s, xy, i, float(s[i]), float(sig[i]), o.restore_min_ratio, o.restore_min_m,
+                              o.restore_slack, o.restore_min_dur_s)
+            v = float(s[i]) + w * (v - float(s[i]))
+            if v > best[0]:
+                best = (v, float(t[i]))
+    return best
 
 
 def movement_tracks(players: pd.DataFrame, o: MovementOptions | None = None) -> pd.DataFrame:
@@ -246,14 +344,13 @@ def player_movement(track: pd.DataFrame, side: str, court: dict[str, Any] | None
     dist = path_distance(track)
     w = track["dt"].to_numpy(float)
     sp = track["speed"].to_numpy(float)
-    peak = track["peak_speed"].to_numpy(float)
-    k = int(np.nanargmax(peak)) if len(peak) and np.isfinite(peak).any() else None
+    pk = track_peak(track, o)
     res: dict[str, Any] = {
         "seconds": round(seconds, 2), "distance_m": round(dist, 1),
         "distance_per_min_m": _r(60 * dist / seconds if seconds > 0 else None, 1),
         "mean_speed_mps": _r(dist / seconds if seconds > 0 else None),
-        "max_speed_mps": None if k is None else _r(peak[k]),
-        "max_speed_t": None if k is None else _r(float(track["t"].iloc[k]), 2),
+        "max_speed_mps": None if pk is None else _r(pk[0]),
+        "max_speed_t": None if pk is None else _r(pk[1], 2),
         "moving_share": _r(float(w[sp > o.moving_mps].sum()) / seconds if seconds > 0 else None, 3),
         "fast_share": _r(float(w[sp > o.fast_mps].sum()) / seconds if seconds > 0 else None, 3),
         "outlier_share": _r(float(track["outlier"].mean()) if len(track) else None, 4),
