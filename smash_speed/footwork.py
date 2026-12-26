@@ -8,7 +8,8 @@
   枠の下の辺（足）・上の辺（頭）が、そのコマの前後 0.15〜0.45 秒の中央値をつないだ基準（短い跳びは基準に入らない）より
   上がった分を、その位置の 1 m の縦の長さ [px] で割って「浮いた高さ」にする（足と頭の小さい方。足だけ・頭だけの
   動きは踏み込み・伸び上がりなので数えない）。``split_min_m``〜``split_max_m`` の山があればスプリットステップ、その時刻と
-  相手の打った時刻の差（負なら打つ前）を出す。
+  相手の打った時刻の差（負なら打つ前）を出す。基準は前後の範囲を半分ずつに分けた 4 つの中央値に当てた 2 次式で、
+  動き出し・止まり（加速）の位置の変わりも追う（S10。直線だと浮いた高さに混ざる）。
 - **反応の速さ**：相手が打ってから、打つ所（自分が打った時の足元）へ向かって ``react_mps`` より速く
   ``react_hold_s`` 続けて動き出すまで [s]。打つ所へ向かう向き（速度と打つ所への向きのなす角の cos が
   ``toward_cos`` 以上）だけを数える。負なら相手が打つ前に動き出した（読んでいた）。相手が打つ ``react_lead_s`` 前から
@@ -67,8 +68,14 @@ class FootworkOptions:
     split_window_s: tuple[float, float] = (-0.45, 0.2)  # 相手が打った時刻からの、スプリットステップを探す範囲 [s]
     split_min_m: float = 0.04       # これより高く浮いたらスプリットステップ [m]
     split_max_m: float = 0.25       # これより高いのはスプリットステップではない（ジャンプ）[m]
-    split_max_depth: float = 0.03
-    split_max_mps: float = 2.5      # 相手が打った時にこれより速く動いていたら、スプリットステップは決めない（空欄）[m/s]   # 枠の高さが前後の基準からこの割合より変わったコマは浮いたとみなさない
+    split_max_mps: float = 2.5      # 相手が打った時にこれより速く動いていたら、スプリットステップは決めない（空欄）[m/s]
+    split_max_depth: float = 0.03   # 枠の高さが前後の基準からこの割合より変わったコマは浮いたとみなさない
+    # 動きながらのスプリットステップ（S10）：前後の基準を直線でつなぐと、動き出し・止まりの位置の変わりが浮いた高さに
+    # 混ざる（角の低いカメラの見落としの主な原因）。True なら、スプリットステップの浮いた高さ（列 ``lift``）は
+    # 2 次式の基準（``_quad_baseline``）で加速を追い、``split_max_depth`` で落とさない（2 次式の基準が動きを追う。
+    # 枠の高さはコマごとに 1〜2 % 揺れる（実動画）ので、残すと本当の跳びも落とす）。跳んだコマの足元を補う所は
+    # 前のとおり直線の基準と ``split_max_depth`` で見る（2 次式にすると角のカメラの反応の速さが悪くなった）
+    split_quadratic: bool = True
     react_mps: float = 1.0          # これより速く動いたら動き出したとみなす [m/s]
     react_hold_s: float = 0.1       # その速さが続く長さ [s]
     react_lead_s: float = 0.2       # 相手が打つこれだけ前からの動き出しも数える（読んで動いた）[s]
@@ -149,13 +156,50 @@ def _gap_baseline(t: np.ndarray, v: np.ndarray, inner_s: float, outer_s: float) 
     return out
 
 
-def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_depth: bool = False) -> Any:
-    """枠の下の辺（足）と上の辺（頭）が、前後の基準（``_gap_baseline``）より上がった高さの小さい方 [m]。
+def _quad_baseline(t: np.ndarray, v: np.ndarray, inner_s: float, outer_s: float) -> np.ndarray:
+    """``_gap_baseline`` の 2 次式の形（S10）：前後の範囲をそれぞれ半分に分けた 4 つの中央値に 2 次式を当てた所。
+
+    動き出し・止まり（加速する動き）で、直線の基準は位置の変わりを追いきれず、浮いた高さに混ざる（角の低いカメラで
+    カメラへ向かって動き出しながら跳ぶと、8 cm 跳んでも 0〜1 cm しか出なかった）。4 つそろわないコマは直線の基準。"""
+    mid = (inner_s + outer_s) / 2
+    pieces = [(-outer_s, -mid), (-mid, -inner_s), (inner_s, mid), (mid, outer_s)]
+    n = len(t)
+    tau = np.full((n, 4), np.nan)
+    med = np.full((n, 4), np.nan)
+    for k, (a, b) in enumerate(pieces):
+        lo, hi = np.searchsorted(t, t + a), np.searchsorted(t, t + b)
+        for i in range(n):
+            x = v[lo[i]:hi[i]]
+            ok = np.isfinite(x)
+            if ok.sum() >= 2:
+                tau[i, k] = float(np.mean(t[lo[i]:hi[i]][ok])) - t[i]
+                med[i, k] = float(np.median(x[ok]))
+    out = _gap_baseline(t, v, inner_s, outer_s)
+    full = np.isfinite(tau).all(axis=1) & np.isfinite(med).all(axis=1)
+    if full.any():
+        T, M = tau[full], med[full]
+        A = np.stack([np.ones_like(T), T, T * T], axis=2)            # (m, 4, 3)
+        AtA = np.einsum("nki,nkj->nij", A, A)
+        Atb = np.einsum("nki,nk->ni", A, M)
+        ok = np.abs(np.linalg.det(AtA)) > 1e-12
+        coef = np.full((len(T), 3), np.nan)
+        if ok.any():
+            coef[ok] = np.linalg.solve(AtA[ok], Atb[ok][:, :, None])[:, :, 0]
+        idx = np.flatnonzero(full)
+        out[idx[ok]] = coef[ok, 0]
+    return out
+
+
+def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_depth: bool = False,
+          quadratic: bool = False) -> Any:
+    """枠の下の辺（足）と上の辺（頭）が、前後の基準（``_gap_baseline``。``quadratic`` なら ``_quad_baseline``）より
+    上がった高さの小さい方 [m]。
 
     跳ぶと足も頭も同じだけ上がる。足だけ（踏み込み・足を上げる）、頭だけ（伸び上がる）の動きは小さい方で落ちる。
     画像の上の差 [px] を、基準の床の位置での 1 m の縦の長さ [px] で割って高さにする。"""
     t = g["t"].to_numpy(float)
-    base = {c: _gap_baseline(t, g[c].to_numpy(float), inner_s, outer_s) for c in ("x", "y", "v", "y0")}
+    baseline = _quad_baseline if quadratic else _gap_baseline
+    base = {c: baseline(t, g[c].to_numpy(float), inner_s, outer_s) for c in ("x", "y", "v", "y0")}
     X0 = np.column_stack([base["x"], base["y"], np.zeros(len(g))])
     ok = np.isfinite(X0).all(axis=1)
     ppm = np.full(len(g), np.nan)
@@ -202,10 +246,14 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             lift, depth = _lift(g, camera, *o.lift_gap_s, with_depth=True)
             # 枠の高さが変わったコマ（カメラへ近づく・離れる動き）は浮いたとみなさない
             lift = median_filter(np.nan_to_num(np.where(depth <= o.split_max_depth, lift, 0.0)), 3, mode="nearest")
+            fill_lift = lift
+            if o.split_quadratic:
+                lift = median_filter(np.nan_to_num(_lift(g, camera, *o.lift_gap_s, with_depth=True, quadratic=True)[0]),
+                                     3, mode="nearest")
             jlift, jdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True)
             jlift = median_filter(np.nan_to_num(jlift), 3, mode="nearest")
         else:
-            lift = jlift = jdepth = np.full(len(g), np.nan)
+            lift = fill_lift = jlift = jdepth = np.full(len(g), np.nan)
         fixed = g.copy()
         if not o.use_foot_noise:
             fixed = fixed.drop(columns=[c for c in ("foot_noise_m",) if c in fixed])
@@ -213,7 +261,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             from smash_speed.players import foot_noise_m
 
             fixed["foot_noise_m"] = foot_noise_m(fixed, camera)
-        hop = np.nan_to_num(lift) > o.split_min_m
+        hop = np.nan_to_num(fill_lift) > o.split_min_m
         if hop.any() and (~hop).sum() >= 2:
             for c in ("x", "y"):
                 fixed.loc[hop, c] = np.interp(t[hop], t[~hop], g[c].to_numpy(float)[~hop])
