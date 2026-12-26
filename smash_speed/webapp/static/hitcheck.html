@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>打球の確かめ</title>
+<style>
+:root { --bg:#f6f7f9; --panel:#fff; --text:#1a1d23; --muted:#646b78; --line:#cfd4dc; --primary:#2563eb; --bad:#dc2626; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 "Yu Gothic UI","Meiryo UI","Hiragino Sans",system-ui,sans-serif; }
+main { max-width:1100px; margin:0 auto; padding:12px 16px 24px; }
+h1 { font-size:20px; margin:8px 0; }
+button { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:10px; cursor:pointer; padding:8px 14px; }
+button:focus-visible { outline:3px solid var(--primary); outline-offset:2px; }
+button:disabled { opacity:.5; cursor:default; }
+.go { background:var(--primary); color:#fff; border-color:var(--primary); font-size:18px; padding:12px 28px; }
+.top { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+.top .sp { flex:1; }
+progress { width:100%; height:8px; margin:6px 0; accent-color:var(--primary); }
+video { display:block; width:100%; max-height:62vh; background:#000; border-radius:10px; }
+.q { font-size:18px; font-weight:700; margin:10px 0 8px; }
+.ans { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+.ans button { font-size:20px; font-weight:700; padding:16px 6px; }
+.ans small { display:block; font-weight:400; font-size:13px; color:var(--muted); }
+.ans button.was { border:3px solid var(--primary); }
+.muted { color:var(--muted); font-size:14px; }
+#error { color:var(--bad); font-weight:700; min-height:1.6em; }
+</style>
+</head>
+<body><main>
+<section id="intro">
+  <h1>打球の確かめ</h1>
+  <p>2 秒ほどの短い場面を見て、<b>黄色い枠が出た瞬間に、どちらかの人がシャトルを打ったか</b>を押してください。</p>
+  <ul>
+    <li><b>打った</b>：相手へ打ち返した・新しい球を出した。打つ人が画面の外でも、音やシャトルの動きで分かれば「打った」</li>
+    <li><b>打っていない</b>：空振り・床に落ちた・拾い上げただけ・手で投げた・となりのコートの音・枠の前や後で打っている</li>
+    <li><b>分からない</b>：迷ったらこれで大丈夫です</li>
+  </ul>
+  <p>音が出ます。答えは 1 件ごとに保存されるので、いつやめても続きから始められます。</p>
+  <p id="left"></p>
+  <button class="go" id="start">始める</button>
+</section>
+<section id="work" hidden>
+  <div class="top"><span id="count"></span><span class="sp"></span>
+    <button id="speed">ふつうの速さで見る（S）</button><button id="back">前の場面に戻る（←）</button></div>
+  <progress id="bar"></progress>
+  <video id="v" loop playsinline></video>
+  <div class="q">黄色い枠の瞬間に、シャトルを打ちましたか？</div>
+  <div class="ans">
+    <button data-a="hit">打った<small>キー 1</small></button>
+    <button data-a="no">打っていない<small>キー 2</small></button>
+    <button data-a="unknown">分からない<small>キー 3</small></button>
+  </div>
+  <div id="error" role="alert"></div>
+  <p class="muted" id="time" hidden>10 分たちました。ここでやめても、ここまでの答えは使えます（続けても大丈夫です）。</p>
+</section>
+<section id="done" hidden>
+  <h1>終わりました。ありがとうございました</h1>
+  <p>答えは保存してあります。この画面は閉じて大丈夫です。</p>
+  <button id="again">前の場面に戻る</button>
+</section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id), v = $("v");
+let answers = [], n = 0, shown = 0, slow = true, busy = false, begun = 0;
+const next = (from) => { for (let k = 0; k < answers.length; k++) { const i = (from + k) % answers.length; if (!answers[i]) return i; } return -1; };
+const only = (id) => ["intro", "work", "done"].forEach((s) => { $(s).hidden = s !== id; });
+
+function show(i) {
+  n = i;
+  $("error").textContent = "";
+  only(i < 0 ? "done" : "work");
+  if (i < 0) { v.pause(); return; }
+  const left = answers.filter((a) => !a).length;
+  $("count").textContent = `${answers.length - left} 件済み・あと ${left} 件`;
+  $("bar").max = answers.length; $("bar").value = answers.length - left;
+  $("back").disabled = i === 0;
+  document.querySelectorAll(".ans button").forEach((b) => b.classList.toggle("was", b.dataset.a === answers[i]));
+  v.src = `/clip/${i}.mp4`;
+  v.playbackRate = v.defaultPlaybackRate = slow ? 0.5 : 1;
+  v.play().catch(() => {});
+  shown = performance.now();
+  $("time").hidden = performance.now() - begun < 600000;
+  if (i + 1 < answers.length) fetch(`/clip/${i + 1}.mp4`).then((r) => r.blob()).catch(() => {});
+}
+async function answer(a) {
+  if (busy || $("work").hidden) return;
+  busy = true;
+  try {
+    const r = await fetch("/api/answer", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ n, answer: a, seconds: (performance.now() - shown) / 1000 }) });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error);
+    answers[n] = a;
+    show(next(n + 1));
+  } catch (e) {
+    $("error").textContent = e instanceof TypeError ? "つながりません。この画面を閉じて、start.bat をもう一度開いてください（ここまでの答えは残っています）" : e.message;
+  } finally { busy = false; }
+}
+function speed() { slow = !slow; v.playbackRate = v.defaultPlaybackRate = slow ? 0.5 : 1; $("speed").textContent = slow ? "ふつうの速さで見る（S）" : "ゆっくり見る（S）"; }
+v.addEventListener("error", () => { if (!$("work").hidden) $("error").textContent = "この場面を開けませんでした。「分からない」を押して次へ進んでください"; });
+document.querySelectorAll(".ans button").forEach((b) => b.addEventListener("click", () => { b.blur(); answer(b.dataset.a); }));
+$("start").addEventListener("click", () => { begun = performance.now(); show(next(0)); });
+$("back").addEventListener("click", () => { if (n > 0) show(n - 1); });
+$("again").addEventListener("click", () => show(answers.length - 1));
+$("speed").addEventListener("click", speed);
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || $("work").hidden) return;
+  const a = { 1: "hit", 2: "no", 3: "unknown" }[e.key];
+  if (a) answer(a);
+  else if (e.key === "s" || e.key === "S") speed();
+  else if (e.key === "ArrowLeft" && n > 0) show(n - 1);
+});
+setInterval(() => fetch("/api/ping").catch(() => {}), 10000);
+fetch("/api/items").then((r) => r.json()).then((d) => {
+  answers = d;
+  const left = d.filter((a) => !a).length, min = Math.ceil(left * 7 / 60);      // 1 件 7 秒ほど
+  $("left").textContent = left === d.length ? `全部で ${d.length} 件、${min} 分くらいです。` : left ? `${d.length - left} 件済んでいます。残りは ${left} 件、${min} 分くらいです。` : "全部済んでいます。";
+  if (left && left < d.length) $("start").textContent = "続きから始める";
+});
+</script>
+</body></html>
