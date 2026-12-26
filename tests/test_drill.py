@@ -1,6 +1,7 @@
 """基礎打ちの合成データ（synth_drill）のテスト。"""
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from smash_speed.config import load_config
