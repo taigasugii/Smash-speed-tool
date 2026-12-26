@@ -76,6 +76,12 @@ class FootworkOptions:
     # 枠の高さはコマごとに 1〜2 % 揺れる（実動画）ので、残すと本当の跳びも落とす）。跳んだコマの足元を補う所は
     # 前のとおり直線の基準と ``split_max_depth`` で見る（2 次式にすると角のカメラの反応の速さが悪くなった）
     split_quadratic: bool = True
+    # 跳んだコマの足元の補い（S12）：浮いた高さ 1 m あたりの足元の床の位置のずれ（``lift_sensitivity``）がこれ以下の
+    # コマは、直線の基準に加えて 2 次式の基準でも浮いたときだけ補う。ずれにくい（高い・遠い）カメラでは、動き出しの
+    # 加速を直線の基準が追えずに出る見かけの浮きが高さに大きく出て、動いている所を補って消していた（合成の横のカメラ
+    # 3.1〜3.6 で、移動距離の 90% 点 0.44 → 0.28 m）。ずれやすい低いカメラ（角の合成 3〜7.5、実動画 4〜18）は
+    # 跳んだのを補い漏らす方が痛いので、前のとおり直線の基準だけで見る。0 で使わない
+    fill_both_max_sens: float = 4.0
     react_mps: float = 1.0          # これより速く動いたら動き出したとみなす [m/s]
     react_hold_s: float = 0.1       # その速さが続く長さ [s]
     react_lead_s: float = 0.2       # 相手が打つこれだけ前からの動き出しも数える（読んで動いた）[s]
@@ -220,6 +226,17 @@ def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_
     return median_filter(np.nan_to_num(lift), 3, mode="nearest") if len(lift) >= 3 else lift
 
 
+def lift_sensitivity(g: pd.DataFrame, camera: Camera) -> np.ndarray:
+    """足が床から浮いた高さ 1 m あたりの、足元の床の位置のずれ [m/m]（各コマ）。
+
+    高さ h の足を床にあると見ると、カメラから遠ざかる向きへ「カメラからの水平の距離 × h ÷ (カメラの高さ − h)」
+    ずれるので、h が小さいときは「水平の距離 ÷ カメラの高さ」。低いカメラ・遠い選手ほど大きい。"""
+    C = np.asarray(camera.center, float).ravel()
+    if not C[2] > 0:
+        return np.full(len(g), np.inf)
+    return np.hypot(g["x"].to_numpy(float) - C[0], g["y"].to_numpy(float) - C[1]) / C[2]
+
+
 def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_size: tuple[int, int] | None = None,
                   o: FootworkOptions | None = None, mo: MovementOptions | None = None
                   ) -> dict[tuple[str, int], pd.DataFrame]:
@@ -247,9 +264,16 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             # 枠の高さが変わったコマ（カメラへ近づく・離れる動き）は浮いたとみなさない
             lift = median_filter(np.nan_to_num(np.where(depth <= o.split_max_depth, lift, 0.0)), 3, mode="nearest")
             fill_lift = lift
-            if o.split_quadratic:
-                lift = median_filter(np.nan_to_num(_lift(g, camera, *o.lift_gap_s, with_depth=True, quadratic=True)[0]),
-                                     3, mode="nearest")
+            if o.split_quadratic or o.fill_both_max_sens > 0:
+                qlift, qdepth = _lift(g, camera, *o.lift_gap_s, with_depth=True, quadratic=True)
+                if o.fill_both_max_sens > 0:
+                    # ずれにくいコマは、2 次式の基準でも浮いたときだけ補う（S12）
+                    qfill = median_filter(np.nan_to_num(np.where(qdepth <= o.split_max_depth, qlift, 0.0)), 3,
+                                          mode="nearest")
+                    both = lift_sensitivity(g, camera) <= o.fill_both_max_sens
+                    fill_lift = np.where(both, np.fmin(lift, qfill), lift)
+                if o.split_quadratic:
+                    lift = median_filter(np.nan_to_num(qlift), 3, mode="nearest")
             jlift, jdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True)
             jlift = median_filter(np.nan_to_num(jlift), 3, mode="nearest")
         else:

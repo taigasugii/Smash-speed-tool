@@ -465,3 +465,41 @@ def test_height_noise_moves_only_box_top():
     rel = (a["y0"] - c["y0"]).to_numpy(float) / h
     assert 0.009 < float(np.std(rel)) < 0.015
     assert abs(float(np.mean(rel))) < 0.003
+
+
+def test_lift_sensitivity_matches_projection():
+    """S12：浮いた高さ 1 m あたりの床の位置のずれは、高さ h の足を床にあると見たときのずれ ÷ h に合う。"""
+    from smash_speed.footwork import lift_sensitivity
+
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        C = cam.center
+        g = pd.DataFrame({"x": [-5.0, -2.0, 1.0, 4.0], "y": [-2.0, 0.0, 1.5, 2.0]})
+        s = lift_sensitivity(g, cam)
+        h = 0.02
+        for (x, y), si in zip(g[["x", "y"]].to_numpy(float), s):
+            # 高さ h の点を通る、カメラからの光線が床に届く所
+            P = np.array([x, y, h])
+            G = C + (P - C) * C[2] / (C[2] - h)
+            assert abs(np.hypot(G[0] - x, G[1] - y) / h - si) < 0.02 * si
+    side = lift_sensitivity(pd.DataFrame({"x": [-6.0, 6.0], "y": [2.5, 2.5]}), rally_camera(CFG))
+    assert (side < 4.0).all()      # 横の高いカメラはコート全体でずれにくい側
+    corner = lift_sensitivity(pd.DataFrame({"x": [5.0], "y": [2.0]}), corner_rally_camera())
+    assert (corner > 4.0).all()    # 角の低いカメラの奥はずれやすい側
+
+
+def test_fill_both_improves_side_camera_and_keeps_corner():
+    """S12：横のカメラ（ずれにくい）では、2 次式の基準でも浮いたコマだけ補うと移動距離・最高の速さ・反応が正解に近づき、
+    角のカメラ（ほとんどずれやすい側）はほぼ変わらない。"""
+    old = FootworkOptions(fill_both_max_sens=0)
+    a = synthetic_benchmark(seed=0)
+    b = synthetic_benchmark(seed=0, o=old)
+    for c in ("move_distance_m", "move_peak_mps", "reaction_s"):
+        assert a[c]["p90_abs"] < b[c]["p90_abs"], (c, a[c], b[c])
+    assert a["move_distance_m"]["p90_abs"] < 0.8 * b["move_distance_m"]["p90_abs"]
+    assert a["split"]["fp"] <= b["split"]["fp"] and a["jump"] == b["jump"]
+    cam = corner_rally_camera()
+    a = synthetic_benchmark(seed=0, camera=cam)
+    b = synthetic_benchmark(seed=0, camera=cam, o=old)
+    for c in ("move_distance_m", "move_peak_mps", "reaction_s", "recovery_s"):
+        assert abs(a[c]["p90_abs"] - b[c]["p90_abs"]) <= 0.05 * b[c]["p90_abs"] + 1e-9, (c, a[c], b[c])
+    assert a["split"] == b["split"] and a["jump"] == b["jump"]
