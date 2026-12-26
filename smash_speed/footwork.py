@@ -42,16 +42,15 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict, dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.ndimage import median_filter
 
 from smash_speed.camera import Camera
-from smash_speed.movement import MovementOptions, _smooth, position_jitter, smooth_track
+from smash_speed.movement import MovementOptions, _smooth, position_jitter, restored_peak, smooth_track
 from smash_speed.shots import Shot
 
 FOOTWORK_CSV = "footwork.csv"
@@ -355,27 +354,6 @@ def _r(v: Any, nd: int = 3) -> float | None:
     return None if v is None or not np.isfinite(v) else round(float(v), nd)
 
 
-@lru_cache(maxsize=1)
-def _min_jerk_ratio() -> tuple[np.ndarray, np.ndarray]:
-    """最小躍度の動き（長さ T）をガウス（標準偏差 σ）でならしたときの、山の比（ならした山 ÷ 本当の山）を T/σ ごとに。"""
-    q = np.linspace(0.5, 40.0, 400)
-    tau = np.linspace(-1.5, 2.5, 4000)   # T = 1 の単位
-    dt = tau[1] - tau[0]
-    v = np.where((tau >= 0) & (tau <= 1), 30 * tau ** 2 * (1 - tau) ** 2, 0.0)
-    return q, np.array([gaussian_filter1d(v, (1.0 / x) / dt).max() / 1.875 for x in q])
-
-
-def _cross(t: np.ndarray, s: np.ndarray, k: int, level: float, step: int) -> float:
-    """``k`` から ``step`` の向きに進んで、``s`` が ``level`` を下回る時刻（コマの間は直線）。"""
-    i = k
-    while 0 <= i + step < len(s) and s[i + step] > level:
-        i += step
-    j = i + step
-    if not 0 <= j < len(s) or s[i] == s[j]:
-        return float(t[i])
-    return float(t[j] + (level - s[j]) * (t[i] - t[j]) / (s[i] - s[j]))
-
-
 def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> float | None:
     """``t0``〜``t1`` の最高の速さ。ならし（``peak_sigma_s``）で削れた山の分を戻す（S1）。
 
@@ -411,23 +389,8 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     t = ww["t"].to_numpy(float)
     s = np.nan_to_num(ww["peak_speed"].to_numpy(float))
     k = int(np.argmin(np.abs(t - tk)))
-    f2 = (_cross(t, s, k, pk / 2, 1) - _cross(t, s, k, pk / 2, -1)) ** 2 - (2.3548 * sig) ** 2
-    if f2 <= 0:
-        return pk
-    dur = math.sqrt(f2) / 0.5412
-    q, ratio = _min_jerk_ratio()
-    r = max(o.restore_min_ratio, float(np.interp(dur / sig, q, ratio)))
-    # 山の前後の、速さが山の 1 割を下回る（または上がり始める）所までの位置の差
-    a = b = k
-    while a > 0 and s[a - 1] > 0.1 * pk and s[a - 1] <= s[a] * 1.05:
-        a -= 1
-    while b < len(s) - 1 and s[b + 1] > 0.1 * pk and s[b + 1] <= s[b] * 1.05:
-        b += 1
-    xy = ww[["x", "y"]].to_numpy(float)
-    d = float(np.hypot(*(xy[b] - xy[a])))
-    if d < o.restore_min_m:
-        return pk
-    return max(pk, min(pk / r, o.restore_slack * 1.875 * d / dur))
+    return max(pk, restored_peak(t, s, ww[["x", "y"]].to_numpy(float), k, pk, sig,
+                                 o.restore_min_ratio, o.restore_min_m, o.restore_slack))
 
 
 def reaction_time(tr: pd.DataFrame, t_prev: float, t_hit: float, target: np.ndarray,
