@@ -456,3 +456,21 @@ def test_old_drills_are_recounted_when_opened(web):
     assert not client.get("/api/drill").get_json()["recounted"]           # 知らせるのは 1 回だけ
     put("other", 2)
     assert client.post("/api/history").get_json()["n_recounted"] == 1
+
+
+def test_rough_streaks_are_marked_and_old_reports_are_renewed(web):
+    """打つ所が写っていない打球が多い動画：画面に目安と理由を出し、前の版のレポートも、開いたときに書き直す。"""
+    client, dd = web
+    _fake_drill(dd)
+    h = pd.read_csv(dd / drill.HITS_FILE)
+    h["method"] = "audio+track"
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    r = client.get("/api/drill").get_json()
+    assert "rough_share" not in r["stats"] and not client.get("/api/sessions").get_json()["rows"][0]["rough"]
+    assert "（目安）" not in client.get("/report/drill").get_data(as_text=True)
+    h["method"] = "audio"                        # レポートは書き直していない：前の版が書いたものにあたる
+    h.to_csv(dd / drill.HITS_FILE, index=False)
+    r = client.get("/api/drill").get_json()
+    assert r["stats"]["rough_share"] == 1.0 and "カメラを離すか向きを変えて" in r["stats"]["rough_words"]
+    assert client.get("/api/sessions").get_json()["rows"][0]["rough"]
+    assert "（目安）" in client.get("/report/drill").get_data(as_text=True)

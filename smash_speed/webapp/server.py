@@ -1926,6 +1926,7 @@ def sessions():
     """動画 1 本ずつの解析（基礎打ち・ショットの一覧）の一覧。新しい順。動画がもうなくても、レポートは見られる。"""
     from smash_speed import drill
     from smash_speed import video_queue as vq
+    from smash_speed.drill_sure import rough_share
     from smash_speed.rally_report import REPORT_FILE
 
     def read(p: Path) -> dict[str, Any]:
@@ -1945,7 +1946,7 @@ def sessions():
         if kind == "drill":
             st = read(d / drill.STATS_FILE)
             row.update(n=st.get("n_hits", info.get("n_hits")), longest=(st.get("streak_hits") or {}).get("max"),
-                       label=drill.DRILL_KINDS.get(st.get("kind")))
+                       rough=rough_share(d) is not None, label=drill.DRILL_KINDS.get(st.get("kind")))
         else:
             row.update(n=info.get("n_hits"), n_rallies=info.get("n_rallies"),
                        fastest=((info.get("by_type") or {}).get("smash") or {}).get("max_kmh"))    # ほかの種類の最高は、見つけまちがいが多い
@@ -1967,6 +1968,7 @@ def report_saved():
     p = _under_out_root(Path(d) / name)
     if p is None:
         abort(404)
+    _renew_drill_report(p.parent)
     if name != REPORT_FILE:
         return _page(p)
     # 練習まとめへのリンクは、今開いている動画のものではなく、このレポートと同じフォルダのものにする
@@ -2224,6 +2226,20 @@ def _under_out_root(p: str | Path) -> Path | None:
     return q if q.is_relative_to(root) and q.is_file() else None
 
 
+def _renew_drill_report(d: Path) -> None:
+    """前の版が書いた基礎打ちのレポートで、続いた本数が目安なのにそう書いていなければ、同じ結果から書き直す。"""
+    from smash_speed import drill, drill_sure
+    from smash_speed.rally_report import REPORT_FILE, write_drill_report
+
+    if busy() or not (d / drill.STATS_FILE).exists() or drill_sure.rough_share(d) is None:
+        return
+    try:
+        if 'id="rough"' not in (d / REPORT_FILE).read_text(encoding="utf-8"):
+            write_drill_report(d, json.loads((d / drill.STATS_FILE).read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError) as e:       # 書き直せなくても、前のレポートは見られる
+        app.logger.warning("レポートを書き直せませんでした: %s", e)
+
+
 def _page(path: Path):
     resp = send_file(path, mimetype="text/html", conditional=False)
     resp.headers["Cache-Control"] = "no-store"
@@ -2307,7 +2323,7 @@ def drill_result():
     返すもの：選べる練習の種類（``kinds``）、まとめ（``stats``：G5 の ``drill_stats.json``）、続いた打ち合いの表
     （``segments``：G4）、打った側の分け方（``sides``：G3）と人が直した所（``swap_all``・``streaks``：``drill_user``）。古い解析で ``drill_stats.json`` がなければ、その場で書く。
     """
-    from smash_speed import drill, drill_user
+    from smash_speed import drill, drill_sure, drill_user
     from smash_speed import video_queue as vq
     from smash_speed.shot_list import default_tracknet, tracknet_hint
 
@@ -2342,7 +2358,7 @@ def drill_result():
             sides = json.loads((d / drill.SIDES_INFO_FILE).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             sides = {}
-    return ok(done=True, dir=str(d), **start, kind=stats.get("kind") or default_kind, stats=stats,
+    return ok(done=True, dir=str(d), **start, kind=stats.get("kind") or default_kind, stats=drill_sure.mark(stats, d),
               segments=_records(seg), sides={"split": sides.get("split"), "n_sided": sides.get("n_sided"), **drill_user.load(d)},
               analysed_at=(d / drill.DETECT_INFO_FILE).stat().st_mtime, elapsed_s=info.get("elapsed_s"),
               warnings=info.get("video_warnings") or [], highlights=_drill_highlights(d), recounted=d in recounted)
@@ -2529,6 +2545,7 @@ def report_drill():
     p = _under_out_root(d / REPORT_FILE) if d is not None else None
     if p is None or not p.exists():
         abort(404)
+    _renew_drill_report(d)
     return _page(p)
 
 

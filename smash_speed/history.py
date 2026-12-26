@@ -33,6 +33,7 @@ from typing import Any
 
 import numpy as np
 
+from smash_speed.drill_sure import SHOOT_TIP, rough_share
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
 from smash_speed.speed_range import is_reliable
 
@@ -270,6 +271,7 @@ class DrillSession:
     span: tuple[float, float] = (0.0, float("inf"))
     analyzed: float = 0.0
     hits_version: int = 1                # 打球の見つけ方の版（``drill.HITS_VERSION``。書いていない前の出力は 1）
+    rough: bool = False                  # 打つ所が写っていない打球が多く、続いた本数は目安（``drill_sure``）
     detector: str = ""                   # シャトルの見つけ方（"tracknet" 練習させたモデル・"baseline" ふつう。書いていなければ ""）
 
 
@@ -314,7 +316,8 @@ def find_drill_sessions(root: str | Path, skipped: list[Skipped] | None = None) 
         date, src = _date_of(info, stats_path)
         out.append(DrillSession(d, date, src, Path(_video_of(info) or d.name).name, str(stats.get("kind") or ""), stats,
                                 _video_key(info, d), analyzed=stats_path.stat().st_mtime,
-                                hits_version=int(_num(info.get("hits_version")) or 1), detector=str(info.get("detector") or "")))
+                                hits_version=int(_num(info.get("hits_version")) or 1), detector=str(info.get("detector") or ""),
+                                rough=rough_share(d) is not None))
     # 練習の解析は最後に drill_stats.json を書くので、検出の記録だけがあるのは途中で止まった解析
     for info_path in sorted(root.rglob(DRILL_INFO_FILE)):
         if not (info_path.parent / DRILL_STATS_FILE).exists():
@@ -352,7 +355,8 @@ def drill_row(s: DrillSession, basis: str | None = None) -> dict[str, Any]:
             "tempo_median_s": _num(tp.get("median_s")), "tempo_mean_s": _num(tp.get("mean_s")),
             "tempo_cv": _num(tp.get("cv")), "streak_median": _num(sh.get("median")),
             "streak_max": None if streak_max is None else int(streak_max),
-            "share_10_plus": _num(sh.get("share_10_plus")), "hits_version": s.hits_version, "detector": s.detector}
+            "share_10_plus": _num(sh.get("share_10_plus")), "hits_version": s.hits_version, "detector": s.detector,
+            "rough": s.rough}
 
 
 def kind_tempo_basis(sessions: list[DrillSession]) -> dict[str, str]:
@@ -381,6 +385,7 @@ def drill_monthly_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """月ごと × 練習の種類（``all`` は全部）のまとめと、同じ種類の前の月（練習のあった月）との差。
 
     テンポ・続いた本数（中央値）・ばらつきは、その月の練習ごとの値の平均（練習 1 回を同じ重さにする）。
+    続いた本数は、目安の回（``rough``）を除いた平均。目安の回しかない月は ``streak_rough`` を真にし、前の月との差を出さない。
     """
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in rows:
@@ -389,17 +394,21 @@ def drill_monthly_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out, prev = [], {}
     for month, kind in sorted(groups, key=lambda k: (k[0], k[1] != "all", k[1])):
         g = groups[(month, kind)]
+        sure = [r for r in g if not r.get("rough")]
         m = {"month": month, "kind": kind, "n_sessions": len(g),
              "minutes": round(sum(r["minutes"] or 0 for r in g), 1),
              "active_minutes": round(sum(r["active_minutes"] or 0 for r in g), 1),
              "n_hits": int(sum(r["n_hits"] or 0 for r in g)),
-             "tempo_s": _mean([r["tempo_s"] for r in g]), "streak_median": _mean([r["streak_median"] for r in g], 1),
+             "tempo_s": _mean([r["tempo_s"] for r in g]), "streak_median": _mean([r["streak_median"] for r in sure or g], 1),
+             "streak_rough": not sure,
              "tempo_cv": _mean([r["tempo_cv"] for r in g]),
              "streak_max": max((r["streak_max"] or 0 for r in g), default=0)}
         p = prev.get(kind)
         for k in ("n_sessions", "minutes", "tempo_s", "streak_median", "tempo_cv"):
             m[f"d_{k}"] = (None if p is None or m[k] is None or p[k] is None
                            else round(m[k] - p[k], 3 if k in ("tempo_s", "tempo_cv") else 1))
+        if m["streak_rough"] or (p and p["streak_rough"]):
+            m["d_streak_median"] = None
         m["prev_month"] = p["month"] if p else None
         prev[kind] = m
         out.append(m)
@@ -443,6 +452,7 @@ section { background: var(--surface); border: 1px solid var(--border); border-ra
 .chart .ln { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .p1 { fill: var(--s1); } .chart .p2 { fill: var(--s2); }
 .chart .pt { stroke: var(--surface); stroke-width: 2; }
+.chart .p1r { fill: var(--surface); stroke: var(--s1); }
 .chart .lab { fill: var(--ink); font-size: 11px; }
 .chart .hit { fill: transparent; }
 .chart g.day:hover .pt { r: 6; }
@@ -548,6 +558,7 @@ def drill_chart(rows: list[dict[str, Any]], key: str, label: str, fmt: str = "{:
                 height: int = 200) -> str:
     """1 つの練習の種類の、練習ごとの値の推移（1 本の折れ線。練習は等間隔）。値が 2 つ未満なら書かない。"""
     pts = [(i, r[key]) for i, r in enumerate(rows) if r.get(key) is not None]
+    rough = {i for i, r in enumerate(rows) if key == "streak_median" and r.get("rough")}     # 目安の回は、線でつながず白い丸
     if len(pts) < 2:
         return ""
     vals = [v for _, v in pts]
@@ -567,11 +578,12 @@ def drill_chart(rows: list[dict[str, Any]], key: str, label: str, fmt: str = "{:
     for i, r in enumerate(rows):
         if i % every == 0 or i == n - 1:
             out.append(f'<text x="{X(i):.1f}" y="{height - 10}" text-anchor="middle">{escape(r["date"][5:])}</text>')
-    d = " ".join(f'{"M" if j == 0 else "L"}{X(i):.1f},{Y(v):.1f}' for j, (i, v) in enumerate(pts))
-    out.append(f'<path class="ln l1" d="{d}"/>')
+    d = " ".join(f'{"M" if j == 0 else "L"}{X(i):.1f},{Y(v):.1f}' for j, (i, v) in enumerate(p for p in pts if p[0] not in rough))
+    if d:
+        out.append(f'<path class="ln l1" d="{d}"/>')
     for i, v in pts:
-        out.append(f'<g class="day"><title>{escape(rows[i]["date"])}：{escape(label)} {fmt.format(v)}</title>'
-                   f'<circle class="pt p1" cx="{X(i):.1f}" cy="{Y(v):.1f}" r="4"/></g>')
+        out.append(f'<g class="day"><title>{escape(rows[i]["date"])}：{escape(label)} {fmt.format(v)}{"（目安）" if i in rough else ""}</title>'
+                   f'<circle class="pt {"p1r" if i in rough else "p1"}" cx="{X(i):.1f}" cy="{Y(v):.1f}" r="4"/></g>')
     out.append("</svg>")
     return "".join(out)
 
@@ -595,7 +607,7 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
                  f'{_f(m["minutes"])} 分{_diff(m["d_minutes"], " 分", "{:+.0f}")}', f'{_f(m["active_minutes"])} 分',
                  *(["—"] * 3 if mixed and m["kind"] == "all" else [
                  f'{_f(m["tempo_s"], "{:.2f}")} 秒{_diff(m["d_tempo_s"], " 秒")}',
-                 f'{_f(m["streak_median"], "{:.1f}")} 本{_diff(m["d_streak_median"], " 本", "{:+.1f}")}',
+                 f'{_f(m["streak_median"], "{:.1f}")} 本{"（目安）" if m.get("streak_rough") else ""}{_diff(m["d_streak_median"], " 本", "{:+.1f}")}',
                  f'{_f(m["tempo_cv"], "{:.2f}")}{_diff(m["d_tempo_cv"], "")}'])]
         cls = ' class="all"' if m["kind"] == "all" else ""
         body.append(f"<tr{cls}>" + "".join(f"<td{' class=n' if j >= 2 else ''}>{c}</td>" for j, c in enumerate(cells))
@@ -607,7 +619,7 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
              'テンポは打つ間隔（短いほど速い）、続いた本数は打ち合い 1 回のまん中の本数、ばらつきは打つ間隔のそろい方'
              '（0 に近いほどそろっている）です。1 か月に何回か練習したときは、その平均です。'
              f'{"種類が違うとテンポなどは比べられないので、「すべて」の行には出しません。" if mixed else ""}'
-             f'{_version_note(drows)}</p></section>']
+             f'{_version_note(drows)}{_rough_note(drows)}</p></section>']
     for k in sorted({r["kind"] for r in drows}, key=lambda k: (k == "", k)):
         rows = [r for r in drows if r["kind"] == k]
         charts = []
@@ -619,8 +631,8 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
                               f'<div class="narrow">{drill_chart(rows, key, label, fmt, 400, 200)}</div>')
         last = rows[-1]
         note = (f'{len(rows)} 回の練習（{rows[0]["date"]}〜{last["date"]}）。いちばん新しい練習：'
-                f'テンポ {_f(last["tempo_s"], "{:.2f}")} 秒・続いた本数 {_f(last["streak_median"], "{:.1f}")} 本・'
-                f'ばらつき {_f(last["tempo_cv"], "{:.2f}")}。{_tempo_basis_note(rows)}{_version_note(rows)}')
+                f'テンポ {_f(last["tempo_s"], "{:.2f}")} 秒・続いた本数 {_f(last["streak_median"], "{:.1f}")} 本{"（目安）" if last.get("rough") else ""}・'
+                f'ばらつき {_f(last["tempo_cv"], "{:.2f}")}。{_tempo_basis_note(rows)}{_version_note(rows)}{_rough_note(rows)}')
         parts.append(f'<section><h2>基礎打ちの推移：{escape(_kind_label(k))}</h2><p class="note">{note}</p>'
                      f'{"".join(charts) or "<p class=note>練習が 2 回になると推移の図が出ます。</p>"}</section>')
     return "".join(parts)
@@ -648,6 +660,13 @@ def _version_note(rows: list[dict[str, Any]]) -> str:
         text += (f"シャトルの見つけ方が違う回が混ざっています（練習させた見つけ方 {model} 回・ほか {other} 回）。"
                  "見つけ方が違うと、同じ動画でも続いた本数などが変わります。")
     return text
+
+
+def _rough_note(rows: list[dict[str, Any]]) -> str:
+    """続いた本数が目安の回があるときの注意（``drill_sure``）。"""
+    n = sum(bool(r.get("rough")) for r in rows)
+    return (f"{n} 回は、打つ所が画面に写っていない打球が多いので、続いた本数は目安です（図では白い丸。ほかの回があれば、月の平均には入れません）。"
+            f"増えた・減ったの判断には使わないでください。{SHOOT_TIP}") if n else ""
 
 
 def _f(v: Any, fmt: str = "{:.0f}") -> str:
