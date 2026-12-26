@@ -82,6 +82,15 @@ class FootworkOptions:
     # 3.1〜3.6 で、移動距離の 90% 点 0.44 → 0.28 m）。ずれやすい低いカメラ（角の合成 3〜7.5、実動画 4〜18）は
     # 跳んだのを補い漏らす方が痛いので、前のとおり直線の基準だけで見る。0 で使わない
     fill_both_max_sens: float = 4.0
+    # 頭の揺れの許し（S13）：スプリットステップの浮いた高さは足と頭の小さい方なので、枠の上の辺だけのコマごとの揺れ
+    # （実動画で 1.2〜2 cm）がそのまま低めに出て、本当の跳びを見落とす（合成の揺れ 1.2% で角の再現率 0.97 → 0.91）。
+    # 頭の浮いた高さに、その選手の頭だけの揺れ（``_head_noise`` から足の揺れを二乗で引いた分）の ``split_head_slack_k`` 倍
+    # （``split_head_slack_max_m`` まで）を足してから比べる。足だけが上がったのを通さないよう、``split_head_smooth_s`` で
+    # ならした頭 + ``split_head_confirm_m`` を上限にする（前の高さより下げはしない）。``split_head_slack_k`` 0 で前のとおり
+    split_head_slack_k: float = 1.5
+    split_head_slack_max_m: float = 0.03
+    split_head_smooth_s: float = 0.1
+    split_head_confirm_m: float = 0.02
     react_mps: float = 1.0          # これより速く動いたら動き出したとみなす [m/s]
     react_hold_s: float = 0.1       # その速さが続く長さ [s]
     react_lead_s: float = 0.2       # 相手が打つこれだけ前からの動き出しも数える（読んで動いた）[s]
@@ -196,13 +205,9 @@ def _quad_baseline(t: np.ndarray, v: np.ndarray, inner_s: float, outer_s: float)
     return out
 
 
-def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_depth: bool = False,
-          quadratic: bool = False) -> Any:
-    """枠の下の辺（足）と上の辺（頭）が、前後の基準（``_gap_baseline``。``quadratic`` なら ``_quad_baseline``）より
-    上がった高さの小さい方 [m]。
-
-    跳ぶと足も頭も同じだけ上がる。足だけ（踏み込み・足を上げる）、頭だけ（伸び上がる）の動きは小さい方で落ちる。
-    画像の上の差 [px] を、基準の床の位置での 1 m の縦の長さ [px] で割って高さにする。"""
+def _lift_parts(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, quadratic: bool = False
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """枠の下の辺（足）と上の辺（頭）が、前後の基準より上がった高さ [m] と、枠の高さの基準からの変わり方（各コマ）。"""
     t = g["t"].to_numpy(float)
     baseline = _quad_baseline if quadratic else _gap_baseline
     base = {c: baseline(t, g[c].to_numpy(float), inner_s, outer_s) for c in ("x", "y", "v", "y0")}
@@ -215,15 +220,58 @@ def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_
     with np.errstate(invalid="ignore", divide="ignore"):
         foot = np.where(ppm > 0, (base["v"] - g["v"].to_numpy(float)) / ppm, np.nan)
         head = np.where(ppm > 0, (base["y0"] - g["y0"].to_numpy(float)) / ppm, np.nan)
-    lift = np.fmin(foot, head)
-    if with_depth:
         # 枠の高さの、基準からの変わり方。跳んでも枠の高さはほぼ変わらず、カメラへ近づく・離れると変わる
         h = (g["v"] - g["y0"]).to_numpy(float)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            depth = np.abs(h / (base["v"] - base["y0"]) - 1)
+        depth = np.abs(h / (base["v"] - base["y0"]) - 1)
+    return foot, head, depth
+
+
+def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_depth: bool = False,
+          quadratic: bool = False) -> Any:
+    """枠の下の辺（足）と上の辺（頭）が、前後の基準（``_gap_baseline``。``quadratic`` なら ``_quad_baseline``）より
+    上がった高さの小さい方 [m]。
+
+    跳ぶと足も頭も同じだけ上がる。足だけ（踏み込み・足を上げる）、頭だけ（伸び上がる）の動きは小さい方で落ちる。
+    画像の上の差 [px] を、基準の床の位置での 1 m の縦の長さ [px] で割って高さにする。"""
+    foot, head, depth = _lift_parts(g, camera, inner_s, outer_s, quadratic)
+    lift = np.fmin(foot, head)
+    if with_depth:
         return lift, depth
     # 1 コマだけの外れ（足を開いた・枠の揺れ）を落とす
     return median_filter(np.nan_to_num(lift), 3, mode="nearest") if len(lift) >= 3 else lift
+
+
+def _split_lift(foot: np.ndarray, head: np.ndarray, fps: float, o: FootworkOptions) -> np.ndarray:
+    """スプリットステップの浮いた高さ [m]：足と、揺れの分を許した頭（S13。``split_head_slack_k``）の小さい方。"""
+    if o.split_head_slack_k <= 0:
+        return np.fmin(foot, head)
+    plain = np.fmin(foot, head)
+    # 足の揺れが頭の揺れ以上（揺れの大きい選手）なら、見落としより誤りが増えるので許さない
+    sig = float(np.sqrt(max(0.0, _head_noise(foot, head) ** 2 - _frame_noise(foot) ** 2)))
+    slack = min(o.split_head_slack_max_m, o.split_head_slack_k * sig)
+    lift = np.fmin(foot, head + slack)
+    if o.split_head_confirm_m > 0:
+        # 頭が続けて上がっていないのに足だけ上がったコマは通さない（前の高さより下げはしない）
+        n = _odd(o.split_head_smooth_s * fps)
+        smooth = pd.Series(head).rolling(n, center=True, min_periods=1).mean().to_numpy(float) if n > 1 else head
+        lift = np.fmax(plain, np.fmin(lift, smooth + o.split_head_confirm_m))
+    return lift
+
+
+def _head_noise(foot: np.ndarray, head: np.ndarray) -> float:
+    """頭（枠の上の辺）だけのコマごとの揺れの見積もり [m]：頭と足の浮いた高さの差の 2 階差分の MAD から。
+
+    跳んでも、選手が動いても差はなめらかにしか変わらないので、コマごとに揺れるのは頭の向き・腕の上げ下げの分。
+    合成の ``height_noise`` 0.012 で 2.2〜2.5 cm、0 で 0.03 cm 以下。実動画は 1.2〜2.0 cm。"""
+    return _frame_noise(head - foot)
+
+
+def _frame_noise(v: np.ndarray) -> float:
+    """コマごとの揺れの標準偏差の見積もり：2 階差分の MAD ÷ √6（なめらかな動きは 2 階差分にほとんど残らない）。"""
+    dd = np.diff(v[np.isfinite(v)], 2)
+    if len(dd) < 10:
+        return 0.0
+    return 1.4826 * float(np.median(np.abs(dd - np.median(dd)))) / np.sqrt(6)
 
 
 def lift_sensitivity(g: pd.DataFrame, camera: Camera) -> np.ndarray:
@@ -265,7 +313,8 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             lift = median_filter(np.nan_to_num(np.where(depth <= o.split_max_depth, lift, 0.0)), 3, mode="nearest")
             fill_lift = lift
             if o.split_quadratic or o.fill_both_max_sens > 0:
-                qlift, qdepth = _lift(g, camera, *o.lift_gap_s, with_depth=True, quadratic=True)
+                qfoot, qhead, qdepth = _lift_parts(g, camera, *o.lift_gap_s, quadratic=True)
+                qlift = np.fmin(qfoot, qhead)
                 if o.fill_both_max_sens > 0:
                     # ずれにくいコマは、2 次式の基準でも浮いたときだけ補う（S12）
                     qfill = median_filter(np.nan_to_num(np.where(qdepth <= o.split_max_depth, qlift, 0.0)), 3,
@@ -273,7 +322,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                     both = lift_sensitivity(g, camera) <= o.fill_both_max_sens
                     fill_lift = np.where(both, np.fmin(lift, qfill), lift)
                 if o.split_quadratic:
-                    lift = median_filter(np.nan_to_num(qlift), 3, mode="nearest")
+                    lift = median_filter(np.nan_to_num(_split_lift(qfoot, qhead, fps, o)), 3, mode="nearest")
             jlift, jdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True)
             jlift = median_filter(np.nan_to_num(jlift), 3, mode="nearest")
         else:

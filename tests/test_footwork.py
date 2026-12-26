@@ -503,3 +503,64 @@ def test_fill_both_improves_side_camera_and_keeps_corner():
     for c in ("move_distance_m", "move_peak_mps", "reaction_s", "recovery_s"):
         assert abs(a[c]["p90_abs"] - b[c]["p90_abs"]) <= 0.05 * b[c]["p90_abs"] + 1e-9, (c, a[c], b[c])
     assert a["split"] == b["split"] and a["jump"] == b["jump"]
+
+
+def _split_with_head_noise(cam, seed, kind, h, o=None):
+    """止まった o の選手の、2.0 秒の 0.05 秒前を山にした動き（``kind``：jump は 0.24 秒跳ぶ、foot は枠の下の辺だけ、
+    head は上の辺だけが h [m] ぶん上がる）を、枠の上の辺の揺れ 1.2% の下で見て、スプリットステップとしたか。"""
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": np.tile([3.0, 0.5], (len(T), 1))}
+    d = observe_players(T, feet, cam, np.random.default_rng(seed), jitter=0, outlier_rate=0, drift=0, swing=0,
+                        lift={"o": _bump(1.95, h, 0.24)} if kind == "jump" else None, height_noise=0.012)
+    if kind in ("foot", "head"):
+        m = d["side"] == "o"
+        b = _bump(1.95, h / 1.75, 0.24) * (d.loc[m, "v"] - d.loc[m, "y0"]).to_numpy(float)   # 枠の高さ 1.75 m
+        for c in (("y0",) if kind == "head" else ("v", "y1")):
+            d.loc[m, c] = d.loc[m, c].to_numpy(float) - b
+    tr = player_tracks(d, cam, o=o)[("o", 0)]
+    return bool(shot_footwork(tr, 2.8, 2.0, None, np.array([3.0, 0.5]), o)["split_step"])
+
+
+def test_head_noise_estimate():
+    """S13：頭と足の差の揺れの見積もりは、枠の上の辺の揺れ（``height_noise`` × 枠の高さ 1.75 m）に合い、揺れなしでは 0 に近い。"""
+    from smash_speed.footwork import _head_noise, _lift_parts
+
+    cam = corner_rally_camera()
+    feet = {"o": _walk((3.0, 0.5), (5.0, -1.5), 2.0, 3.5)}
+    for hn, lo, hi in ((0.0, 0.0, 0.002), (0.012, 0.016, 0.026)):
+        d = observe_players(T, feet, cam, np.random.default_rng(3), jitter=0, outlier_rate=0, drift=0, swing=0,
+                            lift={"o": _bump(2.5, 0.08, 0.24)}, height_noise=hn)
+        foot, head, _ = _lift_parts(d, cam, *FootworkOptions().lift_gap_s, quadratic=True)
+        assert lo <= _head_noise(foot, head) <= hi, hn
+
+
+def test_split_step_kept_under_head_noise():
+    """S13：枠の上の辺がコマごとに 1.2% 揺れても、止まって 5 cm 跳んだのを前より見落とさない。
+    頭だけが上がる（腕を伸ばす）のは通さず、足だけが上がるのを通す数は前とほぼ同じ。"""
+    old = FootworkOptions(split_head_slack_k=0)
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        n = {}
+        for name, o in (("new", None), ("old", old)):
+            n[name] = [sum(_split_with_head_noise(cam, s, kind, h, o) for s in range(20))
+                       for kind, h in (("jump", 0.05), ("head", 0.15), ("foot", 0.10))]
+        assert n["new"][0] >= 18 and n["new"][0] >= n["old"][0] + 3, n
+        assert n["new"][1] == 0, n
+        assert n["new"][2] <= n["old"][2] + 3, n
+
+
+def test_split_recall_up_under_head_noise_synthetic_rallies():
+    """S13：合成ラリー（揺れ 0・1 倍）で、枠の上の辺の揺れ 1.2% のときの見落としが減り、揺れなしでは前と同じ。
+    ほかの列は変わらない。"""
+    old = FootworkOptions(split_head_slack_k=0)
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        new_n, old_n = np.zeros(3, int), np.zeros(3, int)
+        for noise in (0.0, 1.0):
+            a = synthetic_benchmark(camera=cam, noise_scale=noise, seed=0, height_noise=0.012)
+            b = synthetic_benchmark(camera=cam, noise_scale=noise, seed=0, height_noise=0.012, o=old)
+            new_n += [a["split"][c] for c in ("tp", "fp", "fn")]
+            old_n += [b["split"][c] for c in ("tp", "fp", "fn")]
+            for c in ("reaction_s", "move_distance_m", "move_peak_mps", "prep_s", "recovery_s", "jump"):
+                assert a[c] == b[c], (noise, c)
+        assert new_n[2] < old_n[2] and new_n[1] <= old_n[1] + 1, (new_n, old_n)
+        a = synthetic_benchmark(camera=cam, noise_scale=0.0, seed=0)
+        b = synthetic_benchmark(camera=cam, noise_scale=0.0, seed=0, o=old)
+        assert a == b
