@@ -2,6 +2,7 @@
 
 import json
 
+import cv2
 import numpy as np
 import pytest
 
@@ -32,37 +33,91 @@ def test_back_extrapolate_decelerating_track():
     assert u0[0] == pytest.approx(x[0] - 100 - 100 / 0.6, abs=1e-6)
 
 
-def test_a_shot_too_fast_to_rank_is_analyzed_too():
-    """だいたいの推定が速すぎただけの球は、本当に速いことがあるので、上位の数とは別に選ぶ。"""
+def test_shots_with_an_unreliable_rough_speed_are_added_to_the_top():
+    """だいたいの初速が決まらなかった球は、本当に速いことがあるので、上位の数とは別に選ぶ（確かな球を押し出さない）。"""
     def c(i, kmh, **k):
-        return Candidate(i, float(i), 1.0, 0.0, 1.0, **{"status": "ok", "rough_kmh": kmh, "rough_rms_px": 1.0 + i, **k})
+        return Candidate(i, float(i), 1.0, 0.0, 1.0, **{"status": "ok", "rough_kmh": kmh, "rough_rms_px": 1.0, **k})
     cands = [c(i, 200.0 + i, smash_like=True) for i in range(10)]
-    cands += [c(i, 612.0, doubtful=True, too_fast=True) for i in range(10, 16)]
+    cands += [c(i, 600.0 + i, doubtful=True, too_fast=True) for i in range(10, 12)]
+    cands += [c(i, 300.0 + i, smash_like=True, redone=True) for i in range(12, 16)]
     cands += [c(20, 612.0, doubtful=True), c(21, 90.0), c(22, 612.0, too_fast=True, status="fit_failed")]
     ranked = select_candidates(cands, 8)
-    assert [x.id for x in ranked] == list(range(9, -1, -1))
-    fast = list(range(10, 10 + batch.MAX_TOO_FAST))                       # ずれの小さい順に、上限まで
-    assert [x.id for x in cands if x.selected] == list(range(2, 10)) + fast
+    assert [x.id for x in ranked] == [15, 14, 13, 12, *range(9, -1, -1)]
+    assert [x.id for x in cands if x.selected] == [*range(2, 10), 10, 11, 14, 15]    # 足すのは速い順に MAX_UNSURE 個まで
+    assert batch.MAX_UNSURE == 4
+    for x in cands:
+        x.selected = False
+    select_candidates(cands[8:], 8)                       # 確かな球が少なければ、空いた分も使う（合わせて 12 個まで）
+    assert sum(x.selected for x in cands) == 8
     for x in cands:
         x.selected = False
     select_candidates(cands, 0)
     assert not any(x.selected for x in cands)
 
 
-@pytest.mark.parametrize("fps, late, blind", [(240, 0.05, False), (30, 0.05, False), (30, 0.2, True)])
-def test_blind_time_after_the_hit_does_not_depend_on_fps(fps, late, blind):
-    """打ってから写るまでの長さは時間で見る（240 fps の 12 コマは 0.05 秒で、怪しくない）。"""
+def _smash(eye=(-7.8, -5.3, 1.0), target=(0.0, 0.0, 1.7), f=840.0, v0=(95.0, 4.0, -14.0)):
+    """（カメラ、設定、軌道の画面上の位置を返す関数、本当の初速 [km/h]）。"""
     from smash_speed.camera import look_at
     from smash_speed.physics import PhysicsParams, simulate_until_ground
 
     cfg = load_config()
-    cam = look_at(np.array([-10.0, -4.0, 3.0]), np.array([0.0, 0.0, 1.0]), 1500.0, 1920, 1080)
-    tr = simulate_until_ground(np.array([-4.0, 0.0, 2.5]), np.array([60.0, 0.0, -8.0]), 0.0, PhysicsParams.from_config(cfg), n_dense=2000)
-    t = np.arange(late, 0.4, 1 / fps)
-    uv = cam.project(np.column_stack([np.interp(t, tr["t"], tr["pos"][:, k]) for k in range(3)]))
-    r = batch.rough_estimate(t, uv, 0.02, cam, cfg)
+    cam = look_at(np.array(eye), np.array(target), f, 1920, 1080)      # 既定は角の低い所（実動画に多い位置）
+    v0 = np.array(v0)
+    tr = simulate_until_ground(np.array([-4.0, 0.0, 2.5]), v0, 0.0, PhysicsParams.from_config(cfg), n_dense=2000)
+    def uv(t):
+        return cam.project(np.column_stack([np.interp(t, tr["t"], tr["pos"][:, k]) for k in range(3)]))
+    return cam, cfg, uv, float(np.linalg.norm(v0) * 3.6), float(tr["t"][-1])
+
+
+@pytest.mark.parametrize("fps, late, blind", [(240, 0.05, False), (30, 0.05, False), (30, 0.2, True)])
+def test_blind_time_after_the_hit_does_not_depend_on_fps(fps, late, blind):
+    """打ってから写るまでの長さは時間で見る（240 fps の 12 コマは 0.05 秒で、怪しくない）。軌道を選ぶときだけは、コマ数も見る。"""
+    cam, cfg, uv, _, t_end = _smash((-10.0, -4.0, 3.0), (0.0, 0.0, 1.0), 1500.0, (60.0, 0.0, -8.0))
+    t = np.arange(late, t_end, 1 / fps)
+    r = batch.rough_estimate(t, uv(t), 0.02, cam, cfg)
     assert r["status"] == "ok" and ("写っていません" in r["note"]) == blind
+    assert r["late"] == (blind or fps == 240)
     assert not (r["too_fast"] and r["smash_like"])
+
+
+def test_rough_speed_ignores_the_track_after_the_shot():
+    """打ち返された後までつながった軌道は、後ろを切って当てはめ直す。合っている軌道はそのまま。"""
+    cam, cfg, uv, _, t_end = _smash()
+    t = np.arange(0.01, t_end, 1 / 60)
+    good, back = uv(t), uv(t)[::-1][1:]
+    onset = float(np.linalg.norm(cam.center - np.array([-4.0, 0.0, 2.5]))) / 343.0
+    r = batch.rough_estimate(t, good, onset, cam, cfg)
+    assert batch._trimmed_estimate(r, t, good, onset, cam, cfg) is r
+    tt, uu = np.concatenate([t, t[-1] + np.arange(1, len(back) + 1) / 60]), np.vstack([good, back])
+    bad = batch.rough_estimate(tt, uu, onset, cam, cfg)
+    assert bad["doubtful"] and not bad["smash_like"]
+    fixed = batch._trimmed_estimate(bad, tt, uu, onset, cam, cfg)
+    assert fixed["redone"] and fixed["smash_like"] and fixed["rough_kmh"] == pytest.approx(r["rough_kmh"], rel=0.15)
+
+
+def test_short_track_is_searched_in_the_images():
+    """数コマしかつながらず遅く見えた速い球は、画像から探し直す。シャトルが写っていなければ元のまま。"""
+    cam, cfg, uv, kmh, t_end = _smash()
+    rng = np.random.default_rng(0)
+    base = rng.normal(110, 2, (540, 960))
+    def frames(draw):
+        out = []
+        for k in range(-3, 22):
+            t, img = k / 30 + 0.01, (base + rng.normal(0, 1, base.shape)).clip(0, 255).astype(np.uint8)
+            if draw and 0 < t < t_end:
+                p = uv(np.linspace(t - 0.002, t + 0.002, 5)) / 2
+                cv2.polylines(img, [p.round().astype(np.int32)], False, 245, 3)
+            out.append((k + 3, t, img))
+        return out
+    r = {"status": "ok", "t_impact": 0.0, "rough_kmh": 46.0, "rough_rms_px": 3.0, "n_frames": 4, "doubtful": False, "note": "",
+         "smash_like": False, "too_fast": False, "hitter": {"x": -4.3, "y": 0.0}, "landing": {"x": -1.0, "y": 0.5}}
+    got = batch._short_track_estimate(r, frames(True), 0.5, cam, cfg)
+    assert got["redone"] and got["smash_like"] and got["rough_kmh"] == pytest.approx(kmh, rel=0.3)
+    assert got["landing"]["x"] > 0
+    assert batch._short_track_estimate(r, frames(False), 0.5, cam, cfg) is r
+    for keep in ({"n_frames": 12}, {"rough_kmh": 260.0}, {"rough_kmh": 600.0, "too_fast": True, "doubtful": True}, {"status": "no_track"}):
+        q = {**r, **keep}
+        assert batch._short_track_estimate(q, frames(True), 0.5, cam, cfg) is q
 
 
 @pytest.fixture(scope="module")

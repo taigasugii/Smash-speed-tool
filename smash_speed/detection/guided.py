@@ -331,7 +331,7 @@ def search_launch(maps: list[tuple[int, float, np.ndarray]], camera: Camera, pla
     """打つ向きが分からないときに、スマッシュらしい軌道をざっと探す（``search_trajectory`` の 1 段目だけの軽い版。1 回 2 秒弱）。
 
     向きを ``plane`` から ±24° まで広く調べる代わりに、刻みは粗く、初速（30〜120 m/s）と打ち出し角（−30〜+5°）を
-    スマッシュの範囲に絞る。初速は 1〜2 割遅めに出やすいので、順番を付けるのに使う。
+    スマッシュの範囲に絞る。初速は 1〜3 割遅めに出やすいので、順番を付けるのにだけ使う。
     """
     if not maps:
         return None
