@@ -53,6 +53,21 @@ DRILLS: dict[str, DrillSpec] = {
 }
 # 完了の条件で 3 回ずつ作る 4 種類
 MAIN_DRILLS = ("drive", "push_receive", "smash_receive", "clear")
+# 球出しを実動画に近づけた場面（``FeedOptions``）の、練習の種類とカメラ。練習の動画 4 本と同じく、スマッシュレシーブだけ手前の人の打点が写らない
+FEED_SCENES = (("drive", "oblique"), ("push_receive", "oblique"), ("smash", "low"), ("smash_receive", "oblique"))
+
+
+@dataclass
+class FeedOptions:
+    """実動画に近い球出し（N15）。値は練習の動画 4 本の正解の区間（``agent/truth/drill_windows.json``）のとぎれ 29 か所に合わせた。"""
+
+    far_p: float = 0.6                               # 奥の人（o）が出す割合（17/29）
+    quick_p: float = 0.55                            # とぎれた後、すぐ出す割合（最後の打球から 2.5 秒以内。16/29）
+    quick_s: tuple[float, float] = (1.2, 2.3)        # すぐ出すときの、最後の打球から球出しまで [s]
+    slow_s: tuple[float, float] = (2.5, 7.5)         # そのほか [s]
+    held_p: float = 0.7                              # 出す前の、手に持った・軽く上げたシャトルが写る割合（画面の外・短すぎる分を除くと 16/29 くらいになる）
+    held_s: tuple[float, float] = (0.3, 1.0)         # それが出ている長さ [s]
+    held_drop_m: float = 0.3                         # 手元から打点まで下がる高さ [m]
 
 
 @dataclass
@@ -64,6 +79,7 @@ class DrillOptions:
     pause_s: tuple[float, float] = (3.0, 10.0)  # とぎれた後、拾って球を出し直すまで
     ends: dict[str, float] = field(default_factory=lambda: {"net": 0.35, "out": 0.3, "in": 0.35})
     jitter: float = 0.15                        # 打つ時刻を窓の中のどこにするか（0〜1）のばらつき
+    feed: FeedOptions | None = None             # あれば、球出しを実動画に近づける（``pause_s`` は使わない）
     fatigue: float = 0.0                        # 疲れ：最後の打ち合いの ``tired``（``make_streak``。0 でなし、1 でかなり遅く打つ）
     clutter: ClutterOptions = field(default_factory=lambda: ClutterOptions(neighbor=False))
 
@@ -76,6 +92,7 @@ class DrillScene(ClutterScene):
     """基礎打ちの場面。``rallies`` が続いた打ち合い（1 つ 1 つが 1 本のつながり）。"""
 
     kind: str = "drive"
+    held: list[tuple[float, np.ndarray]] = field(default_factory=list)   # 球出しの前にシャトルが手元に写る（写りはじめの時刻・打点）
 
     def streaks(self) -> list[tuple[float, float, int, dict[str, int]]]:
         """続いた打ち合いの（はじめの打球・最後の打球の時刻、本数、打った側ごとの本数）。"""
@@ -99,8 +116,9 @@ def _window(seg: FlightSegment, hit_z_m: tuple[float, float], phys: PhysicsParam
 
 
 def make_streak(rng: np.random.Generator, phys: PhysicsParams, kind: str, n_hits: int, t_start: float = 0.0,
-                end: str = "in", jitter: float = 0.15, tired: float = 0.0, max_tries: int = 12) -> SyntheticRally:
-    """練習 ``kind`` の続いた打ち合い（最大 ``n_hits`` 本）を作る。1 本目は h の側が打つ。
+                end: str = "in", jitter: float = 0.15, tired: float = 0.0, max_tries: int = 12,
+                first: str = "h") -> SyntheticRally:
+    """練習 ``kind`` の続いた打ち合い（最大 ``n_hits`` 本）を作る。1 本目は ``first`` の側が打つ（人ごとの打つショットは同じ）。
 
     次の打球は、前のショットが打てる高さまで下りてきた間（``_window``）の、先頭から ``jitter`` 程度のばらつきの所で打つ。
     ``tired``（0〜）が大きいほど、打てる高さの下の端を ``0.5 * tired`` m 下げ、打てる間の遅い方で打つ（疲れて遅く打つ）。つなげなくなれば、そこで床に落ちて終わる。
@@ -109,7 +127,7 @@ def make_streak(rng: np.random.Generator, phys: PhysicsParams, kind: str, n_hits
     spec = DRILLS[kind]
     pattern = spec.pattern
     for _ in range(max_tries):  # つなげずに 1〜2 本で終わったときは、作り直す
-        streak = _build_streak(rng, phys, spec, n_hits, t_start, jitter, tired, max_tries)
+        streak = _build_streak(rng, phys, spec, n_hits, t_start, jitter, tired, max_tries, first)
         if len(streak.segments) >= min(n_hits, 3):
             break
     segs = streak.segments
@@ -124,9 +142,9 @@ def make_streak(rng: np.random.Generator, phys: PhysicsParams, kind: str, n_hits
 
 
 def _build_streak(rng: np.random.Generator, phys: PhysicsParams, spec: DrillSpec, n_hits: int, t_start: float,
-                  jitter: float, tired: float, max_tries: int) -> SyntheticRally:
-    pattern = spec.pattern
-    segs = [make_typed_shot(pattern[0], rng, phys, side="h", t_hit=t_start)]
+                  jitter: float, tired: float, max_tries: int, first: str = "h") -> SyntheticRally:
+    pattern = spec.pattern if first == "h" else spec.pattern[1:] + spec.pattern[:1]
+    segs = [make_typed_shot(pattern[0], rng, phys, side=first, t_hit=t_start)]
     while len(segs) < n_hits:
         prev = segs[-1]
         profile = pattern[len(segs) % len(pattern)]
@@ -162,14 +180,22 @@ def make_drill_scene(rng: np.random.Generator, phys: PhysicsParams, kind: str = 
     ends = list(o.ends)
     p_end = np.array([o.ends[e] for e in ends], float)
     rallies: list[SyntheticRally] = []
+    held: list[tuple[float, np.ndarray]] = []
     t = t_start
     for k in range(o.n_streaks):
         n = int(rng.integers(o.streak_hits[0], o.streak_hits[1] + 1))
         end = str(rng.choice(ends, p=p_end / p_end.sum()))
-        r = make_streak(rng, phys, kind, n, t, end, o.jitter, o.fatigue * k / max(o.n_streaks - 1, 1))
+        first = "o" if o.feed and rng.uniform() < o.feed.far_p else "h"
+        r = make_streak(rng, phys, kind, n, t, end, o.jitter, o.fatigue * k / max(o.n_streaks - 1, 1), first=first)
+        if o.feed and rng.uniform() < o.feed.held_p:
+            held.append((max(t - float(rng.uniform(*o.feed.held_s)), rallies[-1].t_end if rallies else 0.0), r.segments[0].p0))
         rallies.append(r)
-        t = r.t_end + float(rng.uniform(*o.pause_s))
-    return DrillScene(rallies, [], 7.5, phys, kind)
+        if o.feed:
+            wait = o.feed.quick_s if rng.uniform() < o.feed.quick_p else o.feed.slow_s
+            t = max(r.segments[-1].t_hit + float(rng.uniform(*wait)), r.t_end + 0.1)
+        else:
+            t = r.t_end + float(rng.uniform(*o.pause_s))
+    return DrillScene(rallies, [], 7.5, phys, kind, held)
 
 
 # =============================================================================
@@ -225,11 +251,36 @@ def clip_boxes(players: pd.DataFrame, width: int, height: int, min_visible: floa
     return p[seen >= min_visible * area].reset_index(drop=True)
 
 
+def _add_held(det: pd.DataFrame, scene: DrillScene, camera, times: np.ndarray, rng: np.random.Generator,
+              o: DrillOptions) -> pd.DataFrame:
+    """球出しの前に手元にあるシャトルを、短い軌道として検出に足す（``DrillScene.held``）。"""
+    rows, starts = [], np.array([r.segments[0].t_hit for r in scene.rallies])
+    tid = int(det.track_id.max()) + 1
+    for t0, p0 in scene.held:
+        t1 = float(starts[starts > t0].min())
+        f = np.flatnonzero((times >= t0) & (times < t1 - 0.03) & (rng.uniform(size=len(times)) >= o.clutter.dropout))
+        if len(f) < 4:
+            continue
+        pos = p0 + np.outer(o.feed.held_drop_m * (t1 - times[f]) / (t1 - t0), [0.0, 0.0, 1.0])
+        uv = camera.project(pos) + rng.normal(0.0, o.clutter.noise_px, (len(f), 2))
+        ok = (uv[:, 0] >= 0) & (uv[:, 0] < camera.width) & (uv[:, 1] >= 0) & (uv[:, 1] < camera.height)
+        rows.append(pd.DataFrame({"frame": f[ok], "timestamp": times[f[ok]], "x_px": uv[ok, 0], "y_px": uv[ok, 1],
+                                  "visible": 1, "confidence": 0.6, "track_id": tid, "source": "shuttle"}))
+        tid += 1
+    if not rows:
+        return det
+    add = pd.concat(rows, ignore_index=True)
+    det = det[(det.visible > 0) | ~det.frame.isin(add.frame)]
+    return pd.concat([det, add], ignore_index=True).sort_values(["frame", "track_id"], kind="stable").reset_index(drop=True)
+
+
 def observe_drill(scene: DrillScene, camera, fps: float, rng: np.random.Generator,
                   opts: DrillOptions | None = None) -> DrillObservation:
     """場面をカメラで観測した、検出・打球音の候補・人の枠と、正解。"""
     o = opts or DrillOptions()
     det, onsets, frames = observe_cluttered(scene, camera, fps, rng, o.clutter)
+    if scene.held and o.feed:
+        det = _add_held(det, scene, camera, frames.timestamp.to_numpy(), rng, o)
     t = frames.timestamp.to_numpy()
     feet = {side: scene.feet(side, t)[:, :2] for side in ("h", "o")}
     players = clip_boxes(observe_players(t, feet, camera, rng), camera.width, camera.height)
