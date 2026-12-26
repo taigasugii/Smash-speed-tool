@@ -8,7 +8,8 @@
   枠の下の辺（足）・上の辺（頭）が、そのコマの前後 0.15〜0.45 秒の中央値をつないだ基準（短い跳びは基準に入らない）より
   上がった分を、その位置の 1 m の縦の長さ [px] で割って「浮いた高さ」にする（足と頭の小さい方。足だけ・頭だけの
   動きは踏み込み・伸び上がりなので数えない）。``split_min_m``〜``split_max_m`` の山があればスプリットステップ、その時刻と
-  相手の打った時刻の差（負なら打つ前）を出す。
+  相手の打った時刻の差（負なら打つ前）を出す。基準は前後の範囲を半分ずつに分けた 4 つの中央値に当てた 2 次式で、
+  動き出し・止まり（加速）の位置の変わりも追う（S10。直線だと浮いた高さに混ざる）。
 - **反応の速さ**：相手が打ってから、打つ所（自分が打った時の足元）へ向かって ``react_mps`` より速く
   ``react_hold_s`` 続けて動き出すまで [s]。打つ所へ向かう向き（速度と打つ所への向きのなす角の cos が
   ``toward_cos`` 以上）だけを数える。負なら相手が打つ前に動き出した（読んでいた）。相手が打つ ``react_lead_s`` 前から
@@ -67,8 +68,29 @@ class FootworkOptions:
     split_window_s: tuple[float, float] = (-0.45, 0.2)  # 相手が打った時刻からの、スプリットステップを探す範囲 [s]
     split_min_m: float = 0.04       # これより高く浮いたらスプリットステップ [m]
     split_max_m: float = 0.25       # これより高いのはスプリットステップではない（ジャンプ）[m]
-    split_max_depth: float = 0.03
-    split_max_mps: float = 2.5      # 相手が打った時にこれより速く動いていたら、スプリットステップは決めない（空欄）[m/s]   # 枠の高さが前後の基準からこの割合より変わったコマは浮いたとみなさない
+    split_max_mps: float = 2.5      # 相手が打った時にこれより速く動いていたら、スプリットステップは決めない（空欄）[m/s]
+    split_max_depth: float = 0.03   # 枠の高さが前後の基準からこの割合より変わったコマは浮いたとみなさない
+    # 動きながらのスプリットステップ（S10）：前後の基準を直線でつなぐと、動き出し・止まりの位置の変わりが浮いた高さに
+    # 混ざる（角の低いカメラの見落としの主な原因）。True なら、スプリットステップの浮いた高さ（列 ``lift``）は
+    # 2 次式の基準（``_quad_baseline``）で加速を追い、``split_max_depth`` で落とさない（2 次式の基準が動きを追う。
+    # 枠の高さはコマごとに 1〜2 % 揺れる（実動画）ので、残すと本当の跳びも落とす）。跳んだコマの足元を補う所は
+    # 前のとおり直線の基準と ``split_max_depth`` で見る（2 次式にすると角のカメラの反応の速さが悪くなった）
+    split_quadratic: bool = True
+    # 跳んだコマの足元の補い（S12）：浮いた高さ 1 m あたりの足元の床の位置のずれ（``lift_sensitivity``）がこれ以下の
+    # コマは、直線の基準に加えて 2 次式の基準でも浮いたときだけ補う。ずれにくい（高い・遠い）カメラでは、動き出しの
+    # 加速を直線の基準が追えずに出る見かけの浮きが高さに大きく出て、動いている所を補って消していた（合成の横のカメラ
+    # 3.1〜3.6 で、移動距離の 90% 点 0.44 → 0.28 m）。ずれやすい低いカメラ（角の合成 3〜7.5、実動画 4〜18）は
+    # 跳んだのを補い漏らす方が痛いので、前のとおり直線の基準だけで見る。0 で使わない
+    fill_both_max_sens: float = 4.0
+    # 頭の揺れの許し（S13）：スプリットステップの浮いた高さは足と頭の小さい方なので、枠の上の辺だけのコマごとの揺れ
+    # （実動画で 1.2〜2 cm）がそのまま低めに出て、本当の跳びを見落とす（合成の揺れ 1.2% で角の再現率 0.97 → 0.91）。
+    # 頭の浮いた高さに、その選手の頭だけの揺れ（``_head_noise`` から足の揺れを二乗で引いた分）の ``split_head_slack_k`` 倍
+    # （``split_head_slack_max_m`` まで）を足してから比べる。足だけが上がったのを通さないよう、``split_head_smooth_s`` で
+    # ならした頭 + ``split_head_confirm_m`` を上限にする（前の高さより下げはしない）。``split_head_slack_k`` 0 で前のとおり
+    split_head_slack_k: float = 1.5
+    split_head_slack_max_m: float = 0.03
+    split_head_smooth_s: float = 0.1
+    split_head_confirm_m: float = 0.02
     react_mps: float = 1.0          # これより速く動いたら動き出したとみなす [m/s]
     react_hold_s: float = 0.1       # その速さが続く長さ [s]
     react_lead_s: float = 0.2       # 相手が打つこれだけ前からの動き出しも数える（読んで動いた）[s]
@@ -83,6 +105,14 @@ class FootworkOptions:
     # いちばん高く浮いたコマの枠の高さが、前後の基準からこの割合より変わっていたら、カメラへ近づいた・離れた動きと
     # 跳んだのとが分けられないので、ジャンプは出さない（空欄）
     jump_max_depth: float = 0.03
+    # 跳んで打ったかの 2 次式の基準（S14）：直線の基準は、走ってきて止まりながら跳ぶ所で位置の変わりを追えず、
+    # 浮いた高さが大きく外れて（合成の角のカメラで 0.32 m 跳んで −0.3 m）枠の高さも基準から 5〜30% 変わり、
+    # スマッシュの 6〜8 割が空欄になっていた。True なら、跳んだか・その高さはスプリットステップと同じ 2 次式の基準
+    # （``_quad_baseline``）で見て、枠の高さが ``jump_quad_max_depth`` より変わっていたら空欄、``jump_quad_min_m`` より
+    # 高ければ跳んだとする。足元の飛びで最高の速さを戻さない所（``restore_jump_m``）は前のとおり直線の基準
+    jump_quadratic: bool = True
+    jump_quad_max_depth: float = 0.06
+    jump_quad_min_m: float = 0.12
     edge_px: float = 3.0            # 枠が画面の端からこれ以内なら、体が切れているかもしれない [px]
     max_missing: float = 0.3        # 窓の中の、位置が出ていないコマの割合の上限
     max_interpolated: float = 0.3   # 同・補ったコマの割合の上限
@@ -149,13 +179,46 @@ def _gap_baseline(t: np.ndarray, v: np.ndarray, inner_s: float, outer_s: float) 
     return out
 
 
-def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_depth: bool = False) -> Any:
-    """枠の下の辺（足）と上の辺（頭）が、前後の基準（``_gap_baseline``）より上がった高さの小さい方 [m]。
+def _quad_baseline(t: np.ndarray, v: np.ndarray, inner_s: float, outer_s: float) -> np.ndarray:
+    """``_gap_baseline`` の 2 次式の形（S10）：前後の範囲をそれぞれ半分に分けた 4 つの中央値に 2 次式を当てた所。
 
-    跳ぶと足も頭も同じだけ上がる。足だけ（踏み込み・足を上げる）、頭だけ（伸び上がる）の動きは小さい方で落ちる。
-    画像の上の差 [px] を、基準の床の位置での 1 m の縦の長さ [px] で割って高さにする。"""
+    動き出し・止まり（加速する動き）で、直線の基準は位置の変わりを追いきれず、浮いた高さに混ざる（角の低いカメラで
+    カメラへ向かって動き出しながら跳ぶと、8 cm 跳んでも 0〜1 cm しか出なかった）。4 つそろわないコマは直線の基準。"""
+    mid = (inner_s + outer_s) / 2
+    pieces = [(-outer_s, -mid), (-mid, -inner_s), (inner_s, mid), (mid, outer_s)]
+    n = len(t)
+    tau = np.full((n, 4), np.nan)
+    med = np.full((n, 4), np.nan)
+    for k, (a, b) in enumerate(pieces):
+        lo, hi = np.searchsorted(t, t + a), np.searchsorted(t, t + b)
+        for i in range(n):
+            x = v[lo[i]:hi[i]]
+            ok = np.isfinite(x)
+            if ok.sum() >= 2:
+                tau[i, k] = float(np.mean(t[lo[i]:hi[i]][ok])) - t[i]
+                med[i, k] = float(np.median(x[ok]))
+    out = _gap_baseline(t, v, inner_s, outer_s)
+    full = np.isfinite(tau).all(axis=1) & np.isfinite(med).all(axis=1)
+    if full.any():
+        T, M = tau[full], med[full]
+        A = np.stack([np.ones_like(T), T, T * T], axis=2)            # (m, 4, 3)
+        AtA = np.einsum("nki,nkj->nij", A, A)
+        Atb = np.einsum("nki,nk->ni", A, M)
+        ok = np.abs(np.linalg.det(AtA)) > 1e-12
+        coef = np.full((len(T), 3), np.nan)
+        if ok.any():
+            coef[ok] = np.linalg.solve(AtA[ok], Atb[ok][:, :, None])[:, :, 0]
+        idx = np.flatnonzero(full)
+        out[idx[ok]] = coef[ok, 0]
+    return out
+
+
+def _lift_parts(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, quadratic: bool = False
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """枠の下の辺（足）と上の辺（頭）が、前後の基準より上がった高さ [m] と、枠の高さの基準からの変わり方（各コマ）。"""
     t = g["t"].to_numpy(float)
-    base = {c: _gap_baseline(t, g[c].to_numpy(float), inner_s, outer_s) for c in ("x", "y", "v", "y0")}
+    baseline = _quad_baseline if quadratic else _gap_baseline
+    base = {c: baseline(t, g[c].to_numpy(float), inner_s, outer_s) for c in ("x", "y", "v", "y0")}
     X0 = np.column_stack([base["x"], base["y"], np.zeros(len(g))])
     ok = np.isfinite(X0).all(axis=1)
     ppm = np.full(len(g), np.nan)
@@ -165,15 +228,69 @@ def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_
     with np.errstate(invalid="ignore", divide="ignore"):
         foot = np.where(ppm > 0, (base["v"] - g["v"].to_numpy(float)) / ppm, np.nan)
         head = np.where(ppm > 0, (base["y0"] - g["y0"].to_numpy(float)) / ppm, np.nan)
-    lift = np.fmin(foot, head)
-    if with_depth:
         # 枠の高さの、基準からの変わり方。跳んでも枠の高さはほぼ変わらず、カメラへ近づく・離れると変わる
         h = (g["v"] - g["y0"]).to_numpy(float)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            depth = np.abs(h / (base["v"] - base["y0"]) - 1)
+        depth = np.abs(h / (base["v"] - base["y0"]) - 1)
+    return foot, head, depth
+
+
+def _lift(g: pd.DataFrame, camera: Camera, inner_s: float, outer_s: float, with_depth: bool = False,
+          quadratic: bool = False) -> Any:
+    """枠の下の辺（足）と上の辺（頭）が、前後の基準（``_gap_baseline``。``quadratic`` なら ``_quad_baseline``）より
+    上がった高さの小さい方 [m]。
+
+    跳ぶと足も頭も同じだけ上がる。足だけ（踏み込み・足を上げる）、頭だけ（伸び上がる）の動きは小さい方で落ちる。
+    画像の上の差 [px] を、基準の床の位置での 1 m の縦の長さ [px] で割って高さにする。"""
+    foot, head, depth = _lift_parts(g, camera, inner_s, outer_s, quadratic)
+    lift = np.fmin(foot, head)
+    if with_depth:
         return lift, depth
     # 1 コマだけの外れ（足を開いた・枠の揺れ）を落とす
     return median_filter(np.nan_to_num(lift), 3, mode="nearest") if len(lift) >= 3 else lift
+
+
+def _split_lift(foot: np.ndarray, head: np.ndarray, fps: float, o: FootworkOptions) -> np.ndarray:
+    """スプリットステップの浮いた高さ [m]：足と、揺れの分を許した頭（S13。``split_head_slack_k``）の小さい方。"""
+    if o.split_head_slack_k <= 0:
+        return np.fmin(foot, head)
+    plain = np.fmin(foot, head)
+    # 足の揺れが頭の揺れ以上（揺れの大きい選手）なら、見落としより誤りが増えるので許さない
+    sig = float(np.sqrt(max(0.0, _head_noise(foot, head) ** 2 - _frame_noise(foot) ** 2)))
+    slack = min(o.split_head_slack_max_m, o.split_head_slack_k * sig)
+    lift = np.fmin(foot, head + slack)
+    if o.split_head_confirm_m > 0:
+        # 頭が続けて上がっていないのに足だけ上がったコマは通さない（前の高さより下げはしない）
+        n = _odd(o.split_head_smooth_s * fps)
+        smooth = pd.Series(head).rolling(n, center=True, min_periods=1).mean().to_numpy(float) if n > 1 else head
+        lift = np.fmax(plain, np.fmin(lift, smooth + o.split_head_confirm_m))
+    return lift
+
+
+def _head_noise(foot: np.ndarray, head: np.ndarray) -> float:
+    """頭（枠の上の辺）だけのコマごとの揺れの見積もり [m]：頭と足の浮いた高さの差の 2 階差分の MAD から。
+
+    跳んでも、選手が動いても差はなめらかにしか変わらないので、コマごとに揺れるのは頭の向き・腕の上げ下げの分。
+    合成の ``height_noise`` 0.012 で 2.2〜2.5 cm、0 で 0.03 cm 以下。実動画は 1.2〜2.0 cm。"""
+    return _frame_noise(head - foot)
+
+
+def _frame_noise(v: np.ndarray) -> float:
+    """コマごとの揺れの標準偏差の見積もり：2 階差分の MAD ÷ √6（なめらかな動きは 2 階差分にほとんど残らない）。"""
+    dd = np.diff(v[np.isfinite(v)], 2)
+    if len(dd) < 10:
+        return 0.0
+    return 1.4826 * float(np.median(np.abs(dd - np.median(dd)))) / np.sqrt(6)
+
+
+def lift_sensitivity(g: pd.DataFrame, camera: Camera) -> np.ndarray:
+    """足が床から浮いた高さ 1 m あたりの、足元の床の位置のずれ [m/m]（各コマ）。
+
+    高さ h の足を床にあると見ると、カメラから遠ざかる向きへ「カメラからの水平の距離 × h ÷ (カメラの高さ − h)」
+    ずれるので、h が小さいときは「水平の距離 ÷ カメラの高さ」。低いカメラ・遠い選手ほど大きい。"""
+    C = np.asarray(camera.center, float).ravel()
+    if not C[2] > 0:
+        return np.full(len(g), np.inf)
+    return np.hypot(g["x"].to_numpy(float) - C[0], g["y"].to_numpy(float) - C[1]) / C[2]
 
 
 def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_size: tuple[int, int] | None = None,
@@ -202,10 +319,27 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             lift, depth = _lift(g, camera, *o.lift_gap_s, with_depth=True)
             # 枠の高さが変わったコマ（カメラへ近づく・離れる動き）は浮いたとみなさない
             lift = median_filter(np.nan_to_num(np.where(depth <= o.split_max_depth, lift, 0.0)), 3, mode="nearest")
+            fill_lift = lift
+            if o.split_quadratic or o.fill_both_max_sens > 0:
+                qfoot, qhead, qdepth = _lift_parts(g, camera, *o.lift_gap_s, quadratic=True)
+                qlift = np.fmin(qfoot, qhead)
+                if o.fill_both_max_sens > 0:
+                    # ずれにくいコマは、2 次式の基準でも浮いたときだけ補う（S12）
+                    qfill = median_filter(np.nan_to_num(np.where(qdepth <= o.split_max_depth, qlift, 0.0)), 3,
+                                          mode="nearest")
+                    both = lift_sensitivity(g, camera) <= o.fill_both_max_sens
+                    fill_lift = np.where(both, np.fmin(lift, qfill), lift)
+                if o.split_quadratic:
+                    lift = median_filter(np.nan_to_num(_split_lift(qfoot, qhead, fps, o)), 3, mode="nearest")
             jlift, jdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True)
             jlift = median_filter(np.nan_to_num(jlift), 3, mode="nearest")
+            jqlift, jqdepth = jlift, jdepth
+            if o.jump_quadratic:
+                # 跳んで打ったかは 2 次式の基準で見る（S14）
+                jqlift, jqdepth = _lift(g, camera, *o.jump_gap_s, with_depth=True, quadratic=True)
+                jqlift = median_filter(np.nan_to_num(jqlift), 3, mode="nearest")
         else:
-            lift = jlift = jdepth = np.full(len(g), np.nan)
+            lift = fill_lift = jlift = jdepth = jqlift = jqdepth = np.full(len(g), np.nan)
         fixed = g.copy()
         if not o.use_foot_noise:
             fixed = fixed.drop(columns=[c for c in ("foot_noise_m",) if c in fixed])
@@ -213,7 +347,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
             from smash_speed.players import foot_noise_m
 
             fixed["foot_noise_m"] = foot_noise_m(fixed, camera)
-        hop = np.nan_to_num(lift) > o.split_min_m
+        hop = np.nan_to_num(fill_lift) > o.split_min_m
         if hop.any() and (~hop).sum() >= 2:
             for c in ("x", "y"):
                 fixed.loc[hop, c] = np.interp(t[hop], t[~hop], g[c].to_numpy(float)[~hop])
@@ -223,7 +357,7 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
                            "peak_sigma_s": s["peak_sigma_s"].to_numpy(float),
                            "dist_sigma_s": s["dist_sigma_s"].to_numpy(float),
                            "segment": s["segment"].to_numpy(int), "lift": lift, "jump_lift": jlift,
-                           "jump_depth": jdepth})
+                           "jump_depth": jdepth, "jump_qlift": jqlift, "jump_qdepth": jqdepth})
         # 動き出しは弱くならした位置の速度で見る（強くならすと動き出しが 0.1 秒ほど早く出る）
         mo2 = mo or MovementOptions()
         px = np.empty(len(tr))
@@ -285,7 +419,7 @@ def truth_track(t: np.ndarray, xy: np.ndarray, lift: np.ndarray | None = None) -
     """正解の足元（ならさない）を ``player_tracks`` と同じ形にする（合成データの正解に使う）。"""
     lift = np.zeros(len(t)) if lift is None else lift
     tr = pd.DataFrame({"t": t, "x": xy[:, 0], "y": xy[:, 1], "segment": 0, "lift": lift, "jump_lift": lift,
-                       "jump_depth": 0.0})
+                       "jump_depth": 0.0, "jump_qlift": lift, "jump_qdepth": 0.0})
     tr["vx"], tr["vy"] = _velocity(tr)
     tr["speed"] = tr["peak_speed"] = np.hypot(tr["vx"], tr["vy"])
     tr["airborne"] = tr["interpolated"] = tr["edge"] = False
@@ -502,14 +636,17 @@ def shot_footwork(tr: pd.DataFrame, t_hit: float, t_prev: float | None, t_next: 
                recovery_m=_r(rec_m, 2), recovery_s=_r(rec_s))
     # ジャンプ
     w = _window(tr, t_hit + o.jump_window_s[0], t_hit + o.jump_window_s[1])
-    lift = w["jump_lift"].to_numpy(float) if len(w) else np.zeros(0)
+    quad = o.jump_quadratic and "jump_qlift" in w
+    lift_c, depth_c = ("jump_qlift", "jump_qdepth") if quad else ("jump_lift", "jump_depth")
+    max_depth, min_m = (o.jump_quad_max_depth, o.jump_quad_min_m) if quad else (o.jump_max_depth, o.jump_min_m)
+    lift = w[lift_c].to_numpy(float) if len(w) else np.zeros(0)
     jump_h = None
     if len(lift) and np.isfinite(lift).any():
         k = int(np.nanargmax(lift))
-        if float(np.nan_to_num(w["jump_depth"].to_numpy(float)[k])) <= o.jump_max_depth:
+        if float(np.nan_to_num(w[depth_c].to_numpy(float)[k])) <= max_depth:
             jump_h = float(lift[k])
     air = bool(w["airborne"].any()) if len(w) else False
-    jump = None if jump_h is None and not air else bool(air or (jump_h is not None and jump_h > o.jump_min_m))
+    jump = None if jump_h is None and not air else bool(air or (jump_h is not None and jump_h > min_m))
     row.update(jump=jump, jump_height_m=_r(jump_h, 2))
     return row
 
@@ -751,15 +888,17 @@ NOISE_KW = {"jitter": 0.005, "outlier": 0.04, "drift": 0.01, "swing": 0.12}
 
 def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30.0, seed: int = 0,
                         camera: Camera | None = None, o: FootworkOptions | None = None,
-                        noise_scale: float = 1.0) -> dict[str, Any]:
+                        noise_scale: float = 1.0, height_noise: float = 0.0) -> dict[str, Any]:
     """合成ラリー（``synth_rally_players``）に、スプリットステップ・スマッシュのジャンプ（``session_hops``）を入れて写し、
     正解のショット（打った時刻・打点・着地点は正解）で測った値を、正解の足元で同じ手順で測った値と比べる。
     正解の足元はならさないので、移動距離・最高の速さ・時間はそのまま正しい値になる。
 
     ``noise_scale`` は枠の揺れ（``NOISE_KW``）の倍率（0 で揺れなし。低いカメラの奥の選手は 2〜3 倍に近い）。
+    ``height_noise`` は枠の上の辺だけの揺れ（``observe_players``。0 で高さは揺れない。実動画は 0.009〜0.018 ほど。
+    ``noise_scale`` は掛けない）。
 
     Returns:
-        スプリットステップの再現率・適合率、その時刻のずれ、ジャンプの再現率・適合率と高さのずれ、
+        スプリットステップの再現率・適合率、その時刻のずれ、ジャンプの再現率・適合率・空欄の本数（確かなスマッシュのうち）と高さのずれ、
         反応の速さ・移動距離・最高の速さ・準備・戻りの時間の、正解との差の中央値・90% 点・平均（``bias``）、
         確かでないとした行の割合
     """
@@ -787,7 +926,8 @@ def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30
         hops = session_hops(session, rng)
         lift = hop_lift(hops, t)
         noise = {k: v * noise_scale for k, v in NOISE_KW.items()}
-        obs = ground_jumps(observe_players(t, feet, camera, rng, lift=lift, **noise), camera)
+        obs = ground_jumps(observe_players(t, feet, camera, rng, lift=lift, height_noise=height_noise, **noise),
+                           camera)
         table = footwork_table(shots, player_tracks(obs, camera, o=o), cfg["court"], o)
         truth = footwork_table(shots, {(s, 0): truth_track(t, feet[s], lift[s]) for s in ("h", "o")}, cfg["court"], o)
         n_rows += len(table)
@@ -810,7 +950,7 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
            ) -> dict[str, Any]:
     tp = fp = fn = 0
     dt_err, jh_err = [], []
-    jtp = jfp = jfn = 0
+    jtp = jfp = jfn = jtn = jblank = 0
     diffs: dict[str, list[float]] = {"reaction_s": [], "move_distance_m": [], "move_peak_mps": [], "prep_s": [],
                                      "recovery_s": []}
     for a, b, info in pairs:
@@ -825,7 +965,9 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
                 fp += 1
             elif hp is not None:
                 fn += 1
-        if info["shot_type"] == "smash" and a["jump"] is not None:
+        if info["shot_type"] == "smash" and a["jump"] is None:
+            jblank += 1
+        elif info["shot_type"] == "smash":
             hp = info["jump"]
             if a["jump"] and hp is not None:
                 jtp += 1
@@ -835,6 +977,8 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
                 jfp += 1
             elif hp is not None:
                 jfn += 1
+            else:
+                jtn += 1
         for c in diffs:
             if a[c] is not None and b[c] is not None and np.isfinite([a[c], b[c]]).all():
                 diffs[c].append(float(a[c]) - float(b[c]))
@@ -851,7 +995,7 @@ def _score(pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], n
         "split": {"recall": round(tp / max(1, tp + fn), 3), "precision": round(tp / max(1, tp + fp), 3),
                   "tp": tp, "fp": fp, "fn": fn, "dt": q(dt_err)},
         "jump": {"recall": round(jtp / max(1, jtp + jfn), 3), "precision": round(jtp / max(1, jtp + jfp), 3),
-                 "tp": jtp, "fp": jfp, "fn": jfn, "height": q(jh_err)},
+                 "tp": jtp, "fp": jfp, "fn": jfn, "tn": jtn, "blank": jblank, "height": q(jh_err)},
         **{c: q(v) for c, v in diffs.items()},
     }
 
@@ -869,11 +1013,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--calib", type=Path, default=None, help="calibration.json（省くと shot_list.json のもの）")
     ap.add_argument("--bench", action="store_true", help="合成データで正解と比べる")
     ap.add_argument("--noise", default="1", help="--bench の枠の揺れの倍率（カンマで区切ると順に。例 0,1,2,3）")
+    ap.add_argument("--height-noise", type=float, default=0.0,
+                    help="--bench の枠の上の辺だけの揺れ（枠の高さに対する割合。実動画は 0.009〜0.018 ほど）")
     ap.add_argument("--config", type=Path, default=None)
     a = ap.parse_args(argv)
     if a.bench:
         for s in a.noise.split(","):
-            print(f"揺れ ×{s}", json.dumps(synthetic_benchmark(noise_scale=float(s)), ensure_ascii=False, indent=1))
+            print(f"揺れ ×{s}", json.dumps(synthetic_benchmark(noise_scale=float(s), height_noise=a.height_noise), ensure_ascii=False, indent=1))
         return
     if a.out_dir is None:
         ap.error("出力先を指定してください")
