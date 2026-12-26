@@ -26,6 +26,7 @@ import numpy as np
 
 from smash_speed.rally_stats import MAX_RUN_MPS
 from smash_speed.session_change import SPEED_TYPES, _usable, shot_consistency
+from smash_speed.drill_sure import mark
 from smash_speed.session_compare import compare_with_previous
 from smash_speed.shot_patterns import shot_patterns
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
@@ -133,7 +134,7 @@ def drill_points(stats: dict[str, Any]) -> tuple[list[dict[str, str]], list[dict
                    f"1 回に続いた本数が、始めのおよそ {c['first']:.0f} 本から終わりのおよそ {c['last']:.0f} 本へ"
                    f"{'増え' if up else '減り'}ました", "始めと終わりの続いた本数", kind="change"))
     n, share = stats.get("n_streaks") or 0, (stats.get("streak_hits") or {}).get("share_10_plus")
-    if share is not None and _mostly(n - round(share * n), n):
+    if share is not None and not stats.get("rough_share") and _mostly(n - round(share * n), n):
         k = round(share * n)
         points.append(_point("10 本続ける", f"続いた打ち合い {n} 回のうち、10 本以上続いたのは {k} 回（{100 * k / n:.0f}%）でした",
                              "10 本以上続いた割合", kind="streak"))
@@ -265,12 +266,12 @@ def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rall
     kind = (drill or {}).get("kind") or info.get("drill_kind")
     if drill:
         t, sh = drill["tempo"], drill["streak_hits"]
-        alt = bool(t.get("alternating"))
+        alt, rough = bool(t.get("alternating")), "（目安）" if drill.get("rough_share") else ""
         tiles += [_tile("打球", f"{drill['n_hits']} 本", f"打ち合っていた時間 {_f(drill.get('active_s') and drill['active_s'] / 60, '{:.1f}')} 分"),
-                  _tile("続いた打ち合い", f"{drill['n_streaks']} 回", f"ふつう {_f(sh['median'], '{:g}')} 本・最長 {_f(sh['max'])} 本"),
+                  _tile("続いた打ち合い" + rough, f"{drill['n_streaks']} 回", f"ふつう {_f(sh['median'], '{:g}')} 本・最長 {_f(sh['max'])} 本"),
                   _tile("打つ間隔", f"{_f(t['mean_s' if alt else 'median_s'], '{:.2f}')} 秒", "平均" if alt else "まん中の値")]
         if sh.get("median") is not None and drill["n_streaks"] >= MIN_SHARE_N:
-            now.append(f"続いた本数のまん中の値 {sh['median']:g} 本" + (
+            now.append(f"続いた本数のまん中の値 {sh['median']:g} 本{rough}" + (
                 "" if sh.get("share_10_plus") is None else f"（10 本以上続いたのは {100 * sh['share_10_plus']:.0f}%）"))
         p, b = drill_points(drill)
         points, better = points + p, better + b
@@ -304,8 +305,10 @@ def build_summary(name: str, shots: list[Shot] | None = None, rallies: list[Rall
                     + "".join(f"<li>{escape(w)}。</li>" for w in previous["words"])
                     + '</ul><p class="note">この 2 回の差です。その日の調子や相手の違いも入ります。</p></section>')
     if drill and len(drill.get("trend") or []) >= 2:
-        body.append('<section><h2>時間の中の変化</h2>' + trend_svg(drill["trend"], "streak_hits_median", "2 分ごとの続いた本数", "{:.0f}")
+        body.append('<section><h2>時間の中の変化</h2>' + trend_svg(drill["trend"], "streak_hits_median", "2 分ごとの続いた本数" + ("（目安）" if drill.get("rough_share") else ""), "{:.0f}")
                     + "</section>")
+    if (drill or {}).get("rough_words"):
+        notes.append(drill["rough_words"])
     notes += [str(w) for w in info.get("video_warnings") or []]
     meta = [x for x in (_drill_kind_label(kind) if kind else "", _recorded_at(info) and f"撮影 {_recorded_at(info)}",
                         f"解析した区間 {_span(info)}" if shots else "", f"作成 {datetime.now():%Y-%m-%d}") if x]
@@ -339,7 +342,7 @@ def summary_for(dirs: list[Path], court: dict[str, Any] | None = None) -> str:
             videos.add(Path(info["video"]).name if info.get("video") else "")
         if (d / DRILL_STATS_FILE).exists():
             found = True
-            kw["drill"] = json.loads((d / DRILL_STATS_FILE).read_text(encoding="utf-8"))
+            kw["drill"] = mark(json.loads((d / DRILL_STATS_FILE).read_text(encoding="utf-8")), d)
             kw["previous"] = compare_with_previous(d)
             videos.add(Path(kw["drill"]["video"]).name if kw["drill"].get("video") else "")
         if not found:

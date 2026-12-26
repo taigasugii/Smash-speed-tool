@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from smash_speed.drill_sure import NOT_COMPARED, rough_share
 from smash_speed.session_change import FAMILY_ALPHA, TRIM
 
 MIN_STREAKS = 8            # 片方の回に要る、続いた打ち合いの数
@@ -91,7 +92,8 @@ def _load(d: Path) -> dict[str, Any] | None:
     if not stats.get("kind") or not info.get("video"):
         return None
     return {"path": d, "at": at, "kind": stats["kind"], "video": Path(info["video"]).name,
-            "detector": info.get("detector"), "hits_version": info.get("hits_version", 1), "streaks": stats.get("streaks")}
+            "detector": info.get("detector"), "hits_version": info.get("hits_version", 1), "streaks": stats.get("streaks"),
+            "rough": rough_share(d) is not None}
 
 
 def _streaks(s: dict[str, Any]) -> list[dict[str, Any]]:
@@ -123,7 +125,10 @@ def compare_with_previous(out_dir: str | Path) -> dict[str, Any] | None:
              and all(s[k] == now[k] for k in ("kind", "detector", "hits_version"))]
     for s in sorted(found, key=lambda s: s["at"], reverse=True):
         c = compare_streaks(_streaks(s), _streaks(now))
-        words = compare_words(c)
+        rough = (s["rough"] or now["rough"]) and c.get("n") is not None
+        if rough:                          # 打つ所が写っていない回の続いた本数の違いは、練習の違いとは言えない
+            c["n"] = None
+        words = compare_words(c) + ([NOT_COMPARED] if rough else [])
         if words:                          # 短すぎて比べられない回は飛ばし、その前を見る
             return {"date": f"{s['at']:%Y-%m-%d}", "video": s["video"], "words": words, **c}
     return None
