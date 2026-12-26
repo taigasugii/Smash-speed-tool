@@ -143,6 +143,8 @@ class QueueItem:
     todo: list[str] = field(default_factory=list)   # まだの解析（"drill"・"shots"）
     drill_partial: bool = False                     # 基礎打ちの解析が、シャトルを探し終えた後で止まっている
     calib_provisional: bool = False                 # コート合わせが仮の合わせ（モデルが作ったもの）
+    drill_old: bool = False                         # 打球の見つけ方が今と違う版の結果（解析し直さないと、新しい結果と比べられない）
+    drill_model: bool = False                       # 練習させた見つけ方（学習したモデル）でシャトルを探した結果
 
     @property
     def done(self) -> bool:
@@ -165,8 +167,38 @@ def item_for(video: Path, out_root: Path) -> QueueItem:
     shots = (shots_dir(out_root, stem) / SHOTS_DONE).exists()
     todo = ([] if drill else ["drill"]) + (["shots"] if cal and not shots else [])
     st = video.stat()
+    old, by_model = _drill_made_by(out_root, stem) if drill else (False, False)
     return QueueItem(str(video), video.name, round(st.st_size / 2 ** 20, 1), st.st_mtime, drill, cal, shots, todo,
-                     found_shuttle and not drill, provisional)
+                     found_shuttle and not drill, provisional, old, by_model)
+
+
+def _drill_made_by(out_root: Path, stem: str) -> tuple[bool, bool]:
+    """基礎打ちの結果が、打球の見つけ方の違う前の版のものか、学習したモデルで探したものか。"""
+    from smash_speed.drill import SEGMENTS_ONLY_SINCE
+
+    try:
+        d = json.loads((drill_dir(out_root, stem) / DRILL_DONE).read_text(encoding="utf-8"))
+        return int(d.get("hits_version") or 1) < SEGMENTS_ONLY_SINCE, d.get("detector") == "tracknet"
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False, False
+
+
+def again(item: QueueItem) -> QueueItem:
+    """基礎打ちの解析が済んだ動画を、もう一度解析する分に入れる。"""
+    if item.drill_done and "drill" not in item.todo:
+        item.todo = ["drill", *item.todo]
+    return item
+
+
+def _chosen_kind(out_root: Path, stem: str) -> str | None:
+    """前の解析で、画面で選んだ練習の種類（解析し直しても同じ種類にする）。"""
+    from smash_speed.drill import DRILL_KINDS
+
+    try:
+        kind = json.loads((drill_dir(out_root, stem) / DRILL_STATS).read_text(encoding="utf-8")).get("kind")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return kind if kind in DRILL_KINDS else None
 
 
 def list_videos(videos_dir: Path, out_root: Path) -> list[QueueItem]:
@@ -274,6 +306,9 @@ def commands(item: QueueItem, out_root: Path, cli: Callable[..., list[str]], mod
         cmd = [python or sys.executable, "-m", "smash_speed.drill", item.path, "--out", str(drill_dir(out_root, stem))]
         if people:
             cmd.append("--sides-only" if item.drill_partial else "--people")
+        kind = _chosen_kind(out_root, stem)
+        if kind:
+            cmd += ["--kind", kind]
         out.append(cmd + ([] if model else ["--baseline-detector"]))
     if "shots" in item.todo:
         cmd = cli("shots", "--video", item.path, "--calib", calib_path(out_root, stem), "--out", shots_dir(out_root, stem))

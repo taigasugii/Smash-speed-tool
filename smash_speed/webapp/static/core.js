@@ -309,7 +309,7 @@ function requireVideo(container) {
 /** 練習させたモデルでシャトルを探すかを選ぶ所。動かせる PC だけに出し、動かせるようにできるときは、その手順を出す。 */
 function modelChoice(r) {
   return r.model ? `<label class="row small" style="gap:6px;margin-top:6px" title="バドミントンの動画で練習させたシャトルの見つけ方です。打った瞬間の見落としと、ほかの物をシャトルと間違えることが減ります">
-      <input type="checkbox" id="model" ${App.state.use_model === false ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ。${r.gpu ? "時間は少し長くかかります" : "この PC では GPU を使えないので、時間が何倍も長くかかります"}）</label>`
+      <input type="checkbox" id="model" ${App.state.use_model === false ? "" : "checked"}> 練習させた見つけ方でシャトルを探す（おすすめ。${r.gpu ? "時間は少し長くかかります" : "この PC では GPU を使えないので、時間が何倍も長くかかります"}。印を外すと、ふつうの見つけ方で探します）</label>`
     : modelHint(r.model_hint);
 }
 /** 練習させた見つけ方を、まだ動かせない PC で出す文。手順は設定をする人向けなので、開いたときだけ見せる。 */

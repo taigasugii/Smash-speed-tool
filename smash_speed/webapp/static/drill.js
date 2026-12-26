@@ -44,8 +44,8 @@ App.views.drill = {
         <span class="muted small" id="kmsg">${kind ? "" : "練習の種類を選んでください（あとから変えられます）。"}</span></div></div>`);
     el.appendChild(card);
     const useModel = bindModelChoice(card, (on) => {
-      const m = on ? r.minutes_model : r.minutes;
-      $("#eta", card).textContent = m ? `目安 ${minutesText(m)}。解析中もほかの画面は使えます。` : "";
+      const m = on ? r.minutes_model : r.minutes, plain = r.minutes && minutesText(r.minutes);
+      $("#eta", card).textContent = m ? `目安 ${minutesText(m)}${on && plain && r.minutes < m && plain !== minutesText(m) ? `（ふつうの見つけ方なら ${plain}）` : ""}。解析中もほかの画面は使えます。` : "";
     });
     let chosen = kind;
     $$("#kinds button", card).forEach((b) => {
@@ -133,7 +133,8 @@ App.views.drill = {
   async renderPrevious(card) {
     const r = await api.get("/api/drill/previous");
     const p = r.ok && r.previous, n = r.now;
-    if (!p || !card.isConnected) return;
+    if (!card.isConnected) return;
+    if (!p) return this.renderApart(card, r);
     const rows = [["打つ間隔（テンポ）", "tempo_s", 2, "秒", 1, "短くなった", "長くなった"], ["続いた本数（まん中）", "streak_median", 0, "本", 1, "減った", "増えた"],
       ["いちばん長く続いた本数", "streak_max", 0, "本", 1, "減った", "増えた"], [`${LONG} 本以上続いた割合`, "share_10_plus", 0, "%", 100, "減った", "増えた"]]
       .filter(([, k]) => p[k] != null && n[k] != null)
@@ -146,6 +147,18 @@ App.views.drill = {
     card.appendChild(h(`<div id="prev" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h3 style="margin:0 0 6px">前の同じ練習と比べる（${esc(when)}の ${esc(p.video)}）</h3>
       <div style="overflow:auto"><table class="tbl"><thead><tr><th></th><th class="r">前の回</th><th class="r">今回</th><th>違い</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
       <p class="muted small" style="margin:6px 0 0">撮る場所や明るさが違うと、数え方も少し変わります。1 回の違いより、何回かの動きを見てください。${r.n_before > 1 ? ` <a href="#" onclick="go('history');return false">全部の回の記録を見る</a>` : ""}</p></div>`));
+  },
+
+  /** 同じ種類の前の練習はあるのに、見つけ方が違うので比べられないとき：理由と、解析し直す道を出す。 */
+  renderApart(card, r) {
+    const apart = r.apart || [], n = r.now;
+    if (!apart.length) return;
+    const old = apart.some((x) => x.hits_version !== n.hits_version), other = apart.some((x) => x.detector !== n.detector);
+    const why = [old ? "打球の数え方が、アプリを新しくする前と後で違う" : "", other ? "シャトルの見つけ方が違う" : ""].filter(Boolean).join("・");
+    const box = card.appendChild(h(`<div class="callout" id="apart" style="margin-top:14px">同じ種類の前の練習が ${apart.length} 回ありますが、<b>このままでは比べられません</b>（${why}）。
+      同じ見つけ方で解析し直すと、ここに前の練習との違いが出ます。
+      <div class="row" style="margin-top:8px"><button class="btn sm">解析し直す動画を選ぶ</button></div></div>`));
+    $("button", box).onclick = () => go("queue", { again: [n.video, ...apart.map((x) => x.video)] });
   },
 
   // ---- 見どころの動画と、表の CSV
