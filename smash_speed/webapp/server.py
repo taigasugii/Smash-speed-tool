@@ -107,12 +107,13 @@ S = Session()
 # =============================================================================
 class Task:
     def __init__(self, title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None,
-                 on_end: Callable[[str], None] | None = None):
+                 on_end: Callable[[str], None] | None = None, keep_each: dict[int, Path] | None = None):
         self.id = uuid.uuid4().hex[:10]
         self.title = title
         self.commands = commands
         self.keep_going = keep_going   # 真なら、失敗したコマンドがあっても次へ進む（まとめて解析。最後は failed）
         self.keep = keep               # 解析し直す出力先。止まった・失敗したら前の結果に戻す（``keep``）
+        self.keep_each = keep_each or {}   # 同じことを、まとめて解析の 1 つのコマンド（番号）だけで行う
         self.video: str | None = None  # どの動画の処理か（結果を、その動画だけに付けるため）
         self.on_end = on_end           # 終わったとき（画面が閉じていても）にすること。引数は status
         self.lines: list[str] = []
@@ -163,9 +164,12 @@ class Task:
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         failed = False
-        for cmd in self.commands:
+        for i, cmd in enumerate(self.commands):
             if self.cancelled:
                 break
+            kept = self.keep_each.get(i)
+            if kept is not None:
+                keep.keep(kept)
             if cmd[1:3] == ["-m", "smash_speed.cli"]:
                 self.lines.append("$ smash-speed " + " ".join(cmd[3:]))
             elif cmd[1:2] == ["-m"]:
@@ -185,7 +189,10 @@ class Task:
                 if self.n_items and line.startswith("▶ "):
                     self.item_t.append(time.monotonic())
                     self.item, self.item_name = self.item + 1, line[2:].strip()
-            if self.proc.wait() != 0:
+            code = self.proc.wait()
+            if kept is not None:
+                self._keep_or_restore(kept, code == 0)
+            if code != 0:
                 if self.keep_going and not self.cancelled:
                     failed = True
                     why = explain.failure(self.lines[n0:])
@@ -194,6 +201,17 @@ class Task:
                     continue
                 return "cancelled" if self.cancelled else "failed"
         return "cancelled" if self.cancelled else ("failed" if failed else "done")
+
+    def _keep_or_restore(self, d: Path, finished: bool) -> None:
+        """まとめて解析の 1 本の解析し直しが終わった後：前の結果の写しを消すか、前の結果に戻す（だめでも、次の動画へ進む）。"""
+        try:
+            if finished:
+                keep.drop(d)
+            else:
+                keep.restore(d)
+                self.lines.append("この動画は、解析し直す前の結果に戻しました。")
+        except (OSError, zipfile.BadZipFile) as e:       # 写しは残るので、次に結果を見るときに片付ける
+            self.lines.append(f"前の結果の写しを扱えませんでした: {e}")
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -314,11 +332,11 @@ def _result_dir(root: Path, name: str, video: str, start: float, end: float) -> 
 
 
 def start_task(title: str, commands: list[list[str]], keep_going: bool = False, keep: Path | None = None,
-               on_end: Callable[[str], None] | None = None) -> Task:
+               on_end: Callable[[str], None] | None = None, keep_each: dict[int, Path] | None = None) -> Task:
     with _START_LOCK:           # 確かめてから始めるまでの間に、別の画面から始められないようにする
         if busy():
             raise TaskBusy
-        t = Task(title, commands, keep_going, keep, on_end)
+        t = Task(title, commands, keep_going, keep, on_end, keep_each)
         TASKS[t.id] = t
     return t
 
@@ -1533,13 +1551,17 @@ def run(kind: str):
 
         paths = [str(x) for x in (b.get("paths") or [])]
         items = [vq.item_for(Path(x), root) for x in paths if Path(x).is_file()]
+        if b.get("again"):              # 済んだ基礎打ちも選べるようにしたとき
+            items = [vq.again(it) for it in items]
         items = [it for it in items if not it.done]
         if not items:
             return err("解析する動画がありません（選んだ動画はどれも解析済みです）。")
-        cmds, seen = [], _remembered()
+        cmds, seen, kept = [], _remembered(), {}
         for it in items:
             cmds.append([python_exe(), "-c", f"print({('▶ ' + it.name)!r}, flush=True)"])
             more = vq.commands(it, root, cli, model=bool(b.get("model")), python=python_exe(), people=bool(b.get("people", True)))
+            if it.drill_done and "drill" in it.todo:       # 解析し直し：止めた・失敗したときは、この動画の前の結果に戻す
+                kept[len(cmds)] = vq.drill_dir(root, output_name(it.path, root))
             fps = st.get("capture_fps") if st.get("video") == it.path else seen.get(_video_key(it.path), {}).get("capture_fps")
             cmds += [c + (["--capture-fps", str(fps)] if fps else []) for c in more]   # スロー動画で前に入れた値
         if not busy():
@@ -1547,7 +1569,7 @@ def run(kind: str):
                 if "drill" in it.todo:
                     vq.mark_started(root, output_name(it.path, root))
         speed, shots, counts = vq.drill_speed(root, _uses_model(b)), vq.shots_speed(_uses_model(b)), [_frame_count(it) for it in items]
-        t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True)
+        t = start_task(f"まとめて解析（{len(items)} 本）", cmds, keep_going=True, keep_each=kept)
         if all(counts):
             t.est_s = [60 * vq.minutes_for(it, n, speed, shots, w) for it, (n, w) in zip(items, counts)]
     elif kind == "propose_calib":
@@ -1745,6 +1767,8 @@ def queue_times():
     model = _uses_model({"model": request.args.get("model") == "1"})
     speed, shots, out = vq.drill_speed(out_root(), model), vq.shots_speed(model), {}
     for it in vq.list_videos(Path(d), out_root()):
+        if request.args.get("again") == "1":
+            vq.again(it)
         if it.done:
             continue
         n = _frame_count(it)
@@ -2339,10 +2363,12 @@ def drill_previous():
     sessions = find_drill_sessions(out_root())
     at = next((i for i, s in enumerate(sessions) if s.path.resolve() == d.resolve()), None)
     if at is None or not sessions[at].kind:                 # 種類を決めていない練習どうしは、比べても意味がない
-        return ok(previous=None)
+        return ok(previous=None, apart=[])
     rows = drill_history_rows(sessions)
     before = [r for r in rows[:at] if all(r[k] == rows[at][k] for k in ("kind", "hits_version", "detector"))]
-    return ok(previous=before[-1] if before else None, now=rows[at], n_before=len(before))
+    # 同じ種類なのに、見つけ方が違って比べられない前の練習（解析し直せば比べられる）
+    apart = [{k: r[k] for k in ("date", "video", "hits_version", "detector")} for r in rows[:at] if r["kind"] == rows[at]["kind"] and r not in before]
+    return ok(previous=before[-1] if before else None, now=rows[at], n_before=len(before), apart=apart)
 
 
 @app.post("/api/drill/kind")

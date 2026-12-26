@@ -641,7 +641,7 @@ def _version_note(rows: list[dict[str, Any]]) -> str:
     """打球の数え方が違う版や、シャトルの見つけ方が違う結果が混ざっているときの注意。"""
     old = sum(r.get("hits_version", 1) < max(x.get("hits_version", 1) for x in rows) for r in rows)
     text = (f"{old} 回は、打球の数え方を直す前に解析したものです。本数やテンポは、そのままでは比べられません"
-            "（解析し直すとそろいます）。") if old else ""
+            "（「まとめて解析」で「済んだ基礎打ちも選ぶ」に印を付けて解析し直すと、そろいます）。") if old else ""
     model = sum(r.get("detector") == "tracknet" for r in rows)
     other = sum(r.get("detector") not in ("tracknet", "", None) for r in rows)
     if model and other:
