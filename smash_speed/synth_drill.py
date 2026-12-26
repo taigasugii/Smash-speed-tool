@@ -71,6 +71,27 @@ class FeedOptions:
 
 
 @dataclass
+class OutsideOptions:
+    """打ち合いの外の音と動き（N16）。音の強さは、その場面の打球音の中央値に対する倍で、対数正規で引く。
+
+    値は練習の動画 4 本の、結果を見終わった区間（``drill_windows.json``・``drill_extra_windows.json``）のとぎれ 69 か所に合わせた。
+    """
+
+    sounds_per_s: float = 1.4        # とぎれの間の音の数（拾う・足音・隣のコート。1 秒あたり）
+    loud: float = 0.33               # その強さの中央値
+    loud_sigma: float = 0.55         # 強さのばらつき（対数の標準偏差）
+    land_p: float = 0.7              # シャトルが床に落ちた音が拾える割合
+    land_loud: float = 0.5           # その強さの中央値
+    ready_p: float = 0.5             # 球出しの直前に、構える・シャトルをラケットに当てる音がする割合
+    ready_s: tuple[float, float] = (0.3, 1.2)    # それが球出しの何秒前か
+    ready_loud: float = 0.6          # その強さの中央値
+    move_p: float = 0.6              # 拾う間の動きが検出に出る割合（動きの 1 つごと）
+    move_s: tuple[float, float] = (0.3, 1.0)     # 1 つの動きの長さ [s]
+    rest_s: tuple[float, float] = (0.1, 0.9)     # 動きと動きの間 [s]
+    touch_p: float = 0.6             # 動きの始まり（すくう・つく・投げる）に音が付く割合
+
+
+@dataclass
 class DrillOptions:
     """基礎打ちの場面の作り方。時間は秒。"""
 
@@ -80,6 +101,7 @@ class DrillOptions:
     ends: dict[str, float] = field(default_factory=lambda: {"net": 0.35, "out": 0.3, "in": 0.35})
     jitter: float = 0.15                        # 打つ時刻を窓の中のどこにするか（0〜1）のばらつき
     feed: FeedOptions | None = None             # あれば、球出しを実動画に近づける（``pause_s`` は使わない）
+    outside: OutsideOptions | None = None       # あれば、打ち合いの外に、落ちた音・拾う音・拾う間のシャトルの動きを足す
     fatigue: float = 0.0                        # 疲れ：最後の打ち合いの ``tired``（``make_streak``。0 でなし、1 でかなり遅く打つ）
     clutter: ClutterOptions = field(default_factory=lambda: ClutterOptions(neighbor=False))
 
@@ -274,6 +296,60 @@ def _add_held(det: pd.DataFrame, scene: DrillScene, camera, times: np.ndarray, r
     return pd.concat([det, add], ignore_index=True).sort_values(["frame", "track_id"], kind="stable").reset_index(drop=True)
 
 
+def _add_outside(det: pd.DataFrame, onsets: list[tuple[float, float]], scene: DrillScene, camera, times: np.ndarray,
+                 rng: np.random.Generator, o: DrillOptions) -> tuple[pd.DataFrame, list[tuple[float, float]]]:
+    """とぎれの間（最後の打球から次の球出しまで）に、落ちた音・ほかの音・拾う間のシャトルの動き（``OutsideOptions``）を足す。"""
+    q, u = o.outside, rng.uniform
+    hits = np.array([t for t, *_ in scene.hits()])
+    near = [s for t, s in onsets if np.abs(hits - t).min() < 0.1]
+    ref = float(np.median(near)) if near else 25.0
+
+    def loud(median: float) -> float:
+        return float(max(ref * median * np.exp(rng.normal(0.0, q.loud_sigma)), 3.0))
+
+    add, rows, tid = [], [], int(det.track_id.max()) + 1
+    seen = set(det.frame[det.visible > 0])
+    w, h = camera.width, camera.height
+    starts = [r.segments[0].t_hit for r in scene.rallies[1:]] + [float(times[-1])]
+    for r, t1 in zip(scene.rallies, starts):
+        t0, land = r.segments[-1].t_hit, r.t_end
+        if land < t1 - 0.1 and u() < q.land_p:
+            add.append((land, loud(q.land_loud)))
+        add += [(float(u(t0 + 0.15, t1 - 0.05)), loud(q.loud)) for _ in range(rng.poisson(q.sounds_per_s * max(t1 - t0 - 0.2, 0.0)))]
+        t_ready = t1 - u(*q.ready_s)
+        if t_ready > t0 + 0.3 and u() < q.ready_p:
+            add.append((float(t_ready), loud(q.ready_loud)))
+        c = land + u(*q.rest_s)
+        while c < t1 - 0.25:
+            span = min(u(*q.move_s), t1 - 0.05 - c)
+            if u() < q.move_p:
+                f = np.flatnonzero((times >= c) & (times < c + span) & (u(size=len(times)) >= o.clutter.dropout))
+                f = np.array([i for i in f if i not in seen], int)
+                a, x, y = (times[f] - c) / span, u(0.05, 0.95) * w, u(0.4, 0.95) * h
+                what = rng.choice(["scoop", "carry", "throw"], p=[0.4, 0.3, 0.3])
+                if what == "scoop":     # ラケットですくい上げる・つく
+                    px, py = x + rng.normal(0, 0.05) * w * a, y - 4 * u(0.04, 0.2) * h * a * (1 - a)
+                elif what == "carry":   # 手に持って動く
+                    k = u(1, 5, 2)
+                    px, py = x + 0.06 * w * np.sin(k[0] * span * a), y + 0.06 * h * np.cos(k[1] * span * a)
+                else:                   # 相手へ投げる・ラケットで送る
+                    px, py = x + (u(0.05, 0.95) * w - x) * a, y - 4 * u(0.05, 0.3) * h * a * (1 - a)
+                px, py = px + rng.normal(0, o.clutter.noise_px, len(f)), py + rng.normal(0, o.clutter.noise_px, len(f))
+                ok = (px >= 0) & (px < w) & (py >= 0) & (py < h)
+                if ok.sum() >= 4:
+                    rows.append(pd.DataFrame({"frame": f[ok], "timestamp": times[f[ok]], "x_px": px[ok], "y_px": py[ok],
+                                              "visible": 1, "confidence": 0.6, "track_id": tid, "source": "shuttle"}))
+                    tid += 1
+                    if u() < q.touch_p:
+                        add.append((float(c), loud(q.loud)))
+            c += span + u(*q.rest_s)
+    if rows:
+        new = pd.concat(rows, ignore_index=True)
+        det = det[(det.visible > 0) | ~det.frame.isin(new.frame)]
+        det = pd.concat([det, new], ignore_index=True).sort_values(["frame", "track_id"], kind="stable").reset_index(drop=True)
+    return det, sorted(onsets + add)
+
+
 def observe_drill(scene: DrillScene, camera, fps: float, rng: np.random.Generator,
                   opts: DrillOptions | None = None) -> DrillObservation:
     """場面をカメラで観測した、検出・打球音の候補・人の枠と、正解。"""
@@ -281,6 +357,8 @@ def observe_drill(scene: DrillScene, camera, fps: float, rng: np.random.Generato
     det, onsets, frames = observe_cluttered(scene, camera, fps, rng, o.clutter)
     if scene.held and o.feed:
         det = _add_held(det, scene, camera, frames.timestamp.to_numpy(), rng, o)
+    if o.outside:
+        det, onsets = _add_outside(det, onsets, scene, camera, frames.timestamp.to_numpy(), rng, o)
     t = frames.timestamp.to_numpy()
     feet = {side: scene.feet(side, t)[:, :2] for side in ("h", "o")}
     players = clip_boxes(observe_players(t, feet, camera, rng), camera.width, camera.height)
