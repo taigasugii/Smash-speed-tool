@@ -448,3 +448,20 @@ def test_split_recall_up_on_corner_camera_synthetic_rallies():
             assert a[c] == b[c], (noise, c)
     assert old_n[2] >= 4 and new_n[2] <= old_n[2] / 2, (new_n, old_n)
     assert new_n[1] <= old_n[1] + 1, (new_n, old_n)
+
+
+def test_height_noise_moves_only_box_top():
+    """S11：``height_noise`` は枠の上の辺だけを揺らし、既定の 0 では前と同じ（乱数も引かない）。"""
+    cam = corner_rally_camera()
+    feet = {"h": _walk((-4.0, 0.5), (-2.0, -1.0), 1.0, 3.0)}
+    rng_a, rng_b, rng_c = (np.random.default_rng(5) for _ in range(3))
+    a = observe_players(T, feet, cam, rng_a)
+    b = observe_players(T, feet, cam, rng_b, height_noise=0.0)
+    c = observe_players(T, feet, cam, rng_c, height_noise=0.012)
+    pd.testing.assert_frame_equal(a, b)
+    assert rng_a.random() == rng_b.random()
+    pd.testing.assert_frame_equal(a.drop(columns="y0"), c.drop(columns="y0"))
+    h = (a["v"] - a["y0"]).to_numpy(float)
+    rel = (a["y0"] - c["y0"]).to_numpy(float) / h
+    assert 0.009 < float(np.std(rel)) < 0.015
+    assert abs(float(np.mean(rel))) < 0.003

@@ -799,12 +799,14 @@ NOISE_KW = {"jitter": 0.005, "outlier": 0.04, "drift": 0.01, "swing": 0.12}
 
 def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30.0, seed: int = 0,
                         camera: Camera | None = None, o: FootworkOptions | None = None,
-                        noise_scale: float = 1.0) -> dict[str, Any]:
+                        noise_scale: float = 1.0, height_noise: float = 0.0) -> dict[str, Any]:
     """合成ラリー（``synth_rally_players``）に、スプリットステップ・スマッシュのジャンプ（``session_hops``）を入れて写し、
     正解のショット（打った時刻・打点・着地点は正解）で測った値を、正解の足元で同じ手順で測った値と比べる。
     正解の足元はならさないので、移動距離・最高の速さ・時間はそのまま正しい値になる。
 
     ``noise_scale`` は枠の揺れ（``NOISE_KW``）の倍率（0 で揺れなし。低いカメラの奥の選手は 2〜3 倍に近い）。
+    ``height_noise`` は枠の上の辺だけの揺れ（``observe_players``。0 で高さは揺れない。実動画は 0.009〜0.018 ほど。
+    ``noise_scale`` は掛けない）。
 
     Returns:
         スプリットステップの再現率・適合率、その時刻のずれ、ジャンプの再現率・適合率と高さのずれ、
@@ -835,7 +837,8 @@ def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30
         hops = session_hops(session, rng)
         lift = hop_lift(hops, t)
         noise = {k: v * noise_scale for k, v in NOISE_KW.items()}
-        obs = ground_jumps(observe_players(t, feet, camera, rng, lift=lift, **noise), camera)
+        obs = ground_jumps(observe_players(t, feet, camera, rng, lift=lift, height_noise=height_noise, **noise),
+                           camera)
         table = footwork_table(shots, player_tracks(obs, camera, o=o), cfg["court"], o)
         truth = footwork_table(shots, {(s, 0): truth_track(t, feet[s], lift[s]) for s in ("h", "o")}, cfg["court"], o)
         n_rows += len(table)
@@ -917,11 +920,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--calib", type=Path, default=None, help="calibration.json（省くと shot_list.json のもの）")
     ap.add_argument("--bench", action="store_true", help="合成データで正解と比べる")
     ap.add_argument("--noise", default="1", help="--bench の枠の揺れの倍率（カンマで区切ると順に。例 0,1,2,3）")
+    ap.add_argument("--height-noise", type=float, default=0.0,
+                    help="--bench の枠の上の辺だけの揺れ（枠の高さに対する割合。実動画は 0.009〜0.018 ほど）")
     ap.add_argument("--config", type=Path, default=None)
     a = ap.parse_args(argv)
     if a.bench:
         for s in a.noise.split(","):
-            print(f"揺れ ×{s}", json.dumps(synthetic_benchmark(noise_scale=float(s)), ensure_ascii=False, indent=1))
+            print(f"揺れ ×{s}", json.dumps(synthetic_benchmark(noise_scale=float(s), height_noise=a.height_noise), ensure_ascii=False, indent=1))
         return
     if a.out_dir is None:
         ap.error("出力先を指定してください")
