@@ -6,7 +6,7 @@ import pytest
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
 from smash_speed.synth_clutter import ClutterOptions
-from smash_speed.synth_drill import (DRILLS, MAIN_DRILLS, DrillOptions, make_drill_scene, make_streak,
+from smash_speed.synth_drill import (DRILLS, MAIN_DRILLS, DrillOptions, FeedOptions, make_drill_scene, make_streak,
                                      observe_drill)
 from smash_speed.synth_rally import DRILL_CAMERAS, named_rally_camera
 
@@ -105,3 +105,21 @@ def test_every_main_drill_has_a_pattern():
     for kind in MAIN_DRILLS:
         s = make_streak(np.random.default_rng(0), PHYS, kind, 3)
         assert len(s.segments) >= 3 and s.segments[0].side == "h"
+
+
+def test_feed_scenes_follow_the_real_feeds():
+    """球出しを実動画に近づけた場面：両方の人が出し、すぐ出す所があり、手に持ったシャトルが検出に出る。"""
+    opts = DrillOptions(n_streaks=10, streak_hits=(2, 5), feed=FeedOptions())
+    scene = make_drill_scene(np.random.default_rng(4), PHYS, "drive", opts)
+    firsts = [r.segments[0].side for r in scene.rallies]
+    waits = np.array([b.segments[0].t_hit - a.segments[-1].t_hit for a, b in zip(scene.rallies, scene.rallies[1:])])
+    assert set(firsts) == {"h", "o"} and (waits < 2.5).any() and (waits > 2.5).any() and waits.min() >= opts.feed.quick_s[0]
+    assert all(b.segments[0].t_hit > a.t_end for a, b in zip(scene.rallies, scene.rallies[1:]))
+    cam = named_rally_camera("side", CFG)
+    ob = observe_drill(scene, cam, 30.0, np.random.default_rng(1), opts)
+    seen = ob.det[ob.det.visible > 0]
+    t0, p0 = scene.held[0]
+    t1 = min(s for s in ob.truth.streaks.t_start if s > t0)
+    d = seen[(seen.timestamp >= t0) & (seen.timestamp < t1 - 0.05) & (seen.source == "shuttle")]
+    assert len(d) >= 4 and np.abs(d.x_px - cam.project(p0[None])[0, 0]).max() < 30
+    assert not ob.det.duplicated(["frame", "track_id"])[ob.det.visible == 0].any()
