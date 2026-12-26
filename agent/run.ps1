@@ -417,7 +417,7 @@ function Invoke-Iteration {
     # 利用枠の上限・起動の失敗
     if (-not $killed -and (-not $res -or $res.is_error)) {
         $errText = $text + "`n" + $(if (Test-Path "$log.err") { [IO.File]::ReadAllText("$log.err", $Utf8) } else { "" })
-        if ($errText -match '(?i)usage limit|limit reached|hit your limit|rate.?limit') {
+        if ($errText -match '(?i)usage limit|limit reached|hit your [^\r\n]{0,40}limit|rate.?limit') {
             $info.result = "limit"
             $script:LimitReset = if ($errText -match '\|(\d{10})') { [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[1]).LocalDateTime } else { (Get-Date).AddMinutes(30) }
         } else {

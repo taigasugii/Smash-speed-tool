@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -179,3 +180,15 @@ def test_long_test_file_is_split_without_losing_tests():
     assert all(i.startswith("tests/test_geometry.py::") for i in ids)
     r = g._pytest_file(p, g.child_env(4), groups[0])
     assert r["ok"] and r["counts"]["passed"] == len(groups[0])
+
+
+def test_limit_messages_are_told_from_errors():
+    """利用枠の上限の文面を「エラー」と取り違えると、夜間の運転が 3 回で止まってしまう。"""
+    src = (ROOT / "agent" / "run.ps1").read_text(encoding="utf-8-sig")
+    pat = re.compile(re.search(r"\$errText -match '(\(\?i\)usage limit[^']*)'", src).group(1))
+    for s in ("Claude AI usage limit reached|1766600000", "You've hit your limit",
+              "You've hit your monthly spend limit · your 5-hour limit resets 5am (Asia/Tokyo)",
+              "You've hit your weekly limit"):
+        assert pat.search(s), s
+    for s in ("API Error: 500 Internal server error", "Invalid API key", "prompt is too long"):
+        assert not pat.search(s), s
