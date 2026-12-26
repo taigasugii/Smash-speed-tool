@@ -92,3 +92,13 @@ def test_speed_chart_points(n):
             for i in range(n)]
     svg = speed_chart(rows)
     assert svg.count('<g class="day">') == n and svg.count("<circle") == 2 * n
+
+
+def test_chart_labels_do_not_overlap_on_a_day_with_one_smash():
+    import re
+
+    from smash_speed.history import speed_chart
+
+    svg = speed_chart([{"date": "2026-12-26", "smash_max_kmh": 182.0, "smash_mean_kmh": 182.0, "smash_n": 1}])
+    y = [float(v) for v in re.findall(r'class="lab"[^>]* y="([\d.]+)"', svg)]
+    assert len(y) == 2 and y[1] - y[0] >= 14

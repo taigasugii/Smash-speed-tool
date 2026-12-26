@@ -383,7 +383,7 @@ def analyze_scene(det: pd.DataFrame, onsets: list[tuple[float, float]] | None, c
     from smash_speed.rallies import RallyOptions, split_rallies
     from smash_speed.shot_list import analyze_hits, shuttle_tracks
 
-    det1, _ = shuttle_tracks(det.drop(columns=["source"], errors="ignore"), camera, cfg)
+    det1, _ = shuttle_tracks(det.drop(columns=["source"], errors="ignore"), camera, cfg, pick=True, onsets=onsets)
     hits = find_hits(det1, fps, onsets, camera=camera, rally_gap_s=rally_gap_s)
     shots = analyze_hits(det1, hits, camera, phys, cfg, rally_gap_s, ci=False, workers=workers,
                          progress=lambda _: None)
@@ -394,9 +394,10 @@ def analyze_scene(det: pd.DataFrame, onsets: list[tuple[float, float]] | None, c
 
 def hits_benchmark(camera_name: str = "side", n_sessions: int = 3, n_rallies: int = 5, fps: float = 30.0,
                    seed: int = 0, opts: ClutterOptions | None = None, use_audio: bool = True,
-                   rest_s: tuple[float, float] = (1.0, 4.0), cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+                   rest_s: tuple[float, float] = (1.0, 4.0), cfg: dict[str, Any] | None = None,
+                   pick: bool = True) -> dict[str, Any]:
     """雑音を足した合成ラリーで、軌道の絞り込み（``shot_list.shuttle_tracks``）と打球の見つけ方（``find_hits``）だけを測る
-    （当てはめをしないので速い）。場面は ``clutter_benchmark`` と同じ。
+    （当てはめをしないので速い）。場面は ``clutter_benchmark`` と同じ。``pick=False`` で、点の数で選ぶ前の選び方。
 
     Returns:
         ``recall``・``precision``・``side_accuracy``（打球）、``shuttle_kept``（シャトルの検出のうち、選んだ軌道に残った割合）、
@@ -417,7 +418,8 @@ def hits_benchmark(camera_name: str = "side", n_sessions: int = 3, n_rallies: in
         scene = make_scene(np.random.default_rng([seed, 7, k]), phys, n_rallies, rest_s,
                            replace(ClutterOptions(), neighbor=o.neighbor, neighbor_dy_m=o.neighbor_dy_m))
         det, onsets, _ = observe_cluttered(scene, camera, fps, np.random.default_rng([seed, 8, k]), o)
-        det1, tab = shuttle_tracks(det.drop(columns=["source"]), camera, cfg)
+        det1, tab = shuttle_tracks(det.drop(columns=["source"]), camera, cfg, pick=pick,
+                                   onsets=onsets if use_audio else None)
         sel = set(tab.track_id[tab.selected])
         src = det[det.visible > 0].groupby("track_id").source.first()
         for s in src[src.index.isin(sel)]:

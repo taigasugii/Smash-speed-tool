@@ -40,6 +40,7 @@ from smash_speed.physics import PhysicsParams
 from smash_speed.player_ids import _runs, player_label
 from smash_speed.rally_stats import DEPTH_NAMES, SVG_STYLE, WIDTH_NAMES, _court_lines, zone_of
 from smash_speed.shots import SHOT_TYPE_LABELS, Rally, Shot
+from smash_speed.speed_range import is_reliable
 
 DOUBLES_FILE = "doubles.json"
 FORMATION_FILE = "formation.csv"
@@ -503,16 +504,17 @@ def player_stats(shots: list[Shot], movement: dict[str, Any] | None = None, cour
         p["n_shots"] += 1
         p["by_type"][s.shot_type] = p["by_type"].get(s.shot_type, 0) + 1
         if s.speed_kmh is not None:
-            p["speeds"].append(s.speed_kmh)
-            if p["fastest"] is None or s.speed_kmh > p["fastest"]["kmh"]:
-                p["fastest"] = {"kmh": round(s.speed_kmh, 1), "t": round(s.t_hit_s, 2), "type": s.shot_type}
+            p["speeds"].append(s)
         if s.hitter_x_m is not None and s.hitter_y_m is not None:
             z = zone_of(s.hitter_x_m, s.hitter_y_m, court)
             if z is not None and z[0] == s.side:
                 p["zones"][z[1]][z[2]] += 1
     moves = {player_label(m["side"], m["player"]): m for m in (movement or {}).get("players", {}).values()}
     for name, p in by.items():
-        v = p.pop("speeds")
+        good = [s for s in p.pop("speeds") if is_reliable(s)]      # 平均・最高に、確かさの低い初速は入れない（それしかなければ空）
+        v, top = [s.speed_kmh for s in good], max(good, key=lambda s: s.speed_kmh, default=None)
+        if top is not None:
+            p["fastest"] = {"kmh": round(top.speed_kmh, 1), "t": round(top.t_hit_s, 2), "type": top.shot_type}
         p["share_of_pair"] = round(p["n_shots"] / side_n[p["side"]], 3) if side_n[p["side"]] else None
         p["mean_kmh"] = round(float(np.mean(v)), 1) if v else None
         p["max_kmh"] = round(float(np.max(v)), 1) if v else None

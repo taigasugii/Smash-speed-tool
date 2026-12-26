@@ -16,9 +16,11 @@ import numpy as np
 from flask import Flask, jsonify, request
 
 from smash_speed.form import FEATURES_FILE, FORM_DIR, INFO_FILE, read_rows
+from smash_speed.form_score import compare
 from smash_speed.pose import KEYPOINTS, SKELETON
 from smash_speed.pose_features import FEATURE_INFO, angle_deg, body_height, turn_angles
 from smash_speed.pose_prep import NormalizedPose
+from smash_speed.video_queue import output_name
 
 # 一覧に出す特徴量（多すぎると表が読めないので、主なものだけ）
 LIST_FEATURES = ("wrist_height_ratio", "elbow_angle_deg", "shoulder_angle_deg", "wrist_speed_max",
@@ -74,10 +76,23 @@ def list_shots(root: Path) -> list[dict[str, Any]]:
                     "t": _num(r.get("t_impact_s")), "method": r.get("impact_method"),
                     "features": {k: _num(row.get(k)) for k in FEATURE_INFO},
                     "score": _num(row.get("score_dtw")), "score_cos": _num(row.get("score_cos")),
+                    "reference": row.get("reference") or None, "score_low_by": _num(row.get("noise_drop")),
+                    "score_sd": _num(row.get("score_sd")), "fps": _num(row.get("fps")),
                     "ball_speed_kmh": _num(row.get("ball_speed_kmh"))}
             out.append(item)
     out.sort(key=lambda s: (s["date"], s["video"] or "", s["t"] or 0.0))
     return out
+
+
+def compare_scores(shots: list[dict[str, Any]], a: tuple[str, str], b: tuple[str, str]) -> dict[str, Any] | None:
+    """2 本の点の差（B − A）が、関節の見つけ方の揺れより大きいか。点がない・お手本が違うときは None（比べられない）。"""
+    by = {(s["dir"], s["id"]): s for s in shots}
+    sa, sb = by.get(a), by.get(b)
+    if not sa or not sb or sa["score"] is None or sb["score"] is None or sa["reference"] != sb["reference"]:
+        return None
+    r = compare(*({"score_dtw": s["score"], "noise_drop": s["score_low_by"], "score_sd": s["score_sd"], "fps": s["fps"]}
+                  for s in (sa, sb)))
+    return {k: r[k] for k in ("diff", "margin", "verdict", "changed")}
 
 
 def _clean(a: np.ndarray, d: int = 3) -> list:
@@ -116,7 +131,24 @@ def install(app: Flask, out_root: Callable[[], Path], state: Callable[[], dict[s
     def form_list():
         # 特徴量の名前は並び順を保つため [名前, 表示名, 単位] の並びで返す（辞書は JSON で並べ替わる）
         return jsonify(ok=True, shots=list_shots(out_root()), info=[[k, *v] for k, v in FEATURE_INFO.items()],
-                       list_features=LIST_FEATURES)
+                       list_features=LIST_FEATURES, last=last_run())
+
+    def last_run() -> dict[str, Any] | None:
+        """開いている動画の前の解析で、打った音の候補がいくつあり、そのうち何本を一覧に出せたか。"""
+        v = state().get("video")
+        if not v:
+            return None
+        try:
+            f = out_root() / f"{output_name(v, out_root())}_form" / FORM_DIR / INFO_FILE
+            d = json.loads(f.read_text(encoding="utf-8"))
+            return {"n_candidates": int(d["n_candidates"]), "n_shots": int(d["n_shots"]), "from": d.get("candidates_from")}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    @app.get("/api/form/compare")
+    def form_compare():
+        g = request.args.get
+        return jsonify(ok=True, score=compare_scores(list_shots(out_root()), (g("dir_a", ""), g("a", "")), (g("dir_b", ""), g("b", ""))))
 
     @app.get("/api/form/pose")
     def form_pose():
@@ -133,7 +165,7 @@ def install(app: Flask, out_root: Callable[[], Path], state: Callable[[], dict[s
         if not st.get("video"):
             return jsonify(ok=False, error="先に「ホーム」で動画を選んでください。"), 400
         b = request.get_json(silent=True) or {}
-        out = out_root() / f"{Path(st['video']).stem}_form"
+        out = out_root() / f"{output_name(st['video'], out_root())}_form"
         cmd = [python_exe(), "-m", "smash_speed.form", st["video"], "--out", str(out),
                "--model", b.get("model") or "rtmpose", "--distance", str(float(b.get("distance") or 7.0))]
         if b.get("left_handed"):

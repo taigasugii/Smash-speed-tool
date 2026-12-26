@@ -18,10 +18,16 @@
 from __future__ import annotations
 
 import json
+import os
+import queue
+import re
 import subprocess
-from dataclasses import asdict, dataclass, field
+import threading
+import time
+from dataclasses import asdict, dataclass, field, replace
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import IO, Any, Callable, Generator, Iterator
 
 import cv2
 import numpy as np
@@ -30,11 +36,12 @@ import pandas as pd
 from smash_speed import events
 from smash_speed.calibration.io import load_calibration
 from smash_speed.camera import Camera
+from smash_speed.detection import guided
 from smash_speed.detection.baseline import BaselineParams, detect_frames
 from smash_speed.errors import AnalysisError
 from smash_speed.geometry import FlightPlane
 from smash_speed.physics import FitOptions, Observations, PhysicsParams, fit_trajectory, simulate_until_ground
-from smash_speed.video_io import VideoMeta, extract_audio, find_tool, load_wav, probe
+from smash_speed.video_io import VideoMeta, check_video, extract_audio, find_tool, load_wav, probe
 
 CANDIDATES_FILE = "candidates.json"
 
@@ -51,6 +58,8 @@ class Candidate:
     status: str = "pending"           # ok | no_track | off_court | fit_failed
     smash_like: bool = False          # 下向きで速い（スマッシュらしい）
     doubtful: bool = False            # 推定が怪しい（ありえない速さ・ずれが大きいなど）
+    too_fast: bool = False            # 怪しいのは速すぎることだけ（本当に速いスマッシュのことがある）
+    redone: bool = False              # だいたいの初速を、軌道の後ろを切るか画像から探し直して出した（はじめの推定では決まらなかった）
     note: str = ""
     n_frames: int = 0
     t_impact: float | None = None
@@ -108,37 +117,133 @@ def stream_bgr(meta: VideoMeta, width: int, cfg: dict[str, Any] | None = None,
     return _stream(meta, width, cfg, start_s, end_s, "bgr24", 3)
 
 
+SEEK_AFTER_S = 20.0   # 読み始めがこれより後なら、先頭から復号せずに途中から読む [s]
+SEEK_LEAD_S = 2.0     # 途中から読むときの、読み始めより前の余裕 [s]
+DAMAGED_EXIT = 69     # 読めないコマが多すぎるときの ffmpeg の終わりの値（壊れた動画。読めた所までで終わる）
+
+
 def _stream(meta: VideoMeta, width: int, cfg: dict[str, Any] | None, start_s: float | None, end_s: float | None,
-            pix_fmt: str, channels: int) -> Iterator[tuple[int, float, np.ndarray]]:
+            pix_fmt: str, channels: int, seek: bool = True) -> Iterator[tuple[int, float, np.ndarray]]:
+    """コマを順に返す。ffmpeg が途中で止まったら（4K の復号でメモリが足りなくなったときなど）、続きから読み直す。
+
+    長い動画の後ろの方は、少し手前から読み始める（4K では、先頭から読むと 1 分につき 10 秒ほど余分にかかる）。
+    位置を指定して読めない形式（TS など）は、いつも先頭から読む。
+    """
+    ts = meta.timestamps
+    k = 0 if start_s is None else max(0, int(np.searchsorted(ts, start_s)) - 1)
+    i1 = len(ts) - 1 if end_s is None else min(len(ts) - 1, int(np.searchsorted(ts, end_s, side="right")))
+    seek = seek and "mp4" in (meta.container or "")
+    fails, threads = 0, None
+    while k <= i1:
+        upto, how = yield from _read_part(meta, width, cfg, k, i1, pix_fmt, channels, seek, threads)
+        if how == "end":
+            return
+        if how == "no_seek":
+            seek = False
+            continue
+        fails = 1 if upto > k else fails + 1
+        if fails > 2:
+            raise AnalysisError(f"動画の {ts[k]:.1f} 秒から先を読めません（{ts[i1]:.1f} 秒まで読む途中で、動画を読むプログラムが止まりました）。",
+                                ["メモリが足りないことがあります。ほかのアプリや、同時に動いている解析を閉じて、もう一度試してください。"])
+        k, threads = upto, 2
+        time.sleep(1.0)
+
+
+def _read_part(meta: VideoMeta, width: int, cfg: dict[str, Any] | None, i0: int, i1: int, pix_fmt: str, channels: int,
+               seek: bool, threads: int | None) -> Generator[tuple[int, float, np.ndarray], None, tuple[int, str]]:
+    """ffmpeg を 1 回動かして、コマ i0〜i1 を返す。戻り値は（次に読む番号、終わり方）。
+
+    終わり方：``end``（読み終えた・動画の終わり）、``no_seek``（途中から読めないので先頭から）、``stopped``（途中で止まった）。
+    """
     w = int(width)
     h = int(round(meta.height * w / meta.width / 2)) * 2
     ts = meta.timestamps
-    i0 = 0 if start_s is None else max(0, int(np.searchsorted(ts, start_s)) - 1)
-    i1 = len(ts) - 1 if end_s is None else min(len(ts) - 1, int(np.searchsorted(ts, end_s, side="right")))
-    # 途中から読む（-ss）と、動画によってはフレーム番号が 1 つずれる（先頭のフレームの時刻が不規則な動画など）。
-    # 縮小しながらの読み込みは実時間の数倍速いので、いつも先頭から読み、i0 より前は捨てる
-    cmd = [find_tool("ffmpeg", cfg), "-v", "error", "-nostdin", "-i", str(meta.path),
-           "-vf", f"scale={w}:{h}:flags=area", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]
+    raw = ts / meta.time_scale + meta.pts_offset_s  # ファイルの中の時刻
+    seek = seek and raw[i0] - raw[0] > SEEK_AFTER_S
+    # 壊れた所のコマは抜けて出てくるので、番号は数えるだけでなく、showinfo が書く各コマの時刻で確かめる
+    cmd = [find_tool("ffmpeg", cfg), "-v", "info", "-nostats", "-hide_banner", "-nostdin",
+           *(["-threads", str(threads)] if threads else []), *(["-ss", f"{raw[i0] - SEEK_LEAD_S:.3f}"] if seek else []),
+           "-copyts", "-i", str(meta.path), "-vf", f"scale={w}:{h}:flags=area,showinfo=checksum=0",
+           "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]
     n = w * h * channels
     shape = (h, w) if channels == 1 else (h, w, channels)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=n * 4)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=n * 4)
+    times: queue.Queue[float | None] = queue.Queue()   # None は出力の終わり
+    no_memory = threading.Event()
+    log = threading.Thread(target=_read_frame_times, args=(proc.stderr, times, no_memory), daemon=True)
+    log.start()
+    timed = True
+    first = seek            # 途中から読むときは、最初のコマの時刻で番号を決める
     k = 0
     try:
         while True:
             buf = proc.stdout.read(n)
             if buf is None or len(buf) < n:
-                break
+                try:
+                    code = proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    code = 0
+                log.join(timeout=5)
+                if no_memory.is_set() or code not in (0, DAMAGED_EXIT):
+                    return max(k, i0), "stopped"
+                return max(k, i0), "no_seek" if first else "end"
             if k >= len(ts):
-                break
+                return k, "end"
+            t = times.get() if timed else None
+            timed = t is not None
+            if first:
+                j = int(np.argmin(np.abs(raw - t))) if timed else i0 + 1
+                if j > i0 or abs(raw[j] - t) > 0.25 * _step(raw, j):
+                    return i0, "no_seek"
+                k, first = j, False
+            if t is not None and abs(t - raw[k]) > 0.5 * _step(raw, k):
+                j = int(np.argmin(np.abs(raw - t)))
+                if j < k:
+                    continue
+                if no_memory.is_set() and j > i0:      # 抜けたのは、動画ではなくメモリのせい
+                    return max(k, i0), "stopped"
+                k = j
+                if k > i1:
+                    return k, "end"
             if k >= i0:
                 yield k, float(ts[k]), np.frombuffer(buf, np.uint8).reshape(shape)
             if k >= i1:
-                break
+                return k + 1, "end"
             k += 1
     finally:
         proc.stdout.close()
         proc.kill()
         proc.wait()
+        log.join(timeout=5)
+        proc.stderr.close()
+
+
+def _step(ts: np.ndarray, k: int) -> float:
+    """コマ k の前後のコマとの間隔の小さい方 [s]。"""
+    gaps = [ts[k] - ts[k - 1]] if k > 0 else []
+    if k + 1 < len(ts):
+        gaps.append(ts[k + 1] - ts[k])
+    return float(min(gaps)) if gaps else float("inf")
+
+
+def _read_frame_times(stream: IO[bytes], out: queue.Queue[float | None], no_memory: threading.Event) -> None:
+    """ffmpeg の showinfo の行から、コマごとの時刻 [s] を ``out`` に入れ、終わりに None を入れる。
+
+    メモリが足りないという行があれば ``no_memory`` を立てる。
+
+    ``pts_time`` は有効数字 6 桁なので長い動画では足りない。整数の ``pts`` と時刻の単位から求める。
+    """
+    base = 0.0
+    for line in stream:
+        if b"showinfo" not in line:
+            if b"Cannot allocate memory" in line:
+                no_memory.set()
+            continue
+        if m := re.search(rb"config in time_base: (\d+)/(\d+)", line):
+            base = float(Fraction(int(m[1]), int(m[2])))
+        elif m := re.search(rb" n: *\d+ pts: *(-?\d+) ", line):
+            out.put(int(m[1]) * base)
+    out.put(None)
 
 
 # =============================================================================
@@ -181,6 +286,36 @@ def _approx_positions(p0: np.ndarray, v0: np.ndarray, tau: np.ndarray, k: float,
 
 
 MAX_PLAUSIBLE_KMH = 450.0  # これより速い推定は失敗とみなす（男子の公式最速が約 565 km/h。一般でも上級者・軽量の攻撃型ラケットなら 400 km/h 前後まで出うる）
+
+
+# だいたいの初速がありえない速さになった球のうち、詳しく解析してみる条件。本当に速いスマッシュほど、最初の数コマが
+# ラケットと重なったり流れて写ったりして、だいたいの推定では探す範囲の上の端（612 km/h）に張り付くことがある
+TOO_FAST_MIN_FRAMES = 6    # 4〜5 コマしかない軌道は、別の物をつないだだけのことが多いので、下のずれまでのものだけにする
+TOO_FAST_SHORT_RMS_PX = 3.0  # 本当に速いスマッシュは 4 コマしか写らないことがあり、そのときのずれは 1 px 前後（別の物をつないだものは数十 px）
+MAX_ROUGH_RMS_PX = 10.0    # だいたいの当てはめで、画像上のずれがこれより大きいと怪しいとみなす
+TRIM_RMS_PX = 3.0          # 軌道の後ろを切って当てはめ直すとき、ここまでずれが減れば使う
+TRIM_MIN_FRAMES = 8        # 後ろを切って残す、いちばん少ないコマ数
+MAX_BLIND_S = 3.5 / 30     # 打ってから最初に写るまでがこれより長いと怪しいとみなす（30 fps で 3.5 コマ。fps の高い動画でも同じ時間）
+SHORT_TRACK_FRAMES = 5     # つながったコマがこれ以下だと、だいたいの初速はほとんど決まらない（本当は 380 km/h でも 20〜290 km/h になる）
+SHORT_TRACK_KMH = 200.0    # 短い軌道でこれより遅く出たものは、画像から探し直す（1 個 2 秒弱かかるので、速く出たものはそのまま使う）
+SHORT_TRACK_SCORE = 6.0    # 探し直した軌道の点数の下限（通ったコマ数くらい。本物は 5〜13、別の物をつないだ軌道は 4 以下だった）
+MAX_UNSURE = 4             # はじめの推定で速さが決まらなかった候補を、上位 n_select 個に足す数（1 個に数十秒かかる）
+
+
+def select_candidates(cands: list[Candidate], n_select: int) -> list[Candidate]:
+    """最初から詳しく解析する候補に印を付ける。スマッシュらしいものを速い順に返す。
+
+    はじめの推定でスマッシュらしかったものを速い順に ``n_select`` 個選び、はじめの推定では速さが決まらなかったもの
+    （``too_fast``・``redone``）を速い順に足す。足すのは、合わせて ``n_select + MAX_UNSURE`` 個まで。
+    速さが確かでないものは別に数え、確かなものを上位から押し出さないようにする。
+    """
+    ok = [c for c in cands if c.status == "ok"]
+    ranked = sorted([c for c in ok if c.smash_like], key=lambda c: -(c.rough_kmh or 0))
+    sure = [c for c in ranked if not c.redone][:n_select]
+    unsure = sorted([c for c in ok if c.too_fast or (c.smash_like and c.redone)], key=lambda c: -(c.rough_kmh or 0))
+    for c in sure + (unsure[:n_select + MAX_UNSURE - len(sure)] if n_select > 0 else []):
+        c.selected = True
+    return ranked
 
 
 def _back_extrapolate(t: np.ndarray, uv: np.ndarray, t_ref: float) -> tuple[np.ndarray, float]:
@@ -253,6 +388,23 @@ def rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camera
     return r
 
 
+def _trimmed_estimate(r: dict[str, Any], obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camera: Camera,
+                      cfg: dict[str, Any]) -> dict[str, Any]:
+    """画像上のずれが大きい候補を、軌道の後ろを切って見直す。
+
+    長い軌道は、着地した後・打ち返された後までつながっていることが多い。ずれが小さくなるまで切り、ならなければ ``r`` の
+    まま返す。どの軌道を使うかを決めた後にかける（前にかけると、別の物の軌道が、切ってずれが小さくなって選ばれてしまう）。
+    """
+    if r["status"] != "ok" or r["rough_rms_px"] <= MAX_ROUGH_RMS_PX:
+        return r
+    n = len(obs_t)
+    for m in range(n - max(1, n // 10), TRIM_MIN_FRAMES - 1, -max(1, n // 10)):
+        r2 = _rough_estimate(obs_t[:m], obs_uv[:m], t_onset, camera, cfg)
+        if r2["status"] == "ok" and r2["rough_rms_px"] <= TRIM_RMS_PX:
+            return {**r2, "redone": True}
+    return r
+
+
 def _rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camera: Camera,
                     cfg: dict[str, Any], yaw_step_deg: float = 5.0) -> dict[str, Any]:
     """打つ人・着地点が分からないまま、だいたいの初速を出す。
@@ -317,15 +469,49 @@ def _rough_estimate(obs_t: np.ndarray, obs_uv: np.ndarray, t_onset: float, camer
                 "note": f"シャトルの軌道ではなさそうです（{kmh:.0f} km/h になってしまう）"}
     gap = (float(t[0]) - t_impact) / dt  # 打ってから最初に写るまでのコマ数
     doubt = []
-    if kmh > MAX_PLAUSIBLE_KMH:
-        doubt.append(f"{kmh:.0f} km/h はありえない速さです（推定の失敗）")
-    if f.rms_px > 10.0:
+    fast = kmh > MAX_PLAUSIBLE_KMH
+    if fast:
+        doubt.append(f"だいたいの推定では {kmh:.0f} km/h になり、速さが決まりません")
+    if f.rms_px > MAX_ROUGH_RMS_PX:
         doubt.append(f"画像上のずれが大きい（{f.rms_px:.0f} px）")
-    if gap > 3.5:
+    if gap > 3.5 and float(t[0]) - t_impact > MAX_BLIND_S:
         doubt.append(f"打ってから {gap:.0f} コマ後まで写っていません")
     return {"status": "ok", "t_impact": t_impact, "rough_kmh": float(kmh), "rough_rms_px": float(f.rms_px),
+            "late": bool(gap > 3.5),
             "n_frames": int(len(t)), "doubtful": bool(doubt), "note": "。".join(doubt),
             "smash_like": bool(f.v0[2] < 0 and kmh >= 120.0 and not doubt),
+            "too_fast": bool(fast and len(doubt) == 1 and f.v0[2] < 0
+                             and (len(t) >= TOO_FAST_MIN_FRAMES or f.rms_px <= TOO_FAST_SHORT_RMS_PX)),
+            "hitter": {"x": round(float(hit[0]), 3), "y": round(float(hit[1]), 3)},
+            "landing": {"x": round(float(land[0]), 3), "y": round(float(land[1]), 3)}}
+
+
+def _short_track_estimate(r: dict[str, Any], frames: list[tuple[int, float, np.ndarray]], scale: float,
+                          camera: Camera, cfg: dict[str, Any]) -> dict[str, Any]:
+    """軌道が短くて初速が決まらない候補を、打点から打ち出したスマッシュの軌道を画像の上で探して見直す。
+
+    速いスマッシュは流れて写り、4 コマしかつながらないことがある。はっきり通る軌道がなければ ``r`` のまま返す。
+    """
+    if r["status"] != "ok" or r["n_frames"] > SHORT_TRACK_FRAMES or r["too_fast"]:
+        return r
+    if r["rough_kmh"] >= SHORT_TRACK_KMH and not r["doubtful"]:
+        return r
+    ev, phys = cfg.get("events", {}), PhysicsParams.from_config(cfg)
+    hit, land = (np.array([r[k]["x"], r[k]["y"]]) for k in ("hitter", "landing"))
+    off = ev.get("contact_offset_m", 0.3)
+    X0 = np.r_[hit + off * (land - hit) / max(float(np.linalg.norm(land - hit)), 1e-9), ev.get("hit_height_m", 2.5)]
+    toward = 1.0 if land[0] >= hit[0] else -1.0
+    plane = FlightPlane(np.array([X0[0], X0[1], 0.0]), np.array([toward, 0.0, 0.0]))
+    t = r["t_impact"]
+    maps = guided.evidence_maps([f for f in frames if t - 0.1 <= f[1] <= t + 0.7])
+    s = guided.search_launch(maps, camera, plane, X0, t, phys, scale)
+    if s is None or s.score < SHORT_TRACK_SCORE or s.v0[2] >= 0:
+        return r
+    d = s.v0[:2] / max(float(np.linalg.norm(s.v0[:2])), 1e-9)
+    hit = s.p0[:2] - off * d
+    land = simulate_until_ground(s.p0, s.v0, s.t_impact, phys, n_dense=200)["pos"][-1, :2]
+    return {**r, "rough_kmh": float(s.speed0 * 3.6), "doubtful": False, "smash_like": bool(s.speed0 * 3.6 >= 120.0), "redone": True,
+            "note": "続けて写ったコマが少ないので、だいたいの初速は画像から探し直しました",
             "hitter": {"x": round(float(hit[0]), 3), "y": round(float(hit[1]), 3)},
             "landing": {"x": round(float(land[0]), 3), "y": round(float(land[1]), 3)}}
 
@@ -348,9 +534,14 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
     from smash_speed.pipeline import _camera_for_video, _select_tracks
 
     out = Path(o.out_dir).resolve()  # GUI のサーバーは作業フォルダが違うので、保存するパスは絶対パスにする
-    (out / "thumbs").mkdir(parents=True, exist_ok=True)
-    (out / "det").mkdir(parents=True, exist_ok=True)
+    # 探し直しを途中で止めても、前の一覧の写真・シャトルの位置が書きかわらないように、別の所に書いて最後に入れかえる
+    new = out / "_new"
+    for d in (out, new):
+        (d / "thumbs").mkdir(parents=True, exist_ok=True)
+        (d / "det").mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
     meta = probe(o.video, o.capture_fps, cfg)
+    check_video(meta, progress)
     camera, _ = load_calibration(o.calib)
     camera = _camera_for_video(camera, meta)
     if not meta.has_audio and o.audio is None:
@@ -422,7 +613,8 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
 
         def rank(item: tuple[dict[str, Any], pd.DataFrame]) -> tuple[int, float]:
             r = item[0]
-            return (0 if r["status"] == "ok" and not r.get("doubtful") else 1 if r["status"] == "ok" else 2,
+            # fps の高い動画でも、打ってすぐに始まる軌道を優先する（ゆっくり動く別の物は、ずれが小さくても後から始まる）
+            return (0 if r["status"] == "ok" and not r.get("doubtful") and not r.get("late") else 1 if r["status"] == "ok" else 2,
                     r.get("rough_rms_px") or 1e9)
 
 
@@ -430,21 +622,27 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
             c.status, c.note = "no_track", "打球音の直後に始まるシャトルの軌道が見つかりません"
         else:
             r, out_tr = min(tried, key=rank)
+            r = _trimmed_estimate(r, out_tr.timestamp.to_numpy(), out_tr[["x_px", "y_px"]].to_numpy(), c.t_onset, camera, cfg)
+            r = _short_track_estimate(r, frames, scale, camera, cfg)
+            r.pop("late", None)       # 軌道を選ぶときだけに使う
             for k, v in r.items():
                 setattr(c, k, v)
             # 詳しい解析では、サムネイルに描いたのと同じ軌道（ここで選んだ軌道）だけを使う
             # （打つ人の位置が変わると、検出の全候補から別の軌道が選ばれてしまうことがあるため）
             rel = f"det/{c.label}.csv"
-            out_tr.to_csv(out / rel, index=False)
-            det.to_csv(out / f"det/{c.label}_all.csv", index=False)
+            out_tr.to_csv(new / rel, index=False)
+            rel_all = f"det/{c.label}_all.csv"
+            det.to_csv(new / rel_all, index=False)
+            written.extend([rel, rel_all])
             c.detections = rel
             # サムネイル：打った 2 コマ後の画像に、使ったシャトルの位置を描く
             idx = {i: g for i, _, g in frames}
             f_show = int(out_tr.frame.iloc[min(2, len(out_tr) - 1)])
             if f_show in idx:
                 rel_t = f"thumbs/{c.label}.jpg"
-                _thumbnail(idx[f_show], out_tr[["x_px", "y_px"]].to_numpy(), scale, out / rel_t)
+                _thumbnail(idx[f_show], out_tr[["x_px", "y_px"]].to_numpy(), scale, new / rel_t)
                 c.thumb = rel_t
+                written.append(rel_t)
         msg = f"{c.rough_kmh:.0f} km/h" if c.rough_kmh is not None else c.note
         progress(f"[進行] {done}/{len(cands)}  {c.t_onset:7.2f} s  {msg}")
 
@@ -462,12 +660,12 @@ def find_candidates(o: BatchOptions, cfg: dict[str, Any],
 
     info: dict[str, Any] = {"players": None}  # 探し直したとき、前の回の要約を残さない
     if o.players:
-        info["players"] = players_step(o, cfg, meta, camera, cands, progress=progress)
+        info["players"] = players_step(replace(o, out_dir=new), cfg, meta, camera, cands, progress=progress)
 
-    # 速い順に上位 n_select 個（スマッシュらしいもの）を最初から選んでおく
-    ranked = sorted([c for c in cands if c.status == "ok" and c.smash_like], key=lambda c: -(c.rough_kmh or 0))
-    for c in ranked[:o.n_select]:
-        c.selected = True
+    ranked = select_candidates(cands, o.n_select)
+    for rel in written:
+        if (new / rel).exists():
+            os.replace(new / rel, out / rel)
     save_candidates(out, cands, {"video": str(Path(o.video).resolve()), "calib": str(Path(o.calib).resolve()),
                                  "capture_fps": o.capture_fps,
                                  "n_onsets": len(ons), "fps": meta.capture_fps, "roi": o.roi,
@@ -623,6 +821,16 @@ def load_candidates(out_dir: Path) -> tuple[list[Candidate], dict[str, Any]]:
     return [Candidate(**c) for c in data["candidates"]], data.get("info", {})
 
 
+def _save_result(out_dir: Path, c: Candidate) -> None:
+    """1 個の結果だけを書き足す。解析の間に画面で直した、ほかの候補の印・位置は消さない。"""
+    cands, _ = load_candidates(out_dir)
+    cur = next(x for x in cands if x.id == c.id)
+    cur.result = c.result
+    if (cur.hitter, cur.landing) != (c.hitter, c.landing):
+        cur.result = {**(c.result or {}), "stale": True}       # 解析の間に位置が変わった：この結果は直す前の値
+    save_candidates(out_dir, cands)
+
+
 def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None = None,
                      overlay: bool = True, progress: Callable[[str], None] = print) -> list[Candidate]:
     """選んだ候補を、確認した打つ人・着地点で詳しく解析し、結果を ``candidates.json``・``ranking.csv``・``shots.csv`` に書く。"""
@@ -633,10 +841,12 @@ def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None =
     todo = [c for c in cands if (c.id in ids if ids else c.selected) and c.status == "ok"]
     if not todo:
         raise AnalysisError("詳しく解析する候補が選ばれていません。", ["候補の一覧で「詳しく解析する」に印をつけてください。"])
-    for k, c in enumerate(todo, 1):
+    for k, cid in enumerate([c.id for c in todo], 1):
+        c = next(x for x in load_candidates(out_dir)[0] if x.id == cid)     # 解析の間に画面で直した値を使う
         progress(f"[進行] {k}/{len(todo)}  {c.t_onset:.2f} s を解析しています")
         if not (c.hitter and c.landing):
             c.result = {"error": "打つ人・着地点がありません"}
+            _save_result(out_dir, c)
             continue
         def run(detections: Path | None) -> dict[str, Any]:
             o = AnalyzeOptions(video=Path(info["video"]), calib=Path(info["calib"]), out_dir=out_dir / c.label,
@@ -670,13 +880,15 @@ def analyze_selected(out_dir: Path, cfg: dict[str, Any], ids: list[int] | None =
                 raise first_err
             c.result = {"kmh": _num(row["speed_initial_kmh"]), "ci_low_kmh": _num(row["speed_initial_ci_low_kmh"]),
                         "ci_high_kmh": _num(row["speed_initial_ci_high_kmh"]), "rms_px": _num(row["rms_px"]),
+                        "same_low_kmh": _num(row.get("same_video_ci_low_kmh")), "same_high_kmh": _num(row.get("same_video_ci_high_kmh")),
                         "n_frames": int(row["n_frames_used"]), "impact_method": row["impact_method"],
                         "confirmed": c.confirmed, "dir": str(out_dir / c.label)}
             progress(f"[進行] {c.t_onset:.2f} s → {row['speed_initial_kmh']:.1f} km/h")
         except AnalysisError as e:
             c.result = {"error": e.message, "hints": e.hints}
             progress(f"[進行] {c.t_onset:.2f} s → 解析できませんでした（{e.message}）")
-        save_candidates(out_dir, cands)
+        _save_result(out_dir, c)
+    cands, _ = load_candidates(out_dir)
     write_ranking(out_dir, cands)
     from smash_speed.shots import export_batch
     export_batch(out_dir, PhysicsParams.from_config(cfg))  # ショットの形（shots.csv）でも書き出す

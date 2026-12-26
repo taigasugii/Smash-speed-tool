@@ -237,13 +237,13 @@ def _f(v: Any) -> float | None:
 
 
 def confidence_from_ci(kmh: float | None, lo: float | None, hi: float | None) -> float | None:
-    """初速の 95% 信頼区間の幅から信頼度を出す：1 −（幅 ÷ 初速）を 0〜1 に収めたもの。
+    """初速の 95% の範囲から確かさを出す：本当の初速が、出した値の ±10% の中にある見込み（正規分布として）。
 
-    幅が初速の 10% なら 0.9、初速と同じ幅なら 0。信頼区間がなければ None。
+    ``speed_range.confidence_of`` と同じ意味。範囲が ±10% なら 0.95、±26% なら 0.55、±40% なら 0.38。範囲がなければ None。
     """
     if not kmh or lo is None or hi is None or kmh <= 0:
         return None
-    return float(np.clip(1.0 - (hi - lo) / kmh, 0.0, 1.0))
+    return math.erf(0.1 * kmh * 2 * 1.96 / (hi - lo) / math.sqrt(2)) if hi > lo else 1.0
 
 
 def shot_from_fit(fit: dict[str, Any], t_hit_s: float | None = None, phys: PhysicsParams | None = None,

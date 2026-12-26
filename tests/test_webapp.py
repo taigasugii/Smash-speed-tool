@@ -1,6 +1,7 @@
 """GUI（ローカル Web アプリ）のサーバー側のテスト。"""
 
 import json
+import os
 from pathlib import Path
 import time
 
@@ -81,6 +82,8 @@ def test_analyze_task_and_result(client, session):
             break
         time.sleep(0.5)
     assert st["status"] == "done", "\n".join(client.get(f"/api/task/{tid}").get_json()["lines"])
+    steps = [ln[5:8] for ln in st["lines"] if ln.startswith("[進行] ")]
+    assert steps == ["1/4", "2/4", "3/4", "4/4"]          # 今の段階を、画面の下に出す（N40）
     res = client.get("/api/result").get_json()
     assert res["ok"] and res["row"]["speed_initial_mps"] == pytest.approx(75.0, rel=0.05)
     assert "image_fit" in res["files"]
@@ -165,6 +168,22 @@ def test_fastest_smash_flow(client, session):
     assert c2["confirmed"] and c2["result"]["kmh"] == pytest.approx(75.0 * 3.6, rel=0.05)
     res = client.get("/api/result", query_string={"dir": c2["result"]["dir"]}).get_json()
     assert res["ok"] and res["row"]["speed_initial_mps"] == pytest.approx(75.0, rel=0.05)
+    # 済んだものはやり直さない。位置を直すと「直す前の値」になり、また解析できる（N36）
+    get = lambda: [x for x in client.get("/api/batch").get_json()["candidates"] if x["id"] == c["id"]][0]  # noqa: E731
+    assert not c2["stale"] and "解析済み" in client.post("/api/run/batch_analyze", json={}).get_json()["error"]
+    same = {"id": c["id"], "hitter": c2["hitter"], "landing": c2["landing"], "confirmed": True}
+    client.post("/api/batch/update", json=same)
+    assert not get()["stale"]
+    client.post("/api/batch/update", json={**same, "landing": {"x": c2["landing"]["x"], "y": c2["landing"]["y"] + 0.3}})
+    assert get()["stale"] and get()["result"]["kmh"] == c2["result"]["kmh"]
+    r = client.post("/api/run/batch_analyze", json={}).get_json()
+    assert r["ok"] and _wait(client, r["task"])["status"] == "done"
+    assert not get()["stale"]
+    cal = d / "calibration.json"                       # コートを合わせ直したら、前の結果は古い
+    before = cal.stat()
+    os.utime(cal, (time.time() + 60, time.time() + 60))
+    assert get()["stale"]
+    os.utime(cal, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
 def test_shot_labels_api(client, tmp_path):
@@ -414,6 +433,10 @@ def test_report_and_history_pages(client, tmp_path):
     assert r.status_code == 200 and r.mimetype == "text/html" and (out / "report.html").exists()
     assert "IMG_4" in r.get_data(as_text=True)
     assert client.get("/api/shots").get_json()["files"]["report"].endswith("report.html")
+    # レポートのリンクから、1 枚の練習まとめが開く（同じフォルダの外は返さない）
+    assert 'href="summary.html"' in r.get_data(as_text=True)
+    page = client.get("/report/summary.html")
+    assert page.status_code == 200 and "練習まとめ" in page.get_data(as_text=True)
     # 出力の場所の外（.. で外へ出るもの・別の場所）は返さない
     outside = tmp_path / "elsewhere"
     outside.mkdir()
@@ -505,3 +528,77 @@ def test_shots_api_footwork(client, tmp_path, monkeypatch):
     server.S.state.update(video=str(tmp_path / "v.mp4"), calib=str(tmp_path / "calib.json"))
     assert client.post("/api/run/shots", json={"players": True, "footwork": True}).get_json()["ok"]
     assert "--footwork" in started[0]
+
+
+def test_shots_api_movement(client, tmp_path):
+    """選手の動き（movement.json）は、この解析で選手の位置も出したときだけ返す。細かい分布の表は返さない。"""
+    import pandas as pd
+
+    from smash_speed.movement import write_movement
+    from smash_speed.shots import write_shots
+
+    out = tmp_path / "v_shots"
+    out.mkdir()
+    write_shots(out / "shots.csv", [])
+    t = np.arange(0, 10, 1 / 30)
+    players = pd.concat([pd.DataFrame({"frame": np.arange(len(t)), "t": t, "side": side, "player": 0,
+                                       "x": s * (4 + np.sin(t)), "y": np.cos(t), "conf": 0.9, "filled": False})
+                         for side, s in (("h", -1), ("o", 1))], ignore_index=True)
+    brief = write_movement(out, players)
+    assert set(brief["players"]) == {"h0", "o0"}
+    server_state = {"shots_dir": str(out)}
+    client.post("/api/state", json=server_state)
+    info = {"video": "v.mp4", "by_type": {}}
+    (out / "shot_list.json").write_text(json.dumps(info), encoding="utf-8")
+    assert client.get("/api/shots").get_json()["movement"] is None            # 前の解析の残り
+    (out / "shot_list.json").write_text(json.dumps({**info, "players": {"movement": {"h0": {}}}}), encoding="utf-8")
+    g = client.get("/api/shots").get_json()
+    p = g["movement"]["players"]["h0"]
+    assert p["distance_m"] > 5 and p["zones"]["grid"] and "heatmap" not in p
+    assert g["files"]["movement_svg"].endswith("movement.svg")
+
+
+def test_hide_results_from_the_list(client, tmp_path):
+    """要らない結果を一覧と集計表から外す・戻す（N45）。ファイルは消さない。解析し直したらまた出る。"""
+    import os
+
+    import pandas as pd
+
+    from smash_speed import cli
+    from smash_speed.webapp import server
+
+    out = tmp_path / "hide_out"
+    server.S.state["out_root"] = str(out)
+    for name in ("good", "bad"):
+        (out / name).mkdir(parents=True)
+        pd.DataFrame([{"shot": name, "speed_initial_kmh": 200.0, "speed_mean_path_kmh": 100.0}]).to_csv(out / name / "result.csv", index=False)
+
+    def hidden():
+        return {r["shot"]: r["hidden"] for r in client.get("/api/results").get_json()["rows"]}
+
+    assert hidden() == {"good": False, "bad": False}
+    assert client.post("/api/results/hide", json={"dir": str(out / "bad"), "hide": True}).get_json()["ok"]
+    assert hidden() == {"good": False, "bad": True} and (out / "bad" / "result.csv").exists()
+    assert cli.main(["summarize", "--results", str(out), "--out", str(out / "summary.csv")]) == 0
+    shots = set(pd.read_csv(out / "summary.csv").shot.str.strip())
+    assert "good" in shots and "bad" not in shots
+    later = (out / "bad" / "result.csv").stat().st_mtime + 10
+    os.utime(out / "bad" / "result.csv", (later, later))                       # 同じ場所に解析し直した
+    assert hidden()["bad"] is False
+    client.post("/api/results/hide", json={"dir": str(out / "good"), "hide": True})
+    assert client.post("/api/results/hide", json={"dir": str(out / "good"), "hide": False}).get_json()["ok"]
+    assert hidden()["good"] is False
+    for d in (str(tmp_path), str(out / "none"), "", None):                     # 保存先の外・ない所には印を置かない
+        assert not client.post("/api/results/hide", json={"dir": d, "hide": True}).get_json()["ok"]
+
+
+def test_queue_folder_defaults_to_the_open_video(client, tmp_path, monkeypatch):
+    """「まとめて解析」のフォルダは、まだ選んでいなければ開いている動画の所（N45）。"""
+    from smash_speed.webapp import server
+
+    monkeypatch.setattr(server, "PROJECT_ROOT", tmp_path)
+    server.S.state.pop("videos_dir", None)
+    server.S.state["video"] = str(tmp_path / "movies" / "a.mp4")
+    assert server.videos_dir() == str(tmp_path / "movies")
+    server.S.state["videos_dir"] = str(tmp_path / "other")
+    assert server.videos_dir() == str(tmp_path / "other")

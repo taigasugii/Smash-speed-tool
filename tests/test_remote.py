@@ -111,6 +111,45 @@ def test_upload_saves_video_and_rejects_other_files(client, tmp_path, monkeypatc
     assert bad.get_json()["ok"] is False
 
 
+def test_sending_the_same_video_again_opens_the_first_one(client, tmp_path, monkeypatch):
+    """同じ動画なら送らずに前のものを開く。大きさだけ同じ別の動画は別に扱う。空きが足りなければ、送る前に言う（N12）。"""
+    from smash_speed.webapp import server
+
+    up = tmp_path / "uploads"
+    monkeypatch.setattr(server, "UPLOAD_DIR", up)
+    n = server.UPLOAD_ENDS
+
+    def check(data, size=None):
+        return client.post("/api/upload/check", data={"size": size or len(data), "head": (io.BytesIO(data[:n]), "head"),
+                                                      "tail": (io.BytesIO(data[-n:]), "tail")}).get_json()
+
+    big, small = b"a" * n + b"mid" + b"z" * n, b"tiny"
+    assert check(big)["path"] is None                        # まだ何も送っていない（フォルダもない）
+    up.mkdir()
+    (up / "IMG_1.MOV").write_bytes(big)
+    (up / "s.mp4").write_bytes(small)
+    assert check(big)["path"] == str(up / "IMG_1.MOV") and check(small)["path"] == str(up / "s.mp4")
+    assert check(b"b" + big[1:])["path"] is None
+    r = check(b"x", size=10**15)
+    assert not r["ok"] and "空きが足りない" in r["error"]
+
+
+def test_upload_that_cannot_be_saved_leaves_nothing(client, tmp_path, monkeypatch):
+    from werkzeug.datastructures import FileStorage
+
+    from smash_speed.webapp import server
+
+    monkeypatch.setattr(server, "UPLOAD_DIR", tmp_path / "uploads")
+
+    def full(self, dst, *a):
+        dst.write_bytes(b"half")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(FileStorage, "save", full)
+    r = client.post("/api/upload", data={"file": (io.BytesIO(b"fake"), "a.mp4")}, content_type="multipart/form-data").get_json()
+    assert not r["ok"] and "保存できませんでした" in r["error"] and not list((tmp_path / "uploads").iterdir())
+
+
 def test_short_passphrase_is_rejected(tmp_path):
     with pytest.raises(ValueError):
         remote.set_passphrase("short", tmp_path / "x.json")

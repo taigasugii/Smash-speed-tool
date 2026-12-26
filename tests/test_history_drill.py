@@ -97,6 +97,9 @@ def test_write_history_adds_drill_tables_and_page(three_months):
     html = html_path.read_text(encoding="utf-8")
     assert html_path.name == HISTORY_HTML and "基礎打ち 12 回" in html
     assert "<h2>基礎打ち：月ごとのまとめ</h2>" in html
+    # 種類を混ぜた「すべて」のテンポ・続いた本数・ばらつきは、比べても種類の割合の違いしか見えないので出さない
+    every = [r for r in html.split("<tr") if r.startswith(' class="all"')]
+    assert len(every) == 3 and all(r.count(">—<") == 3 and " 秒" not in r for r in every)
     assert "<h2>基礎打ちの推移：ドライブ</h2>" in html and "<h2>基礎打ちの推移：スマッシュ</h2>" in html
     # 種類ごとに 3 つの図（テンポ・続いた本数・ばらつき）× 広い画面とスマホ。ばらつきは 0 なので平らな線
     assert html.count('class="chart"') == 2 * 3 * 2
@@ -178,7 +181,7 @@ def test_tempo_matches_report_for_alternating_drill(tmp_path):
     write_history(tmp_path)
     html = (tmp_path / HISTORY_HTML).read_text(encoding="utf-8")
     assert "テンポは打つ間隔の平均（短い間と長い間が交互の練習なので）。" in html
-    assert "テンポは打つ間隔の中央値。" in html and "レポートのテンポと少し違います" not in html
+    assert "テンポは打つ間隔のまん中の値。" in html and "レポートのテンポと少し違います" not in html
 
 
 def test_tempo_basis_is_one_per_kind(tmp_path):
@@ -191,7 +194,7 @@ def test_tempo_basis_is_one_per_kind(tmp_path):
     assert [r["tempo_report_basis"] for r in rows] == ["mean", "mean", "median"]
     assert rows[2]["tempo_s"] == pytest.approx(sts[2]["tempo"]["mean_s"])
     write_history(tmp_path)
-    assert "1 回はその回のレポートでは中央値を出しているので" in (tmp_path / HISTORY_HTML).read_text(encoding="utf-8")
+    assert "1 回はその回のレポートではまん中の値を出しているので" in (tmp_path / HISTORY_HTML).read_text(encoding="utf-8")
 
 
 def test_old_drill_stats_without_alternating_still_read(tmp_path):
@@ -206,3 +209,28 @@ def test_old_drill_stats_without_alternating_still_read(tmp_path):
     assert [r["tempo_basis"] for r in rows[1:]] == ["mean", "mean"]
     _, _, html_path = write_history(tmp_path)
     assert "基礎打ち 3 回" in html_path.read_text(encoding="utf-8")
+
+
+def test_page_says_when_the_way_of_counting_changed(three_months):
+    """打球の数え方が違う版の結果が混ざっていたら、そのまま比べられないと書く。"""
+    root, _ = three_months
+    words = "打球の数え方を直す前に解析したものです"
+    assert words not in write_history(root)[2].read_text(encoding="utf-8")
+    f = root / "drills" / "IMG_22" / DETECT_INFO_FILE                 # いちばん新しい月のドライブ
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "hits_version": 2}), encoding="utf-8")
+    html = write_history(root)[2].read_text(encoding="utf-8")
+    assert "11 回は、" + words in html and "5 回は、" + words in html
+
+
+def test_page_says_when_the_shuttle_detectors_are_mixed(three_months):
+    """シャトルの見つけ方（練習させたモデル・ふつう）が違う回が混ざっていたら、そう書く。"""
+    root, _ = three_months
+    files = sorted((root / "drills").glob(f"*/{DETECT_INFO_FILE}"))
+    words = "シャトルの見つけ方が違う回が混ざっています"
+    for mixed in (False, True):
+        for i, f in enumerate(files):
+            det = "baseline" if mixed and i == 0 else "tracknet"
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "detector": det}), encoding="utf-8")
+        html = write_history(root)[2].read_text(encoding="utf-8")
+        assert (words in html) == mixed
+    assert f"練習させた見つけ方 {len(files) - 1} 回・ほか 1 回" in html

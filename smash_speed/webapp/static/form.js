@@ -18,6 +18,7 @@ App.views.form = {
     const r = await api.get("/api/form");
     this.info = r.info || [];
     this.shots = r.shots || [];
+    this.last = r.last;
     this.renderStart(el);
     if (!this.shots.length) return;
     this.renderTable(el);
@@ -28,6 +29,30 @@ App.views.form = {
 
   key: (s) => s ? `${s.dir}|${s.id}` : "",
   find(k) { return this.shots.find((s) => this.key(s) === k) || null; },
+
+  /** 2 本の「お手本との近さ」の差を、関節の見つけ方の揺れより大きいかどうかと一緒に言う（揺れの内の差を、うまくなったと読まないように） */
+  scoreNote(A, B, c) {
+    let t = "お手本が違うので、2 本の点は比べられません。";
+    if (c) {
+      const d = `${+fmt(c.diff, 0) > 0 ? "+" : ""}${fmt(c.diff, 0).replace(/^-0$/, "0")} 点`;
+      t = c.changed ? `B − A は <b>${d}</b>。B の方がお手本に${c.diff > 0 ? "近い" : "遠い"}といえます。`
+        : `B − A は ${d}。この 2 本では ${fmt(c.margin, 0)} 点くらいまでの差は、関節の見つけ方の揺れでも出るので、<b>変わったとはいえません</b>。`;
+    }
+    const low = [["A", A], ["B", B]].filter(([, s]) => s.score_low_by >= 3).map(([n]) => n);
+    return `<h3>お手本との近さ</h3><p class="small" style="margin:0">A ${fmt(A.score, 0)} 点、B ${fmt(B.score, 0)} 点。${t}${
+      low.length ? ` ${low.join("・")} は関節の位置がはっきりしなかったので、点が低めに出ています。` : ""}</p>`;
+  },
+
+  /** 開いている動画の前の解析で、候補のうち何本を出せたか（1 本も出せなかったときに、何も起きなかったように見えないように） */
+  lastNote() {
+    const l = this.last;
+    if (!l || l.n_shots >= l.n_candidates) return "";
+    const what = l.from === "wrist" ? "手首が速く動いた所" : "打った音のする所";
+    const why = "ほかは、体が小さい・隠れている・腕がほとんど動いていないなどで、スイングとして数えられませんでした。";
+    return `<div class="callout ${l.n_shots ? "" : "warn"}" style="margin-top:10px">この動画の前の解析：${what} ${l.n_candidates} 個のうち、${l.n_shots
+      ? `<b>${l.n_shots} 本</b>のスイングを下の一覧に出しました。${why}`
+      : "スイングを数字にできた所は<b>ありませんでした</b>。打つ人の全身が大きく写る、真横から撮った動画で試してください。"}</div>`;
+  },
 
   // ---- 解析する
   renderStart(el) {
@@ -40,7 +65,7 @@ App.views.form = {
         <label class="row small">カメラまで <input class="input" id="dist" type="number" step="0.5" min="2" max="15" style="width:70px"> m</label>
         <div class="seg" id="model"><button data-v="rtmpose">標準（速い・GPU）</button><button data-v="mediapipe">軽い（CPU）</button></div>
         <button class="btn primary" id="go">「${esc(App.meta.name)}」を解析する</button></div>
-        <p class="small muted" style="margin:8px 0 0">初めて使うときは、関節を見つけるためのデータ（数 MB〜100 MB ほど）を取ってくるので、少し時間がかかります。</p>`
+        <p class="small muted" style="margin:8px 0 0">初めて使うときは、関節を見つけるためのデータ（数 MB〜100 MB ほど）を取ってくるので、少し時間がかかります。</p>${this.lastNote()}`
         : `<p class="small">解析するには、先に<a href="#home">ホーム</a>で動画を開いてください。下の一覧は、これまでに解析したスイングです。</p>`}</div>`);
     if (App.meta) {
       let left = !!st.form_left_handed, model = st.form_model || "rtmpose";
@@ -56,7 +81,7 @@ App.views.form = {
         const distance = +$("#dist", card).value || 7;
         await App.save({ form_left_handed: left, form_distance: distance, form_model: model });
         Task.start("form", { left_handed: left, distance, model },
-          (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（ログを見てください）", okk ? "ok" : "bad"); go("form"); },
+          (okk) => { toast(okk ? "解析が終わりました" : "解析できませんでした（理由は画面の下に出ています）", okk ? "ok" : "bad"); Task.finished(okk, "form"); },
           "スイングを解析しています");
       };
     }
@@ -96,7 +121,7 @@ App.views.form = {
       const k = this.key(s);
       const order = s.features.chain_in_order == null ? "—" : s.features.chain_in_order ? '<span class="badge ok">腰→肩→肘→手首</span>' : '<span class="badge warn">順番が違う</span>';
       const tr = h(`<tr><td><input type="radio" name="fa" ${k === this.a ? "checked" : ""}></td><td><input type="radio" name="fb" ${k === this.b ? "checked" : ""}></td>
-        <td>${esc(s.date)}</td><td class="small">${esc(s.video)}</td><td class="r">${fmt(s.t, 2)} s</td>
+        <td style="white-space:nowrap">${esc(s.date)}</td><td class="small">${esc(s.video)}</td><td class="r" style="white-space:nowrap">${fmt(s.t, 2)} s</td>
         <td class="r">${F(s, "wrist_height_ratio", 2)}</td><td class="r">${F(s, "elbow_angle_deg", 0)}°</td><td class="r">${F(s, "wrist_speed_max", 1)}</td>
         <td>${order}</td><td class="r">${s.ball_speed_kmh != null ? fmt(s.ball_speed_kmh, 0) + " km/h" : "—"}</td>
         <td class="r">${s.score != null ? fmt(s.score, 0) + " 点" : "—"}</td></tr>`);
@@ -115,7 +140,9 @@ App.views.form = {
     const A = this.find(this.a), B = this.find(this.b);
     if (!A) return;
     const get = (s) => s ? api.get(`/api/form/pose?dir=${encodeURIComponent(s.dir)}&id=${encodeURIComponent(s.id)}`) : null;
-    const [pa, pb] = await Promise.all([get(A), get(B)]);
+    const q = (s) => encodeURIComponent(s);
+    const [pa, pb, cmp] = await Promise.all([get(A), get(B), B && A.score != null && B.score != null
+      ? api.get(`/api/form/compare?dir_a=${q(A.dir)}&a=${q(A.id)}&dir_b=${q(B.dir)}&b=${q(B.id)}`) : null]);
     if (!pa || !pa.ok) return box.appendChild(h(`<div class="card"><p class="desc">${esc(pa ? pa.error : "姿勢を読めません")}</p></div>`));
     this.pa = pa; this.pb = pb && pb.ok ? pb : null;
     const label = (s, c, n) => s ? `<b style="color:${c}">${n}</b> ${esc(s.date)} ${esc(s.video)} ${fmt(s.t, 2)} s` : "";
@@ -129,6 +156,7 @@ App.views.form = {
         <button class="btn sm" id="play">▶ 動かす</button>
         <input type="range" id="tt" min="-1" max="0.5" step="0.005" style="flex:1;min-width:160px">
         <span class="small" id="tlabel" style="min-width:110px"></span></div>
+      ${cmp && cmp.ok ? this.scoreNote(A, B, cmp.score) : ""}
       <h3>時間の変化</h3>
       <div class="seg" id="ser">${Object.entries(FORM_SERIES).map(([k, v]) => `<button data-v="${k}">${v}</button>`).join("")}</div>
       <canvas id="chart" style="width:100%;max-width:720px;height:200px;display:block;margin-top:8px"></canvas>
@@ -146,9 +174,10 @@ App.views.form = {
     const tb = $("#ftab", card);
     for (const [k, name, unit] of this.info) {
       const a = A.features[k], b = B ? B.features[k] : null;
-      const d = k === "chain_in_order" ? 2 : Math.abs(a ?? b ?? 0) < 10 ? 2 : 0;
-      const val = (v) => k === "chain_in_order" ? (v == null ? "—" : v ? "そう" : "違う") : (v == null ? "—" : fmt(v, d) + (unit && unit !== "秒" ? unit : unit ? " 秒" : ""));
-      const diff = a != null && b != null && k !== "chain_in_order" ? (b - a > 0 ? "+" : "") + fmt(b - a, d) : "";
+      const d = (unit || "").startsWith("°") ? 0 : 2;       // 角度は 1 度まで（行ごとに桁が変わらないように）
+      const zero = (s) => /^-0(\.0+)?$/.test(s) ? s.slice(1) : s;
+      const val = (v) => k === "chain_in_order" ? (v == null ? "—" : v ? "そう" : "違う") : (v == null ? "—" : zero(fmt(v, d)) + (unit && unit !== "秒" ? unit : unit ? " 秒" : ""));
+      const diff = a != null && b != null && k !== "chain_in_order" ? (+fmt(b - a, d) > 0 ? "+" : "") + zero(fmt(b - a, d)) : "";
       tb.appendChild(h(`<tr><td>${esc(name)}</td><td class="r">${val(a)}</td><td class="r">${val(b)}</td><td class="r">${diff}</td></tr>`));
     }
     this.fig = $("#fig", card); this.chart = $("#chart", card); this.tlabel = $("#tlabel", card);

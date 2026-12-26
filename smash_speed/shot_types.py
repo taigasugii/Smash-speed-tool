@@ -10,10 +10,14 @@
 
 判定の順番（しきい値は ``RuleThresholds``）：
 
-1. ラリーの最初のショット → サーブ
-2. 打点が高い（頭より上で打った）：下向きで速い → スマッシュ、深く飛ぶ → クリア、それ以外 → ドロップ
-3. 打点が低い〜中くらい：ネットの近くに落ちる → ネット、高く上がって深く飛ぶ → ロブ、
-   それ以外（低い軌道）は速ければドライブ、遅ければプッシュ
+1. ラリーの最初のショット：低い打点から上向きに打っていれば → サーブ（そうでなければ、球出し・見落としの後とみて 2 へ）
+2. 打点が高い（頭より上で打った）：下向きで速い → スマッシュ、浅く落ちる → ドロップ、上がって深く飛ぶ → クリア、
+   上がらずに深く飛ぶ（平らな球）→ 4 へ
+3. 打点が低い〜中くらい：ネットの近くに落ちる → ネット、高く上がって深く飛ぶ → ロブ、それ以外（低い軌道）→ 4 へ
+4. 平らな球：ネットの近くから、上げずに打ち、速すぎなければ → プッシュ、それ以外 → ドライブ
+
+``classify_shots`` は並びも見る：前の打球から ``MIN_SERVE_PAUSE_S`` 空いていない「最初のショット」はサーブにせず（基礎打ちの球出し・
+打球の見落とし）、相手が打ち返したのにネットを越えない軌道（当てはめの誤り）は unknown のままにする。
 
 ``python -m smash_speed.shot_types --bench`` で、合成ラリーでの混同行列を出す。
 """
@@ -53,13 +57,26 @@ class RuleThresholds:
 
     overhead_z_m: float = 1.95        # これより高い打点は、頭より上で打ったショット（スマッシュ・クリア・ドロップ）
     smash_speed_mps: float = 36.0     # 頭より上で、下向きでこれより速ければスマッシュ
-    smash_max_elev_deg: float = 0.0   # スマッシュの打ち出し角の上限
+    smash_max_elev_deg: float = 2.0   # スマッシュの打ち出し角の上限（ほぼ水平でも、奥からこの速さならスマッシュ）
     clear_land_m: float = 3.8         # 頭より上で、これより深く飛べばクリア（浅ければドロップ）
     net_land_m: float = 1.75          # 頭より下で、これより浅く（ネットの近くに）落ちればネット
     deep_land_m: float = 4.0          # 頭より下で、これより深く飛び、高く上がればロブ
     lob_elev_deg: float = 28.0        # ロブの打ち出し角の下限（または lob_apex_m より高く上がる）
     lob_apex_m: float = 3.0
-    drive_speed_mps: float = 20.0     # 低い軌道で、これより速ければドライブ（遅ければプッシュ）
+    # 平らな球（基礎打ちの練習の動画 4 本で、遅いドライブ・レシーブがプッシュに、高い打点の平らな球がクリアになっていた。2026-12-25）
+    clear_elev_deg: float = 8.0       # 頭より上で深く飛ぶ球は、打ち出し角がこれ以上か、
+    clear_rise_m: float = 0.4         # 打点からこれ以上高く上がればクリア（どちらでもなければ平らな球）
+    push_depth_m: float = 3.1         # プッシュを打つ位置の、ネットからの距離の上限
+    push_elev_deg: float = 20.0       # プッシュの打ち出し角の上限
+    drive_speed_mps: float = 20.0     # プッシュの速さの上限（これより速ければドライブ）
+    push_fast_mps: float = 30.0       # ネットの近く（push_net_m より近い）・高い打点（push_high_m 以上）で打つプッシュの速さの上限
+    push_net_m: float = 2.3
+    push_high_m: float = 1.6
+    push_fast_land_m: float = 6.25    # 速いプッシュの落ちる深さの上限（エンドラインの近くまで伸びる速い球はドライブ）
+    # サーブらしさ（打点は腰より下・上向き。当てはめの誤差の分だけ広くとる）
+    serve_max_z_m: float = 1.5
+    serve_min_elev_deg: float = 0.0
+    serve_depth_m: tuple[float, float] = (1.5, 4.5)
 
 
 def features_from_trajectory(p0: np.ndarray, v0: np.ndarray, phys: PhysicsParams,
@@ -104,18 +121,37 @@ def shot_features(shot: Shot, phys: PhysicsParams | None = None,
 def classify_features(f: ShotFeatures, th: RuleThresholds | None = None) -> str:
     """手がかりから種類（``CLASSES`` のどれか）を決める。"""
     th = th or RuleThresholds()
-    if f.first_in_rally:
+    if (f.first_in_rally and f.hit_z_m <= th.serve_max_z_m and f.elevation_deg >= th.serve_min_elev_deg
+            and th.serve_depth_m[0] <= f.hit_depth_m <= th.serve_depth_m[1]):
         return "serve"
     land = f.land_depth_m if np.isfinite(f.land_depth_m) else 0.0
     if f.hit_z_m >= th.overhead_z_m:
         if f.elevation_deg <= th.smash_max_elev_deg and f.speed_mps >= th.smash_speed_mps:
             return "smash"
-        return "clear" if land >= th.clear_land_m else "drop"
+        if land < th.clear_land_m:
+            return "drop"
+        if f.elevation_deg >= th.clear_elev_deg or f.apex_z_m >= f.hit_z_m + th.clear_rise_m:
+            return "clear"
+        return _flat_type(f, th)
     if land < th.net_land_m:
         return "net"
     if land >= th.deep_land_m and (f.elevation_deg >= th.lob_elev_deg or f.apex_z_m >= th.lob_apex_m):
         return "lob"
-    return "drive" if f.speed_mps >= th.drive_speed_mps else "push"
+    return _flat_type(f, th)
+
+
+def _flat_type(f: ShotFeatures, th: RuleThresholds) -> str:
+    """平らな球：ネットの近くから上げずに打てばプッシュ、コートの中ほどから・上向きに打てばドライブ（遅くても）。"""
+    land = f.land_depth_m if np.isfinite(f.land_depth_m) else 0.0
+    at_net = f.hit_depth_m <= th.push_net_m and f.hit_z_m >= th.push_high_m and land <= th.push_fast_land_m
+    if (f.hit_depth_m <= th.push_depth_m and f.elevation_deg <= th.push_elev_deg
+            and f.speed_mps < (th.push_fast_mps if at_net else th.drive_speed_mps)):
+        return "push"
+    return "drive"
+
+
+MIN_SERVE_PAUSE_S = 5.0   # 前の打球からこれだけ空かなければ、サーブとみなさない（落ちた球を拾って構え直す間がない）[s]
+RETURN_WITHIN_S = 3.0     # 同じラリーの次の打球までがこれより短く、打った側が違えば、相手が打ち返したとみなす [s]
 
 
 def classify_shots(shots: Iterable[Shot], phys: PhysicsParams | None = None,
@@ -123,15 +159,25 @@ def classify_shots(shots: Iterable[Shot], phys: PhysicsParams | None = None,
     """ショットの種類を決めた ``Shot`` の列を返す（元の列は変えない）。
 
     種類が決まっている（unknown でない）ショットは、``overwrite`` でなければそのまま。
-    打点・速度のないショットは unknown のまま。ラリーの最初かどうかは ``index_in_rally`` で決める。
+    打点・速度のないショットは unknown のまま。ラリーの最初かどうかは ``index_in_rally`` と、前の打球からの間
+    （``MIN_SERVE_PAUSE_S``）で決める。次の打球を相手が打っているのに、ネットを越えない軌道は unknown にする。
     """
+    seq = list(shots)
+    order = sorted(range(len(seq)), key=lambda i: seq[i].t_hit_s)
+    prev = {i: seq[j] for j, i in zip(order[:-1], order[1:])}
+    after = {i: seq[j] for i, j in zip(order[:-1], order[1:])}
     out = []
-    for s in shots:
+    for i, s in enumerate(seq):
         if s.shot_type != "unknown" and not overwrite:
             out.append(s)
             continue
-        f = shot_features(s, phys)
-        out.append(replace(s, shot_type="unknown" if f is None else classify_features(f, th)))
+        paused = i not in prev or s.t_hit_s - prev[i].t_hit_s >= MIN_SERVE_PAUSE_S
+        f = shot_features(s, phys, s.index_in_rally == 1 and paused)
+        n = after.get(i)
+        returned = (n is not None and n.rally_id == s.rally_id and s.side in ("h", "o") and n.side in ("h", "o")
+                    and n.side != s.side and n.t_hit_s - s.t_hit_s < RETURN_WITHIN_S)
+        bad = f is None or (returned and np.isfinite(f.land_depth_m) and f.land_depth_m < 0)
+        out.append(replace(s, shot_type="unknown" if bad else classify_features(f, th)))
     return out
 
 

@@ -34,6 +34,7 @@ from smash_speed.calibration.io import load_calibration
 from smash_speed.errors import AnalysisError
 from smash_speed.physics import PhysicsParams
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
+from smash_speed.speed_range import reliable, unsure_mark
 from smash_speed.video_io import VideoMeta, VideoReader, find_tool, probe
 
 OVERLAY_FILE = "overlay.mp4"
@@ -494,13 +495,13 @@ class Highlight:
 def pick_fastest(shots: list[Shot], n: int = 5, shot_type: str | None = "smash", before_s: float = 1.0,
                  after_s: float = 2.0) -> list[Highlight]:
     """初速の速い順に N 本（``shot_type`` を決めればその種類だけ）。"""
-    cand = [s for s in shots if s.speed_kmh is not None and (shot_type is None or s.shot_type == shot_type)]
+    cand = reliable([s for s in shots if shot_type is None or s.shot_type == shot_type])    # 確かさの低い初速は選ばない
     cand.sort(key=lambda s: -float(s.speed_kmh))
     out = []
     for r, s in enumerate(cand[:n], 1):
         name = SHOT_TYPE_LABELS.get(s.shot_type, s.shot_type)
         out.append(Highlight(r, "fastest", max(0.0, s.t_hit_s - before_s), s.t_hit_s + after_s,
-                             f"速い{name} {r} 位：{s.speed_kmh:.0f} km/h", t_hit_s=s.t_hit_s,
+                             f"速い{name} {r} 位：{s.speed_kmh:.0f} km/h{unsure_mark(s)}", t_hit_s=s.t_hit_s,
                              speed_kmh=s.speed_kmh, shot_type=s.shot_type, rally_id=s.rally_id))
     return out
 
