@@ -3,7 +3,9 @@
 案の値は N13 で決めたまま（``PLAN``）。案は打球を足すだけで、前に見つけた打球は消さない。正解は AI が付けた仮のもの
 （``IMG_528x_extra_hits.csv``、区間は ``drill_extra_windows.json``）。保存した検出（Git にない）が要る::
 
-    python agent/truth/compare_offscreen.py --model <学習したモデルの検出のフォルダ> --base outputs/drills
+    python agent/truth/compare_offscreen.py --model <学習したモデルの検出のフォルダ> --base <ふつうの見つけ方の検出のフォルダ>
+
+``outputs/drills`` の中身は、解析した時の見つけ方しだいで、どちらにもなる。同じ検出を 2 つに渡すと止まる。
 """
 
 from __future__ import annotations
@@ -78,7 +80,7 @@ def pick(det: pd.DataFrame, fps: float, onsets: list, plan: dict | None) -> np.n
 
 def count(times: np.ndarray, truth: pd.DataFrame, windows: list[list[float]], mode: str = MODES[0]) -> np.ndarray:
     """（正しい, 余分, 見落とし）。画面の外の打球も数える。``mode`` は「決められない」の行の扱い。"""
-    unsure = truth.note.fillna("").str.contains(UNSURE, regex=False)
+    unsure = truth.note.astype(object).fillna("").str.contains(UNSURE, regex=False)
     if mode == MODES[0]:
         truth = truth.assign(note=truth.note.where(~unsure, IGNORE_NOTE))
     elif mode == MODES[2]:
@@ -109,6 +111,7 @@ def main() -> None:
     a = ap.parse_args()
     extra = {k: (pd.read_csv(HERE / f"{k}_extra_hits.csv"), w)
              for k, w in json.loads((HERE / "drill_extra_windows.json").read_text(encoding="utf-8")).items()}
+    seen: dict = {}
     for det_name, folder in (("学習したモデル", a.model), ("ふつうの見つけ方", a.base)):
         found = {}
         for name in extra:
@@ -116,6 +119,9 @@ def main() -> None:
             fps = 1 / float(np.median(np.diff(np.unique(det.timestamp))))
             ons = list(zip(on.t, on.strength))
             found[name] = pick(det, fps, ons, None), pick(det, fps, ons, PLAN)
+        if all(np.array_equal(p, q) for n in found for p, q in zip(found[n], seen.get(n, ()))) and seen:
+            ap.error("--model と --base の検出が同じ")
+        seen = found
         for title, data in (("前からの正解", load_drill_truth()), ("増やした正解", extra)):
             for mode in MODES if data is extra else MODES[:1]:
                 rows = [(n, count(found[n][0], tr, [w], mode), count(found[n][1], tr, [w], mode))
@@ -131,7 +137,7 @@ def main() -> None:
             for t in sorted(set(found[n][1].tolist()) - set(found[n][0].tolist())):
                 if any(lo <= t <= hi for lo, hi in ws):
                     j = int(np.argmin(np.abs(tr.t_s - t)))
-                    near = f"{tr.t_s[j]:.2f} {tr.note.fillna('')[j]}" if abs(tr.t_s[j] - t) <= 0.3 else "正解なし"
+                    near = f"{tr.t_s[j]:.2f} {tr.note.astype(object).fillna('')[j]}" if abs(tr.t_s[j] - t) <= 0.3 else "正解なし"
                     print(f"  足した打球 {n} {t:.2f}：{near}")
 
 
