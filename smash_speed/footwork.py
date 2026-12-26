@@ -43,7 +43,9 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+import pickle
+from dataclasses import asdict, astuple, dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -167,22 +169,39 @@ def _odd(n: float) -> int:
     return max(1, int(round(n)) | 1)
 
 
+def _window_medians(t: np.ndarray, v: np.ndarray, lo: np.ndarray, hi: np.ndarray, finite_t: bool = False
+                    ) -> tuple[np.ndarray, np.ndarray]:
+    """各コマの範囲 ``lo[i]:hi[i]`` の、``v`` の中央値と ``t`` の平均。空欄でない ``v`` が 2 つない範囲は NaN。
+
+    ``finite_t`` なら ``t`` の平均も空欄でない所だけでとる。同じ長さの範囲をまとめて計算する（1 コマずつ
+    計算したのと同じ値になる）。"""
+    med, mid = np.full(len(t), np.nan), np.full(len(t), np.nan)
+    n_ok = np.concatenate([[0], np.cumsum(np.isfinite(v))])
+    size = hi - lo
+    use = np.maximum(n_ok[hi] - n_ok[lo], 0)
+    whole = (use == size) & (size >= 2)
+    for m in np.unique(size[whole]):
+        k = np.flatnonzero(whole & (size == m))
+        w = lo[k][:, None] + np.arange(m)
+        med[k] = np.median(v[w], axis=1)
+        mid[k] = np.mean(t[w], axis=1)
+    for i in np.flatnonzero((use >= 2) & ~whole):       # 空欄のまじる範囲
+        x, tx = v[lo[i]:hi[i]], t[lo[i]:hi[i]]
+        ok = np.isfinite(x)
+        med[i] = np.median(x[ok])
+        mid[i] = np.mean(tx[ok] if finite_t else tx)
+    return med, mid
+
+
 def _gap_baseline(t: np.ndarray, v: np.ndarray, inner_s: float, outer_s: float) -> np.ndarray:
     """各コマの値の基準：前（``t − outer_s``〜``t − inner_s``）と後（``t + inner_s``〜``t + outer_s``）の中央値を、
     それぞれの時刻の真ん中で直線につないだ所。真ん中（``± inner_s``）は見ないので、短い跳びは基準に入らず、
     一定の速さの動きは基準が追う。片方しかなければその中央値。"""
-    out = np.full(len(t), np.nan)
-    lo_a, lo_b = np.searchsorted(t, t - outer_s), np.searchsorted(t, t - inner_s)
-    hi_a, hi_b = np.searchsorted(t, t + inner_s, "right"), np.searchsorted(t, t + outer_s, "right")
-    for i in range(len(t)):
-        L, R = v[lo_a[i]:lo_b[i]], v[hi_a[i]:hi_b[i]]
-        L, R = L[np.isfinite(L)], R[np.isfinite(R)]
-        if len(L) >= 2 and len(R) >= 2:
-            tl, tr = np.mean(t[lo_a[i]:lo_b[i]]), np.mean(t[hi_a[i]:hi_b[i]])
-            ml, mr = float(np.median(L)), float(np.median(R))
-            out[i] = ml + (mr - ml) * (t[i] - tl) / (tr - tl) if tr > tl else (ml + mr) / 2
-        elif len(L) >= 2 or len(R) >= 2:
-            out[i] = float(np.median(L if len(L) >= 2 else R))
+    ml, tl = _window_medians(t, v, np.searchsorted(t, t - outer_s), np.searchsorted(t, t - inner_s))
+    mr, tr = _window_medians(t, v, np.searchsorted(t, t + inner_s, "right"), np.searchsorted(t, t + outer_s, "right"))
+    out = np.where(np.isfinite(ml), ml, mr)
+    k = np.flatnonzero(np.isfinite(ml) & np.isfinite(mr))
+    out[k] = ml[k] + (mr[k] - ml[k]) * (t[k] - tl[k]) / (tr[k] - tl[k])
     return out
 
 
@@ -197,13 +216,8 @@ def _quad_baseline(t: np.ndarray, v: np.ndarray, inner_s: float, outer_s: float)
     tau = np.full((n, 4), np.nan)
     med = np.full((n, 4), np.nan)
     for k, (a, b) in enumerate(pieces):
-        lo, hi = np.searchsorted(t, t + a), np.searchsorted(t, t + b)
-        for i in range(n):
-            x = v[lo[i]:hi[i]]
-            ok = np.isfinite(x)
-            if ok.sum() >= 2:
-                tau[i, k] = float(np.mean(t[lo[i]:hi[i]][ok])) - t[i]
-                med[i, k] = float(np.median(x[ok]))
+        med[:, k], mid_t = _window_medians(t, v, np.searchsorted(t, t + a), np.searchsorted(t, t + b), finite_t=True)
+        tau[:, k] = mid_t - t
     out = _gap_baseline(t, v, inner_s, outer_s)
     full = np.isfinite(tau).all(axis=1) & np.isfinite(med).all(axis=1)
     if full.any():
@@ -900,6 +914,18 @@ def footwork_brief(summary: dict[str, Any]) -> dict[str, Any]:
 NOISE_KW = {"jitter": 0.005, "outlier": 0.04, "drift": 0.01, "swing": 0.12}
 
 
+@lru_cache(maxsize=16)
+def _bench_session(seed: int, k: int, n_rallies: int, phys: tuple) -> bytes:
+    """``synthetic_benchmark`` の合成ラリーと、その続きの乱数（作るのに時間がかかるので、同じものは使い回す。
+    使う側で書きかわっても次に残らないように、固めて持つ）。"""
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_rally_players import make_player_session
+
+    rng = np.random.default_rng([seed, 31, k])
+    session, _ = make_player_session(rng, PhysicsParams(*phys), n_rallies, p_pickup=0.0, p_neighbor=0.0)
+    return pickle.dumps((session, rng))
+
+
 def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30.0, seed: int = 0,
                         camera: Camera | None = None, o: FootworkOptions | None = None,
                         noise_scale: float = 1.0, height_noise: float = 0.0) -> dict[str, Any]:
@@ -921,7 +947,7 @@ def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30
     from smash_speed.players import ground_jumps
     from smash_speed.synth_players import observe_players
     from smash_speed.synth_rally import rally_camera
-    from smash_speed.synth_rally_players import hop_lift, make_player_session, session_feet, session_hops
+    from smash_speed.synth_rally_players import hop_lift, session_feet, session_hops
 
     o = o or FootworkOptions()
     cfg = load_config()
@@ -930,8 +956,7 @@ def synthetic_benchmark(n_sessions: int = 3, n_rallies: int = 5, fps: float = 30
     pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
     n_uncertain = n_rows = 0
     for k in range(n_sessions):
-        rng = np.random.default_rng([seed, 31, k])
-        session, _ = make_player_session(rng, phys, n_rallies, p_pickup=0.0, p_neighbor=0.0)
+        session, rng = pickle.loads(_bench_session(seed, k, n_rallies, astuple(phys)))
         shots: list[Shot] = []
         for i, r in enumerate(session, start=1):
             shots += r.to_shots(rally_id=i, phys=phys)

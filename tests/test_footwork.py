@@ -9,7 +9,7 @@ import pandas as pd
 from smash_speed.config import load_config
 from smash_speed.footwork import (FOOTWORK_COLUMNS, FOOTWORK_CSV, FOOTWORK_FILE, FootworkOptions, footwork_table,
                                   player_tracks, quality_score, quality_terms, shot_footwork, synthetic_benchmark,
-                                  truth_track, write_footwork)
+                                  truth_track, write_footwork, _window_medians)
 from smash_speed.shots import Shot
 from smash_speed.synth_players import observe_players
 from smash_speed.synth_rally import corner_rally_camera, rally_camera
@@ -389,6 +389,26 @@ def test_peak_restore_brings_back_the_smoothed_peak():
     tr = player_tracks(_quiet(feet, {"o": _bump(3.0, 0.4, 0.5)}), rally_camera(CFG))[("o", 0)]
     assert peak_restore(tr, 1.6, 3.05, o) == peak_restore(tr, 1.6, 3.05, off)
     assert peak_restore(tr.iloc[:0], 1.6, 3.05, o) is None
+
+
+def test_window_medians_same_as_one_by_one():
+    """まとめて計算した中央値・平均が、1 コマずつ計算したのとまったく同じ（空欄・抜けたコマ・端も）。"""
+    rng = np.random.default_rng(5)
+    t = np.sort(rng.choice(np.arange(400), 330, replace=False)) / 30.0
+    v = rng.normal(500, 80, len(t))
+    v[rng.uniform(size=len(t)) < 0.1] = np.nan
+    v[60:85] = np.nan
+    for a, b in ((-0.45, -0.15), (0.15, 0.3), (0.3, 0.75)):
+        lo, hi = np.searchsorted(t, t + a), np.searchsorted(t, t + b)
+        for finite_t in (False, True):
+            med, mid = _window_medians(t, v, lo, hi, finite_t)
+            for i in range(len(t)):
+                x, tx = v[lo[i]:hi[i]], t[lo[i]:hi[i]]
+                ok = np.isfinite(x)
+                if ok.sum() < 2:
+                    assert np.isnan(med[i]) and np.isnan(mid[i])
+                else:
+                    assert med[i] == np.median(x[ok]) and mid[i] == np.mean(tx[ok] if finite_t else tx)
 
 
 def test_quad_baseline_follows_acceleration():
