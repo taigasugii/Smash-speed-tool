@@ -136,7 +136,14 @@ class FootworkOptions:
     restore_min_m: float = 0.5       # 山の前後の位置の差がこれより小さい本は戻さない（止まっていた本の揺れを大きくしない）[m]
     restore_slack: float = 1.2       # 位置の差から出る上限（最小躍度なら 1.875 × 差 ÷ 長さ）の余裕の倍率
     restore_edge_s: float = 0.1      # 山が窓の端からこれ以内なら戻さない（山の形が窓で切れている）[s]
+    # ただし山が窓の始め（受けた球を打たれた時刻）の側に近い本は、戻す分をこの倍率で戻す（S23）。こういう本は動いた本の 14% で、
+    # 戻さないと揺れ 0 倍でも差の中央値が −0.7 m/s。1 倍だと角のカメラで戻しすぎる（90% 点 1.10 → 1.08、0.75 倍は 1.01）。
+    # 打つ直前（窓の終わりの側）の山は、止まっていた本の揺れ・振りの分が混じるので戻さないまま。0 で前のとおり
+    restore_edge_start_gain: float = 0.75
     restore_jump_m: float = 0.3      # 打つ前後（``jump_window_s``）にこれより高く浮いた本は戻さない（跳んだ所の足元の飛び）[m]
+    # 揺れの大きい選手は、揺れで山の幅が広がって戻しすぎ（角のカメラの 3 倍で戻した本が +0.5 m/s）、揺れで山がもとから高く出るので、
+    # 窓の位置の揺れ（``jitter_m``）が 1 つ目から 2 つ目 [m] へ大きくなるにつれて、戻す分を 1 → 0 倍に弱める（S19）。None で弱めない
+    restore_jitter_m: tuple[float, float] | None = (0.07, 0.22)
     # 動き出しの確かめ（S3）：位置の揺れ（``movement.position_jitter``）が ``react_jitter_ref_m`` より大きい選手は、
     # 速さ ``react_mps`` × 揺れ / react_jitter_ref_m（``react_max_factor`` 倍まで）を続けて超えた所を
     # 動き出しと確かめ、時刻はそこから ``react_mps`` を上回り続けていた始めまで戻す。0 で使わない。
@@ -153,6 +160,13 @@ class FootworkOptions:
     # ``dist_end_k`` 倍だけ戻した分のうち、動きの向きに沿って道のりを延ばす分を足す。0 で使わない
     dist_end_k: float = 0.8
     dist_end_dir_s: float = 0.15     # 端の動きの向きを見る長さ [s]
+    # 揺れの大きい選手は、揺れで道のりが長く出る分が短めを打ち消すので、窓の位置の揺れ（``jitter_m``）が
+    # 1 つ目から 2 つ目 [m] へ大きくなるにつれて、端の戻しを 1 → 0 倍に弱める（S18）。None で弱めない
+    dist_end_jitter_m: tuple[float, float] | None = (0.07, 0.18)
+    # 打つときに枠が横へずれる分（腕・ラケット）も道のりを長くする。床の上の揺れ（``jitter_m``）は奥行きの向きで大きく出るので、
+    # 横のカメラではこれが小さく、弱まらない（揺れ 3 倍で +0.06〜+0.10 m）。画面の横の足元の揺れ ÷ 枠の高さ（``jitter_rel``）が
+    # 1 つ目から 2 つ目へ大きくなるにつれても 1 → 0 倍に弱め、小さい方を使う（S21）。None で使わない
+    dist_end_jitter_rel: tuple[float, float] | None = (0.008, 0.035)
     # 戻りを見る位置のならし（S8）：移動距離用のならした位置（0.2 秒、揺れの大きい選手は 0.4 秒まで）は、ラリーで
     # いちばんいた所へ短く立ち寄った所を丸めて、戻った時刻が遅れる・戻っていないことになる。戻りは中央値の後に
     # 標準偏差 ``recover_sigma_s`` だけならした位置で見る。0 で前のとおり（移動距離用の位置）
@@ -414,6 +428,16 @@ def player_tracks(players: pd.DataFrame, camera: Camera | None = None, image_siz
         for _, idx in tr.groupby("segment").groups.items():
             k = np.asarray(idx)
             tr.loc[k, "jitter_m"] = position_jitter(fixed["x"].to_numpy(float)[k], fixed["y"].to_numpy(float)[k], fps)
+        # 区間ごとの、画面の横の足元の揺れ ÷ 枠の高さ（移動距離の端の戻しの弱めに使う。S21）
+        tr["jitter_rel"] = np.nan
+        if has_box:
+            u = g["u"].to_numpy(float)
+            bh = (g["y1"] - g["y0"]).to_numpy(float)
+            for _, idx in tr.groupby("segment").groups.items():
+                k = np.asarray(idx)
+                hk = float(np.nanmedian(bh[k])) if np.isfinite(bh[k]).any() else float("nan")
+                if len(k) >= max(5, int(fps)) and hk > 0:
+                    tr.loc[k, "jitter_rel"] = _frame_noise(u[k]) / hk
         tr["airborne"] = g["airborne"].astype(bool).to_numpy() if "airborne" in g else False
         tr["interpolated"] = g["interpolated"].astype(bool).to_numpy() if "interpolated" in g else False
         tr["foot_uncertain"] = (g["foot_uncertain"].astype(bool).to_numpy()
@@ -482,13 +506,27 @@ def _end_gain(tr: pd.DataFrame, w: pd.DataFrame, t1: float, o: FootworkOptions) 
     ガウスでならした位置は、もとの位置から σ²/2 × 加速度ほどずれる。端の位置をその ``dist_end_k`` 倍だけ戻し、
     戻した分のうち窓の外へ道のりを延ばす向き（始めは動きと逆、終わりは動きの向き）の成分だけを足す。
     打つ前後に高く浮いた本の終わりの端（跳んだ所で足元が飛ぶ）、ならしていない位置（``truth_track``）は戻さない。
+    位置の揺れの大きい選手は ``dist_end_jitter_m`` で弱める（S18）。
     """
     if o.dist_end_k <= 0 or len(w) < 2 or "ax" not in w or "dist_sigma_s" not in w:
         return 0.0
+    k = o.dist_end_k
+    if o.dist_end_jitter_m is not None and "jitter_m" in w and w["jitter_m"].notna().any():
+        j0, j1 = o.dist_end_jitter_m
+        k *= float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
+        if k <= 0:
+            return 0.0
+    if o.dist_end_jitter_rel is not None and "jitter_rel" in w and w["jitter_rel"].notna().any():
+        r0, r1 = o.dist_end_jitter_rel
+        kr = o.dist_end_k * float(np.clip((r1 - float(np.nanmedian(w["jitter_rel"].to_numpy(float)))) / (r1 - r0),
+                                          0.0, 1.0))
+        k = min(k, kr)
+        if k <= 0:
+            return 0.0
     t = w["t"].to_numpy(float)
     xy = w[["x", "y"]].to_numpy(float)
     seg = w["segment"].to_numpy(int)
-    shift = -o.dist_end_k * (w["dist_sigma_s"].to_numpy(float) ** 2 / 2)[:, None] * w[["ax", "ay"]].to_numpy(float)
+    shift = -k * (w["dist_sigma_s"].to_numpy(float) ** 2 / 2)[:, None] * w[["ax", "ay"]].to_numpy(float)
     jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
     jumped = bool(np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m)
     gain = 0.0
@@ -521,7 +559,9 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     最小躍度の動きをならしたときの山の比 r(T/σ) で割る（r は ``restore_min_ratio`` より小さくしない）。
     山の前後で位置が動いた差 D からの上限（最小躍度なら 1.875 D / T。``restore_slack`` 倍）も超えない。
     次の本は戻さない（ならした山のまま）：山の前後の差が ``restore_min_m`` より小さい（止まっていた本の揺れ）、
-    山が窓の端に近い（山の形が切れている）、打つ前後に高く浮いた（跳んだ所で足元が飛ぶ）。
+    山が打つ時刻に近い（山の形が切れている）、打つ前後に高く浮いた（跳んだ所で足元が飛ぶ）。
+    山が窓の始めに近い本は、戻す分を ``restore_edge_start_gain`` 倍にする（S23）。
+    位置の揺れの大きい選手は、戻す分を ``restore_jitter_m`` で弱める（S19）。
     ならしていない位置（``truth_track``。``peak_sigma_s`` の列がない）はそのままの山。
     """
     w = _window(tr, t0, t1)
@@ -535,11 +575,22 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     if not o.restore_peak or "peak_sigma_s" not in tr or pk <= 0:
         return pk
     tk = float(w["t"].iloc[k_in])
-    if min(tk - t0, t1 - tk) < o.restore_edge_s:
+    gain = 1.0
+    if t1 - tk < o.restore_edge_s:
         return pk
+    if tk - t0 < o.restore_edge_s:
+        # 窓の始めの側で切れた山は、少し控えめに戻す（S23）
+        gain = o.restore_edge_start_gain
+        if gain <= 0:
+            return pk
     jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
     if np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m:
         return pk
+    if o.restore_jitter_m is not None and "jitter_m" in w and w["jitter_m"].notna().any():
+        j0, j1 = o.restore_jitter_m
+        gain *= float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
+        if gain <= 0:
+            return pk
     # 山の形は、ならしの広がりの分だけ窓の外も見る
     sig = float(np.nanmedian(w["peak_sigma_s"].to_numpy(float)))
     if not np.isfinite(sig) or sig <= 0:
@@ -548,8 +599,9 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     t = ww["t"].to_numpy(float)
     s = np.nan_to_num(ww["peak_speed"].to_numpy(float))
     k = int(np.argmin(np.abs(t - tk)))
-    return max(pk, restored_peak(t, s, ww[["x", "y"]].to_numpy(float), k, pk, sig,
-                                 o.restore_min_ratio, o.restore_min_m, o.restore_slack))
+    v = max(pk, restored_peak(t, s, ww[["x", "y"]].to_numpy(float), k, pk, sig,
+                              o.restore_min_ratio, o.restore_min_m, o.restore_slack))
+    return pk + gain * (v - pk)
 
 
 def reaction_time(tr: pd.DataFrame, t_prev: float, t_hit: float, target: np.ndarray,
