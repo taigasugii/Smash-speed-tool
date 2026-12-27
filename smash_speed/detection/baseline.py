@@ -24,7 +24,7 @@ import pandas as pd
 from smash_speed.video_io import VideoMeta, VideoReader
 
 # 検出の方法を変えたら上げる（保存済みの検出結果を使い回さないため）
-DETECTOR_VERSION = 3
+DETECTOR_VERSION = 4
 
 DETECTION_COLUMNS = ["frame", "timestamp", "x_px", "y_px", "visible", "confidence"]
 
@@ -347,15 +347,44 @@ def _local_resid(t: np.ndarray, xy: np.ndarray, w: int = 5) -> float:
     return float(np.median(rs))
 
 
-def split_at_jumps(tracks: list[_Track], min_len: int = 3, max_ratio: float = 3.0) -> list[_Track]:
+SPLIT_MIN_STEP_PX = 1.5   # 前後の 1 コマの移動がどちらもこれより小さい所は、数コマ離れた点で確かめる [px]（縮小後。0 で前のとおり）
+SPLIT_MAX_SPAN = 8        # そのときに離す最大のコマ数（ここまで離しても動きが小さければ切らない）
+
+
+def _span_change(t: np.ndarray, xy: np.ndarray, k: int, min_step: float, max_span: int, max_ratio: float) -> bool:
+    """点 k の前後を、どちらの移動も ``min_step`` 以上になるまで離した点どうしで比べ、速さが ``max_ratio`` 倍を
+    超えて変わるか向きが逆になるか。軌道の端に届いたら（確かめられないので）真、``max_span`` まで離しても
+    動きが小さければ（止まっているのと見分けられないので）偽。"""
+    for s in range(2, max_span + 1):
+        if k - s < 0 or k + s >= len(t):
+            return True
+        a, b = xy[k] - xy[k - s], xy[k + s] - xy[k]
+        na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+        if min(na, nb) >= min_step:
+            va, vb = na / max(t[k] - t[k - s], 1e-9), nb / max(t[k + s] - t[k], 1e-9)
+            ratio = (vb + 1e-6) / (va + 1e-6)
+            cos = float(a @ b) / max(na * nb, 1e-9)
+            return ratio > max_ratio or ratio < 1.0 / max_ratio or cos < -0.3
+    return False
+
+
+def split_at_jumps(tracks: list[_Track], min_len: int = 3, max_ratio: float = 3.0,
+                   min_step_px: float | None = None) -> list[_Track]:
     """1 コマあたりの移動量が急に max_ratio 倍以上（または 1/max_ratio 以下）になる所や、向きが逆になる所で
-    軌道を分ける（別の物に飛び移った部分を、シャトルの部分から切り離すため）。"""
+    軌道を分ける（別の物に飛び移った部分を、シャトルの部分から切り離すため）。
+
+    前後の 1 コマの移動がどちらも ``min_step_px`` より小さい所（速いコマの動画でゆっくり飛ぶシャトル）は、
+    重心の揺れだけで 3 倍・逆向きに見えるので、数コマ離れた点どうしの動きでも変わっているときだけ切る（S25）。
+    切る位置は今までと同じ（打った所のような本当の変わり目は、前と同じ所で切れる）。
+    """
+    min_step = SPLIT_MIN_STEP_PX if min_step_px is None else min_step_px
     out: list[_Track] = []
     for tr in tracks:
         t, xy = np.array(tr.t), np.array(tr.xy)
         if len(t) < 3:
             out.append(tr)
             continue
+        step = np.linalg.norm(np.diff(xy, axis=0), axis=1)
         v = np.diff(xy, axis=0) / np.maximum(np.diff(t), 1e-9)[:, None]
         sp = np.linalg.norm(v, axis=1)
         cut = [0]
@@ -363,6 +392,8 @@ def split_at_jumps(tracks: list[_Track], min_len: int = 3, max_ratio: float = 3.
             ratio = (sp[k] + 1e-6) / (sp[k - 1] + 1e-6)
             cos = float(v[k] @ v[k - 1]) / max(sp[k] * sp[k - 1], 1e-9)
             if ratio > max_ratio or ratio < 1.0 / max_ratio or cos < -0.3:
+                if max(step[k], step[k - 1]) < min_step and not _span_change(t, xy, k, min_step, SPLIT_MAX_SPAN, max_ratio):
+                    continue
                 cut.append(k)  # 点 k と k+1 の間で切る（点 k は前の区間の終わり）
         cut.append(len(t) - 1)
         if len(cut) == 2:

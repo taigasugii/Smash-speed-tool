@@ -277,3 +277,33 @@ def test_polyfit_xy_matches_fitting_each_column():
         cs = [np.polyfit(t, xy[:, j], deg) for j in range(2)]
         assert np.array_equal(_polyfit_xy(t, xy, deg), np.column_stack([np.polyval(c, t) for c in cs]))
         assert np.array_equal(_polyfit_xy(t, xy, deg, at=0.0), np.array([np.polyval(c, 0.0) for c in cs]))
+
+
+def test_split_at_jumps_keeps_slow_jittery_track_whole():
+    """240 fps でゆっくり飛ぶシャトル（1 コマ 0.5 px ほど）は、重心の揺れで速さが 3 倍・逆向きに見えても切らない（S25）。
+    速いシャトルからゆっくりした物へ飛び移った所は、今までどおり切る。"""
+    from smash_speed.detection.baseline import SPLIT_MIN_STEP_PX, _Track, split_at_jumps
+
+    rng = np.random.default_rng(0)
+    fps = 240.0
+    n = 60
+    t = np.arange(n) / fps
+    xy = np.column_stack([300 + 0.5 * np.arange(n), 200 - 0.2 * np.arange(n)]) + rng.normal(0, 0.15, (n, 2))
+    slow = _Track(list(range(n)), list(range(n)), list(t), list(xy))
+    assert len(split_at_jumps([slow], min_step_px=0.0)) > 1      # 前の形は細切れにする
+    assert SPLIT_MIN_STEP_PX > 0.5
+    whole = split_at_jumps([slow])
+    assert len(whole) == 1 and whole[0].frames == list(range(n))
+    # 1 コマ 8 px で飛ぶシャトルが、0.5 px ずつ動く物につながった軌道は、つなぎ目で切る
+    fast = [np.array([100 + 8.0 * k, 100.0]) for k in range(8)]
+    calm = [fast[-1] + np.array([0.5 * (k + 1), 0.0]) for k in range(8)]
+    tr = _Track(list(range(16)), list(range(16)), list(np.arange(16) / fps), fast + calm)
+    parts = split_at_jumps([tr])
+    assert len(parts) == 2 and parts[0].frames == list(range(8))
+    # 1 コマ 0.5 px のまま向きが逆になる所（奥行きの向きに飛ぶシャトルを打ち返した所）は、数コマ離して比べて切る
+    k = np.arange(40)
+    x = 300 + 0.5 * np.minimum(k, 39 - k) + rng.normal(0, 0.15, 40)
+    back = _Track(list(k), list(k), list(k / fps), list(np.column_stack([x, 200 + rng.normal(0, 0.15, 40)])))
+    parts = split_at_jumps([back])
+    assert len(parts) >= 2
+    assert parts[0].frames[-1] <= 21 and parts[-1].frames[0] >= 18
