@@ -8,7 +8,7 @@ import pytest
 
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
-from smash_speed.slow_motion import camera_px_per_m, shuttle_speeds, slow_motion_warning, warn_if_slow
+from smash_speed.slow_motion import SLOW_P90, camera_px_per_m, shuttle_speeds, slow_motion_warning, warn_if_slow
 from smash_speed.synth_drill import DrillOptions, make_drill_scene, observe_drill
 from smash_speed.synth_rally import named_rally_camera
 
@@ -89,6 +89,23 @@ def test_court_scale_notices_slowed_videos_from_a_close_camera(scenes, oblique):
         for d in (det, _every(det, 4), _every(det, 8)):       # ふつうの 240・60・30 fps は知らせない
             assert slow_motion_warning(d, w, px_per_m=s) is None
     assert slow_motion_warning(_slowed(dets["smash"], 4), w) is None          # 縮尺がないと見分けられない
+
+
+def test_court_scale_alone_decides_for_a_far_corner_camera():
+    # 遠い角のカメラのふつうのプッシュ（120 fps）は、画面の幅で割った速さでは線を下回るが、縮尺で割れば 7 m/s 以上ある（S28）
+    cfg = load_config()
+    cam = named_rally_camera("corner", cfg)
+    o = DrillOptions(n_streaks=3, streak_hits=(5, 7), pause_s=(2.0, 3.0))
+    ob = observe_drill(make_drill_scene(np.random.default_rng([1, 11, 8]), PhysicsParams.from_config(cfg), "push_receive", o),
+                       cam, 240.0, np.random.default_rng([1, 12, 8]), o)
+    det = ob.det
+    det = det[(det.visible > 0) & (det.source == "shuttle")].drop_duplicates("frame")
+    s = camera_px_per_m(cam)
+    normal = _every(det, 2)                                      # 120 fps
+    assert np.percentile(shuttle_speeds(normal, cam.width), 90) < SLOW_P90
+    assert slow_motion_warning(normal, cam.width) is not None        # 縮尺がないと、まちがって知らせる
+    assert slow_motion_warning(normal, cam.width, px_per_m=s) is None
+    assert "スローモーション" in slow_motion_warning(_slowed(normal, 4), cam.width, px_per_m=s)   # 4 倍（120 → 30 fps）は知らせる
 
 
 def test_court_scale_is_smaller_from_farther_and_foreshortened_views():

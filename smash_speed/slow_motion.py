@@ -10,6 +10,8 @@
 画面の幅で割った速さは、カメラが近いほど速く出る。画面の上の大きさの目安があれば、それで割った速さでも確かめる（S26）：
 - コート合わせがあるとき（ショットの一覧）：コートの中央の打点の高さでの 1 m あたりの画素（``camera_px_per_m``）で割り、[m/s] にする。
 - 人の枠があるとき（基礎打ちの打った側。``drill.sides_for_dir``）：2 人の枠の高さの中央値の平均で割り、[人の高さ/秒] にする。
+コート合わせの縮尺があるときは、縮尺だけで決める（S28）。画面の幅で割った速さは、遠い角のカメラのふつうの動画でも線の近くまで
+下がり（合成の乱数 0〜15 の 1,024 場面のうち 3 つで線を下回った）、縮尺で割った速さの方が、ふつうと 4 倍の間が広い。
 速さの落ち方（0.2 秒後に何倍になるか）も試したが、角のカメラで奥行きの向きに飛ぶと、近づくほど速く写る分と重なって使えなかった。
 """
 
@@ -28,8 +30,9 @@ MIN_SPREAD = 0.03      # つながりの広がりの下限 [画面の幅]（止�
 MAX_STEP = 0.10        # 1 コマにこれより動いたら、別の物へ飛んだとみなして切る [画面の幅]
 BASE_S = 0.03          # 速さを測る間隔 [s]（fps が高い動画で、検出の揺れが速さに出ないように）
 # 大きさの目安で割った速さの線（S26）。上から 10% の速さ（``SLOW_P90`` と同じ）がこれより遅ければ、スローモーションとみなす
-SLOW_MPS = 6.0         # コート合わせの縮尺（``camera_px_per_m``）で割った速さ [m/s]。合成（乱数 0〜7）のふつう 7.3 以上・4 倍 7.5 以下
-                       # （4 倍を知らせる割合 0.68 → 0.95）、実動画 3 本のふつう 16.5〜17.3・4 倍 4.1〜4.8
+SLOW_MPS = 6.25        # コート合わせの縮尺（``camera_px_per_m``）で割った速さ [m/s]。これがあるときは、これだけで決める（S28）。
+                       # 合成（乱数 0〜15）のふつう 7.0 以上・4 倍 7.5 以下（4 倍を知らせる割合 0.96 → 0.97、8 倍 1.00、ふつうの誤り 3 → 0）、
+                       # 実動画 3 本のふつう 16.5〜17.3・4 倍 4.1〜4.8
 SLOW_HEIGHTS = 2.0     # 人の枠の高さで割った速さ [人の高さ/秒]。合成のふつう 3.0 以上・4 倍 4.8 以下（カメラの向きで重なる。知らせる割合
                        # 0.68 → 0.77）、実動画の基礎打ち 4 本のふつう 3.3〜4.7・4 倍 0.8〜1.2
 CENTER_M = (0.0, 0.0, 1.5)     # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]
@@ -66,13 +69,17 @@ def camera_px_per_m(camera: Any) -> float:
 
 
 def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person_px: float | None = None) -> bool:
-    """スローモーションらしいか。``px_per_m`` はコート合わせの縮尺 [px/m]、``person_px`` は人の枠の高さ [px]（なければ画面の幅だけで決める）。"""
+    """スローモーションらしいか。``px_per_m`` はコート合わせの縮尺 [px/m]、``person_px`` は人の枠の高さ [px]（なければ画面の幅だけで決める）。
+
+    縮尺があるときは縮尺だけで決める（画面の幅の線は、遠くから撮ったふつうの動画をまちがって知らせることがあるため）。
+    """
     v = shuttle_speeds(det, width)
     if len(v) < MIN_STEPS:
         return False
     p90 = float(np.percentile(v, 90)) * width            # [px/s]
-    return (p90 < SLOW_P90 * width or (px_per_m is not None and px_per_m > 0 and p90 / px_per_m < SLOW_MPS)
-            or (person_px is not None and person_px > 0 and p90 / person_px < SLOW_HEIGHTS))
+    if px_per_m is not None and px_per_m > 0:
+        return p90 / px_per_m < SLOW_MPS
+    return p90 < SLOW_P90 * width or (person_px is not None and person_px > 0 and p90 / person_px < SLOW_HEIGHTS)
 
 
 def slow_motion_warning(det: pd.DataFrame, width: int, px_per_m: float | None = None,
