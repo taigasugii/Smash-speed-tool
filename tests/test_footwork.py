@@ -496,6 +496,25 @@ def test_peak_restore_weakened_for_shaky_players():
     assert peak(np.nan) == pytest.approx(full)
 
 
+def test_peak_restore_at_window_start_is_partial():
+    """S23：山が窓の始めの端に近い本は、戻す分を 0.75 倍で戻す。打つ時刻の側の端は戻さないまま。"""
+    from smash_speed.footwork import peak_restore
+
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": _lunge([2.5, -1.0], [2.5, 1.0], 2.0, 0.6)}
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        tr = player_tracks(_quiet(feet, camera=cam), cam)[("o", 0)]
+        w = tr[(tr["t"] >= 1.6) & (tr["t"] <= 3.2)]
+        t0 = float(w["t"].iloc[int(np.argmax(w["peak_speed"].to_numpy()))]) - 0.03   # 動きの山の直前から始まる窓
+        plain = peak_restore(tr, t0, 3.2, FootworkOptions(restore_peak=False))
+        full = peak_restore(tr, t0, 3.2, FootworkOptions(restore_edge_start_gain=1.0))
+        assert full > plain + 0.3, (plain, full)
+        assert peak_restore(tr, t0, 3.2, FootworkOptions()) == pytest.approx(plain + 0.75 * (full - plain))
+        assert peak_restore(tr, t0, 3.2, FootworkOptions(restore_edge_start_gain=0.0)) == plain
+        # 揺れで弱める分とはかけ合わせる
+        half = peak_restore(tr.assign(jitter_m=0.145), t0, 3.2, FootworkOptions())
+        assert half == pytest.approx(plain + 0.375 * (full - plain), rel=0.01)
+
+
 def test_move_peak_not_worse_for_shaky_corner_camera():
     """S19：揺れ 3 倍の角のカメラで、1 本ごとの最高の速さの戻しが差を大きくしない（戻しすぎて高く出ていた）。"""
     cam = corner_rally_camera()

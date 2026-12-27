@@ -134,6 +134,10 @@ class FootworkOptions:
     restore_min_m: float = 0.5       # 山の前後の位置の差がこれより小さい本は戻さない（止まっていた本の揺れを大きくしない）[m]
     restore_slack: float = 1.2       # 位置の差から出る上限（最小躍度なら 1.875 × 差 ÷ 長さ）の余裕の倍率
     restore_edge_s: float = 0.1      # 山が窓の端からこれ以内なら戻さない（山の形が窓で切れている）[s]
+    # ただし山が窓の始め（受けた球を打たれた時刻）の側に近い本は、戻す分をこの倍率で戻す（S23）。こういう本は動いた本の 14% で、
+    # 戻さないと揺れ 0 倍でも差の中央値が −0.7 m/s。1 倍だと角のカメラで戻しすぎる（90% 点 1.10 → 1.08、0.75 倍は 1.01）。
+    # 打つ直前（窓の終わりの側）の山は、止まっていた本の揺れ・振りの分が混じるので戻さないまま。0 で前のとおり
+    restore_edge_start_gain: float = 0.75
     restore_jump_m: float = 0.3      # 打つ前後（``jump_window_s``）にこれより高く浮いた本は戻さない（跳んだ所の足元の飛び）[m]
     # 揺れの大きい選手は、揺れで山の幅が広がって戻しすぎ（角のカメラの 3 倍で戻した本が +0.5 m/s）、揺れで山がもとから高く出るので、
     # 窓の位置の揺れ（``jitter_m``）が 1 つ目から 2 つ目 [m] へ大きくなるにつれて、戻す分を 1 → 0 倍に弱める（S19）。None で弱めない
@@ -541,7 +545,8 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     最小躍度の動きをならしたときの山の比 r(T/σ) で割る（r は ``restore_min_ratio`` より小さくしない）。
     山の前後で位置が動いた差 D からの上限（最小躍度なら 1.875 D / T。``restore_slack`` 倍）も超えない。
     次の本は戻さない（ならした山のまま）：山の前後の差が ``restore_min_m`` より小さい（止まっていた本の揺れ）、
-    山が窓の端に近い（山の形が切れている）、打つ前後に高く浮いた（跳んだ所で足元が飛ぶ）。
+    山が打つ時刻に近い（山の形が切れている）、打つ前後に高く浮いた（跳んだ所で足元が飛ぶ）。
+    山が窓の始めに近い本は、戻す分を ``restore_edge_start_gain`` 倍にする（S23）。
     位置の揺れの大きい選手は、戻す分を ``restore_jitter_m`` で弱める（S19）。
     ならしていない位置（``truth_track``。``peak_sigma_s`` の列がない）はそのままの山。
     """
@@ -556,15 +561,20 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     if not o.restore_peak or "peak_sigma_s" not in tr or pk <= 0:
         return pk
     tk = float(w["t"].iloc[k_in])
-    if min(tk - t0, t1 - tk) < o.restore_edge_s:
+    gain = 1.0
+    if t1 - tk < o.restore_edge_s:
         return pk
+    if tk - t0 < o.restore_edge_s:
+        # 窓の始めの側で切れた山は、少し控えめに戻す（S23）
+        gain = o.restore_edge_start_gain
+        if gain <= 0:
+            return pk
     jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
     if np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m:
         return pk
-    gain = 1.0
     if o.restore_jitter_m is not None and "jitter_m" in w and w["jitter_m"].notna().any():
         j0, j1 = o.restore_jitter_m
-        gain = float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
+        gain *= float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
         if gain <= 0:
             return pk
     # 山の形は、ならしの広がりの分だけ窓の外も見る
