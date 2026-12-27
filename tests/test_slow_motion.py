@@ -8,7 +8,7 @@ import pytest
 
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
-from smash_speed.slow_motion import shuttle_speeds, slow_motion_warning, warn_if_slow
+from smash_speed.slow_motion import camera_px_per_m, shuttle_speeds, slow_motion_warning, warn_if_slow
 from smash_speed.synth_drill import DrillOptions, make_drill_scene, observe_drill
 from smash_speed.synth_rally import named_rally_camera
 
@@ -73,3 +73,25 @@ def test_warning_is_added_once_and_not_when_fps_is_given(scenes):
     meta = SimpleNamespace(time_scale=0.125, width=w, warnings=[])
     warn_if_slow(slow, meta, said.append)
     assert not meta.warnings and len(said) == 1
+
+
+@pytest.fixture(scope="module")
+def oblique():
+    return named_rally_camera("oblique", load_config())
+
+
+def test_court_scale_notices_slowed_videos_from_a_close_camera(scenes, oblique):
+    # 近くから撮った 4 倍（240 fps のコマを 60 fps で書き出したもの）は、画面の幅で割った速さだけではふつうの動画と重なる
+    dets, w = scenes
+    s = camera_px_per_m(oblique)
+    for det in dets.values():
+        assert "スローモーション" in slow_motion_warning(_slowed(det, 4), w, px_per_m=s)
+        for d in (det, _every(det, 4), _every(det, 8)):       # ふつうの 240・60・30 fps は知らせない
+            assert slow_motion_warning(d, w, px_per_m=s) is None
+    assert slow_motion_warning(_slowed(dets["smash"], 4), w) is None          # 縮尺がないと見分けられない
+
+
+def test_court_scale_is_smaller_from_farther_and_foreshortened_views():
+    cfg = load_config()
+    s = {n: camera_px_per_m(named_rally_camera(n, cfg)) for n in ("oblique", "side", "corner")}
+    assert s["oblique"] > s["side"] > s["corner"] > 0

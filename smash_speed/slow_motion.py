@@ -6,6 +6,11 @@
 動いているコマの上から 10% の速さ [画面の幅/秒] で決める。手元の実動画 8 本では 0.5〜1.7、合成の練習 4 種類 × カメラ 4 か所では
 いちばん遠い角のカメラで 0.33（30〜240 fps）。240 fps を 8 倍に延ばすと、実動画 1 本で 0.09（4 倍で 0.15）、合成で 0.10〜0.29。4 倍（120 → 30 fps）では
 0.12〜0.57 で、ふつうの動画と重なる。まちがって言わない方を大事にして線を引いたので、8 倍はほぼ見つかり、4 倍は遠くから撮ったものだけ見つかる。
+
+画面の幅で割った速さは、カメラが近いほど速く出る。画面の上の大きさの目安があれば、それで割った速さでも確かめる（S26）：
+- コート合わせがあるとき（ショットの一覧）：コートの中央の打点の高さでの 1 m あたりの画素（``camera_px_per_m``）で割り、[m/s] にする。
+- 人の枠があるとき（基礎打ちの打った側。``drill.sides_for_dir``）：2 人の枠の高さの中央値の平均で割り、[人の高さ/秒] にする。
+速さの落ち方（0.2 秒後に何倍になるか）も試したが、角のカメラで奥行きの向きに飛ぶと、近づくほど速く写る分と重なって使えなかった。
 """
 
 from __future__ import annotations
@@ -22,6 +27,12 @@ MIN_LEN = 5            # つながりの長さの下限 [コマ]
 MIN_SPREAD = 0.03      # つながりの広がりの下限 [画面の幅]（止まっている物・検出の揺れを外す）
 MAX_STEP = 0.10        # 1 コマにこれより動いたら、別の物へ飛んだとみなして切る [画面の幅]
 BASE_S = 0.03          # 速さを測る間隔 [s]（fps が高い動画で、検出の揺れが速さに出ないように）
+# 大きさの目安で割った速さの線（S26）。上から 10% の速さ（``SLOW_P90`` と同じ）がこれより遅ければ、スローモーションとみなす
+SLOW_MPS = 6.0         # コート合わせの縮尺（``camera_px_per_m``）で割った速さ [m/s]。合成（乱数 0〜7）のふつう 7.3 以上・4 倍 7.5 以下
+                       # （4 倍を知らせる割合 0.68 → 0.95）、実動画 3 本のふつう 16.5〜17.3・4 倍 4.1〜4.8
+SLOW_HEIGHTS = 2.0     # 人の枠の高さで割った速さ [人の高さ/秒]。合成のふつう 3.0 以上・4 倍 4.8 以下（カメラの向きで重なる。知らせる割合
+                       # 0.68 → 0.77）、実動画の基礎打ち 4 本のふつう 3.3〜4.7・4 倍 0.8〜1.2
+CENTER_M = (0.0, 0.0, 1.5)     # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]
 
 
 def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
@@ -40,23 +51,51 @@ def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
     return np.concatenate(out) if out else np.empty(0)
 
 
-def slow_motion_warning(det: pd.DataFrame, width: int) -> str | None:
-    """スローモーションらしければ、使う人に出す文を返す。"""
+def camera_px_per_m(camera: Any) -> float:
+    """コート合わせのカメラで、コートの中央の打点の高さでの 1 m あたりの画素 [px/m]。
+
+    コートの長い向きと上向きに 1 m 動いたときの画面の上の長さの 2 乗平均。角・後ろから撮ると長い向きの動きは縮んで写るので、
+    カメラからの距離だけで決めるより、カメラの置き場所による違いが小さい（合成のふつうの動画の最も遅いものが 5.5 → 7.3 m/s）。
+    """
+    c = np.asarray(CENTER_M, float)
+    steps = []
+    for e in ((0.5, 0.0, 0.0), (0.0, 0.0, 0.5)):
+        uv = camera.project(np.array([c - e, c + e]))
+        steps.append(float(np.hypot(*(uv[1] - uv[0]))))
+    return float(np.sqrt(np.mean(np.square(steps))))
+
+
+def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person_px: float | None = None) -> bool:
+    """スローモーションらしいか。``px_per_m`` はコート合わせの縮尺 [px/m]、``person_px`` は人の枠の高さ [px]（なければ画面の幅だけで決める）。"""
     v = shuttle_speeds(det, width)
     if len(v) < MIN_STEPS:
-        return None
-    p90 = float(np.percentile(v, 90))
-    if p90 >= SLOW_P90:
+        return False
+    p90 = float(np.percentile(v, 90)) * width            # [px/s]
+    return (p90 < SLOW_P90 * width or (px_per_m is not None and px_per_m > 0 and p90 / px_per_m < SLOW_MPS)
+            or (person_px is not None and person_px > 0 and p90 / person_px < SLOW_HEIGHTS))
+
+
+def slow_motion_warning(det: pd.DataFrame, width: int, px_per_m: float | None = None,
+                        person_px: float | None = None) -> str | None:
+    """スローモーションらしければ、使う人に出す文を返す。"""
+    if not is_slow(det, width, px_per_m, person_px):
         return None
     return ("シャトルの動きがとても遅いので、スローモーションの動画かもしれません。そうなら、速さは実際より遅く、打つ間隔は長く出ます。"
             "撮影したときの 1 秒のコマ数（240 など）を、ホームの「スロー動画の場合」（コマンドでは --capture-fps）に入れて、解析し直してください。")
 
 
-def warn_if_slow(det: pd.DataFrame, meta: Any, progress: Callable[[str], None] = print) -> None:
+def warn_if_slow(det: pd.DataFrame, meta: Any, progress: Callable[[str], None] = print,
+                 px_per_m: float | None = None) -> None:
     """撮影の fps が指定されていない動画なら確かめ、らしければ ``[注意]`` を出して ``meta.warnings`` に足す。"""
     if abs(meta.time_scale - 1.0) > 0.01:
         return
-    w = slow_motion_warning(det, meta.width)
-    if w and w not in meta.warnings:
-        meta.warnings.append(w)
-        progress(f"[注意] {w}")
+    add_warning(slow_motion_warning(det, meta.width, px_per_m), meta.warnings, progress)
+
+
+def add_warning(w: str | None, warnings: list[str], progress: Callable[[str], None] = print) -> bool:
+    """``w`` がまだなければ ``warnings`` に足して ``[注意]`` を出す。足したら True。"""
+    if not w or w in warnings:
+        return False
+    warnings.append(w)
+    progress(f"[注意] {w}")
+    return True

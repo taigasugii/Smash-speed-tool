@@ -29,7 +29,7 @@ from smash_speed.session_change import drill_change_words, drill_changes, streak
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, TRY_BASELINE_HINT, ShotListOptions, TrackFilter,
                                    choose_tracknet, detect_all, hit_onsets, load_detections, one_per_frame,
                                    recorded_at, select_tracks, tracknet_detections, tracknet_hint)
-from smash_speed.slow_motion import warn_if_slow
+from smash_speed.slow_motion import add_warning, slow_motion_warning, warn_if_slow
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import check_video, probe
 
@@ -710,6 +710,12 @@ def sides_for_dir(out_dir: Path, o: SideOptions | None = None, progress: Callabl
     hits_table(hits).to_csv(out / HITS_FILE, index=False)
     s_info["frame_size"] = list(size)
     (out / SIDES_INFO_FILE).write_text(json.dumps(s_info, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 印のないスローモーションを、人の枠の高さで割った速さでも確かめる（S26。カメラが近いと、画面の幅で割った速さだけでは分からない）
+    heights = [float(h) for h in (s_info.get("median_height_px") or {}).values() if h]
+    if info and heights:
+        w = slow_motion_warning(det, int(size[0]), person_px=float(np.mean(heights)))
+        if add_warning(w, info.setdefault("video_warnings", []), progress):
+            (out / DETECT_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     progress(f"[進行] 打った側 {s_info['n_sided']} / {s_info['n_hits']} 本（分け方 {s_info.get('split')}、"
              f"交互 {s_info.get('alternate_rate')}）")
     return s_info

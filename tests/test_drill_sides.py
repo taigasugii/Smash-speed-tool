@@ -90,6 +90,22 @@ def test_sides_for_dir_writes_hits_and_summary(tmp_path):
     assert out.side.tolist() == truth
     saved = json.loads((tmp_path / SIDES_INFO_FILE).read_text(encoding="utf-8"))
     assert saved["n_sided"] == info["n_sided"] == len(truth)
+    assert not json.loads((tmp_path / DETECT_INFO_FILE).read_text(encoding="utf-8")).get("video_warnings")
+
+
+def test_sides_for_dir_notices_slow_motion_from_the_people_size(tmp_path):
+    # シャトルが 1 秒に人の高さの 1.2 倍ほどしか動かない（画面の幅では 0.27 倍/秒で、画面の幅だけでは知らせない）
+    det, people, hits, _ = _scene(interval=2.0)
+    det.to_csv(tmp_path / DETECTIONS_FILE, index=False)
+    people.to_csv(tmp_path / DRILL_PEOPLE_FILE, index=False)
+    hits_table(hits).to_csv(tmp_path / HITS_FILE, index=False)
+    (tmp_path / DETECT_INFO_FILE).write_text(json.dumps({"frame_size": [W, H], "video_warnings": []}), encoding="utf-8")
+    said = []
+    for _ in range(2):                                        # 打った側だけを決め直しても、2 回は足さない
+        sides_for_dir(tmp_path, progress=said.append)
+    warns = json.loads((tmp_path / DETECT_INFO_FILE).read_text(encoding="utf-8"))["video_warnings"]
+    assert len(warns) == 1 and "スローモーション" in warns[0]
+    assert sum(s.startswith("[注意]") for s in said) == 1
 
 
 @pytest.fixture(scope="module")
