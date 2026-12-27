@@ -237,6 +237,61 @@ def test_dedupe_overlapping_matches_comparing_every_pair():
     assert [id(tr) for tr in _dedupe_overlapping(tracks)] == [id(tr) for tr in expect]
 
 
+def test_dedupe_grafts_the_hit_frames_of_a_dropped_longer_track():
+    """速いコマの動画で、打った直後の速い所と遅い尾を持つ長い軌道が、速さの中央値で短い軌道に負けても、
+    打った直後の点は残す軌道の前に足す（S27）。足した軌道のスコアは元のまま。graft なしでは前のとおり。"""
+    from smash_speed.detection import baseline as B
+
+    fps = 240.0
+    n = 120
+    steps = np.maximum(12.0 * 0.9 ** np.arange(n), 0.6)        # 打った直後は速く、減速してゆっくりになる
+    pos = np.cumsum(steps)
+    xy = [np.array([100.0 + x, 200.0 + 0.3 * x]) for x in pos]
+    long_ = B._Track(list(range(n)), list(range(n)), [k / fps for k in range(n)], xy, strengths=[3000.0] * n)
+    # 同じ候補の 3 コマ目から 40 コマ目までを、途中 1 コマ（20 コマ目）抜けて持つ短い軌道（速さの中央値が高い）
+    ks = [k for k in range(3, 40) if k != 20]
+    short = B._Track(ks, ks, [k / fps for k in ks], [xy[k] for k in ks], strengths=[3000.0] * len(ks))
+    scores = {id(long_): 100.0, id(short): 200.0}
+    plain = B._dedupe_overlapping([long_, short], scores=dict(scores))
+    assert [id(t) for t in plain] == [id(short)]
+    sc = dict(scores)
+    out = B._dedupe_overlapping([long_, short], scores=sc, graft=True)
+    assert len(out) == 1
+    got = out[0]
+    assert got.frames[:3] == [0, 1, 2]                  # 打った直後の点を前に足す
+    assert 20 in got.frames                             # 重なる区間の抜けも埋める
+    assert got.frames[3:] == sorted(got.frames[3:]) and got.frames[-1] == 39 + B.GRAFT_MAX
+    assert sc[id(got)] == 200.0
+    assert short.frames == ks                           # 元の軌道は変えない
+    saved = B.GRAFT_MAX
+    try:
+        B.GRAFT_MAX = 0
+        assert [id(t) for t in B._dedupe_overlapping([long_, short], scores=dict(scores), graft=True)] == [id(short)]
+    finally:
+        B.GRAFT_MAX = saved
+    # 別の時間の別の物の軌道（共有しない）は足さず、足し方も変えない
+    other = B._Track([500 + k for k in range(30)], list(range(200, 230)), [k / fps for k in range(200, 230)],
+                     [np.array([900.0, 50.0 + k]) for k in range(30)], strengths=[3000.0] * 30)
+    out = B._dedupe_overlapping([long_, short, other], scores={id(long_): 100.0, id(short): 200.0, id(other): 50.0},
+                                graft=True)
+    assert sorted(len(t.frames) for t in out) == [30, len(ks) + 4 + B.GRAFT_MAX]
+    # ほかの残した軌道（前の球）に点があるコマには足さない
+    prev = B._Track([900, 901, 902, 903], [-3, -2, -1, 0], [k / fps for k in range(-3, 1)],
+                    [np.array([50.0 + 9 * k, 600.0]) for k in range(4)], strengths=[3000.0] * 4)
+    out = B._dedupe_overlapping([long_, short, prev], scores={id(long_): 100.0, id(short): 200.0, id(prev): 150.0},
+                                graft=True)
+    got = next(t for t in out if t.ids[-1] != 903)
+    assert got.frames[:2] == [1, 2]
+    # 打った瞬間のコマの点（ほとんど動かず、次のコマで急に速くなる）は足さない
+    xy2 = [xy[0] + np.array([-1.0, 0.0])] + xy[1:]
+    xy2[0] = xy[1] - np.array([1.0, 0.3])
+    hit = B._Track(list(range(n)), list(range(n)), [k / fps for k in range(n)], xy2, strengths=[3000.0] * n)
+    ks2 = list(range(1, 40))
+    short2 = B._Track(ks2, ks2, [k / fps for k in ks2], [xy2[k] for k in ks2], strengths=[3000.0] * len(ks2))
+    out = B._dedupe_overlapping([hit, short2], scores={id(hit): 100.0, id(short2): 200.0}, graft=True)
+    assert out[0].frames[0] == 1
+
+
 def test_detect_frames_gives_the_same_result_with_candidate_threads(monkeypatch):
     """差分の候補をスレッドで並べて求めても（F3c）、1 つずつ求めたときと検出の結果は同じ。"""
     import pandas as pd

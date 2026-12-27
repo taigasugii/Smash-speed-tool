@@ -24,7 +24,7 @@ import pandas as pd
 from smash_speed.video_io import VideoMeta, VideoReader
 
 # 検出の方法を変えたら上げる（保存済みの検出結果を使い回さないため）
-DETECTOR_VERSION = 4
+DETECTOR_VERSION = 5
 
 DETECTION_COLUMNS = ["frame", "timestamp", "x_px", "y_px", "visible", "confidence"]
 
@@ -407,29 +407,92 @@ def split_at_jumps(tracks: list[_Track], min_len: int = 3, max_ratio: float = 3.
     return out
 
 
+GRAFT_MAX = 8    # 重なりで落とす軌道から、残す軌道の前後へ足す点の数の上限（0 で足さない。S27）
+GRAFT_NEAR = 2   # 前後へ足すのは、落とす軌道が残す軌道の端から何コマ以内で重なり始める（終わる）とき
+
+
+def _grafted(keep: _Track, keep_ids: set[int], others: list[_Track], covered: dict[int, int]) -> _Track:
+    """重なりで落とした軌道（``others``）の点のうち、残す軌道 ``keep`` にないコマの点を足した軌道。
+
+    速いコマの動画では、打った直後の速い所と遅い尾を両方持つ長い軌道が、速さの中央値が下がって、
+    その一部だけの短い軌道に負け、打った直後のコマが抜ける。落とす軌道が残す軌道の端の近くで重なり始めていれば、
+    その前（後）の点を ``GRAFT_MAX`` 個まで足す。重なる区間の中で残す軌道にないコマも埋める。
+    ほかの残した軌道に点があるコマ（``covered``：コマ → 点のある残した軌道の数）には足さない（打った瞬間のコマを
+    前の球の軌道と取り合うと、後の軌道の選び（``shot_list.shuttle_tracks``）で前の球の軌道が重なりで落ちる）。
+    足した所で ``split_at_jumps`` が切るなら（打った瞬間のコマの、ほとんど動かない点など）、残す軌道を含む部分だけを使い、
+    残す軌道の点まで切れてしまうなら足さない。足した点も、後の外れ値の除き（``remove_outliers``）で確かめる。
+    """
+    have = set(keep.frames)
+    add: dict[int, tuple[int, float, np.ndarray, float]] = {}
+    for o in others:
+        shared = [j for j, i in enumerate(o.ids) if i in keep_ids]
+        if not shared:
+            continue
+        j0, j1 = shared[0], shared[-1]
+        so = o.strengths if len(o.strengths) == len(o.ids) else [o.strength] * len(o.ids)
+        pick = []
+        if o.frames[j0] - keep.frames[0] <= GRAFT_NEAR:
+            pick += [j for j in range(j0) if o.frames[j] < keep.frames[0]][-GRAFT_MAX:]
+        if keep.frames[-1] - o.frames[j1] <= GRAFT_NEAR:
+            pick += [j for j in range(j1 + 1, len(o.ids)) if o.frames[j] > keep.frames[-1]][:GRAFT_MAX]
+        pick += [j for j in range(j0 + 1, j1) if keep.frames[0] < o.frames[j] < keep.frames[-1]]
+        for j in pick:
+            f = o.frames[j]
+            if f not in have and f not in add and not covered.get(f):   # 先に（スコアの高い順に）落とした軌道の点を使う
+                add[f] = (o.ids[j], o.t[j], o.xy[j], so[j])
+    if not add:
+        return keep
+    sk = keep.strengths if len(keep.strengths) == len(keep.ids) else [keep.strength] * len(keep.ids)
+    rows = sorted([(f, i, t, xy, st) for f, i, t, xy, st in zip(keep.frames, keep.ids, keep.t, keep.xy, sk)]
+                  + [(f, *v) for f, v in add.items()], key=lambda r: r[0])
+    g = _Track([r[1] for r in rows], [r[0] for r in rows], [r[2] for r in rows], [r[3] for r in rows],
+               strength=keep.strength, strengths=[r[4] for r in rows])
+    # 足した所で動きが急に変わるなら（打った瞬間のコマの点・別の物）、そこで切って残す軌道を含む部分だけ使う
+    parts = [pt for pt in split_at_jumps([g]) if keep_ids <= set(pt.ids)]
+    return parts[0] if parts else keep
+
+
 def _dedupe_overlapping(tracks: list[_Track], share: float = 0.5,
-                        scores: dict[int, float] | None = None) -> list[_Track]:
+                        scores: dict[int, float] | None = None, graft: bool = False) -> list[_Track]:
     """候補の半分以上を共有する軌道は同じものとみなし、スコアの高い方だけを残す。
 
     長さで選ぶと、遠くの選手などのゆっくりした動きに、途中からシャトルがつながった軌道が残ってしまう。
     ``scores`` は軌道の ``id`` → ``track_score``（計算済みなら渡す）。
+    ``graft`` が真なら、残す軌道に、落とした軌道の点を足す（``_grafted``。S27）。足した軌道のスコアは
+    元の軌道のまま（並びを変えない）で、``scores`` を渡したときはそこにも書く。
     """
     def score(a: _Track) -> float:
         return scores[id(a)] if scores is not None else track_score(a)
 
     out: list[_Track] = []
     sets: list[set[int]] = []
+    dropped: dict[int, list[_Track]] = {}   # 残した軌道の番号 → 重なりで落とした軌道（スコアの高い順）
     owners: dict[int, list[int]] = {}   # 候補の番号 → それを含む残した軌道（共有のない軌道とは比べない。F3c）
     for tr in sorted(tracks, key=lambda a: (-score(a), a.t[0])):
         ids = set(tr.ids)
-        near = {k for i in ids for k in owners.get(i, ())}
-        if any(len(ids & sets[k]) >= share * min(len(ids), len(sets[k])) for k in near):
+        near = sorted({k for i in ids for k in owners.get(i, ())})
+        dup = [k for k in near if len(ids & sets[k]) >= share * min(len(ids), len(sets[k]))]
+        if dup:
+            if graft:
+                dropped.setdefault(max(dup, key=lambda k: len(ids & sets[k])), []).append(tr)
             continue
         for i in ids:
             owners.setdefault(i, []).append(len(sets))
         out.append(tr)
         sets.append(ids)
-    return out
+    if not graft:
+        return out
+    res = []
+    count: dict[int, int] = {}   # コマ → そのコマに点がある残した軌道の数
+    for tr in out:
+        for f in set(tr.frames):
+            count[f] = count.get(f, 0) + 1
+    for k, tr in enumerate(out):
+        g = _grafted(tr, sets[k], dropped[k], count) if GRAFT_MAX > 0 and k in dropped else tr
+        if scores is not None and g is not tr:
+            scores[id(g)] = scores[id(tr)]
+        res.append(g)
+    return res
 
 
 def track_score(tr: _Track) -> float:
@@ -576,7 +639,16 @@ def detect_frames(frames: Iterable[tuple[int, float, np.ndarray]], scale: float,
             collect(2 * CANDIDATE_THREADS)
             buf = buf[-2:]
         collect(0)
-    cands = pd.DataFrame(rows)
+    return detections_from_candidates(pd.DataFrame(rows), frames_meta, scale, p, n_tracks, return_candidates, exclusive)
+
+
+def detections_from_candidates(cands: pd.DataFrame, frames_meta: list[tuple[int, float]], scale: float,
+                               p: BaselineParams, n_tracks: int = 1, return_candidates: bool = False,
+                               exclusive: bool = True) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
+    """差分の候補（縮小後の座標）から軌道を組み、上位の軌道をコマごとの検出にする（``detect_frames`` の後半）。
+
+    ``frames_meta`` は読んだコマの（番号, 実時間 [s]）。候補を残しておけば、動画を読み直さずに軌道の組み方を比べられる。
+    """
     out = pd.DataFrame({"frame": [f for f, _ in frames_meta], "timestamp": [t for _, t in frames_meta]})
     for col, val in (("x_px", np.nan), ("y_px", np.nan), ("visible", 0), ("confidence", 0.0),
                      ("track_id", -1), ("length_px", np.nan), ("angle_deg", np.nan), ("area_px", np.nan)):
@@ -587,7 +659,7 @@ def detect_frames(frames: Iterable[tuple[int, float, np.ndarray]], scale: float,
     tracks = split_at_jumps(merge_tracks(link_tracks(cands, p), p))
     tracks = [tr for tr in tracks if len(tr.t) >= p.min_track_len]
     scores = {id(tr): track_score(tr) for tr in tracks}   # スコアは 1 本 1 回だけ計算する（F3c）
-    tracks = _dedupe_overlapping(tracks, scores=scores)
+    tracks = _dedupe_overlapping(tracks, scores=scores, graft=True)
     tracks = sorted(tracks, key=lambda tr: scores[id(tr)], reverse=True)[:n_tracks]
     idx_of = {f: k for k, f in enumerate(out["frame"])}
     cand_vals = cands[["x", "y", "length", "angle", "area"]].to_numpy()
