@@ -88,6 +88,8 @@ class TrackBreak:
                         # | track_edge（画面の端から出入りした所）
     v_before: np.ndarray | None = None
     v_after: np.ndarray | None = None
+    gap: tuple[float, float] | None = None   # track_gap：前の軌道の最後と次の軌道の最初に見えた時刻 [s]
+    apex: bool = False   # track_gap：上がって下りる向きの変わり方で、前後が 1 本の 2 次式に乗る（打球のない頂点の見落としかもしれない）
 
 
 # =============================================================================
@@ -194,7 +196,7 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
                  min_window_points: int = 3, max_points: int = 30, max_gap_s: float = 0.25,
                  k_sigma: float = 4.0, rel: float = 0.5, still_px_s: float = 60.0, min_interval_s: float = 0.25,
                  noise_px: float | None = None, frame_size: tuple[int, int] | None = None,
-                 edge_margin: float = 0.02, threshold_scale: float = 1.0) -> list[TrackBreak]:
+                 edge_margin: float = 0.02, threshold_scale: float = 1.0, apex_rms_px: float = 3.0) -> list[TrackBreak]:
     """シャトルの検出結果から、軌道の向きが変わった所（打球の候補）を見つける。
 
     Args:
@@ -212,6 +214,8 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
             打球ではなく ``track_edge``（音で確かめられたときだけ打球にする弱い手がかり）にする
         edge_margin: 画面の端とみなす幅（画像の長い辺に対する割合）
         threshold_scale: しきい値に掛ける値（打球音の近くで小さな変化を探すときは 1 より小さくする）
+        apex_rms_px: 途切れた所の前後を 1 本の 2 次式で当てた残差がこれ（か位置のばらつきの 6 倍）以下なら、
+            ``apex``（頂点の見落としかもしれない）の印を付ける [px]
 
     Returns:
         時刻の順の ``TrackBreak``。score はしきい値の何倍か（1 以上）
@@ -281,7 +285,15 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
             tc = _crossing_time(cb, ca, t0, t1, t0, t1)
             # 「検出の始まり」として入れた所を、途切れた所の打球に置き換える
             out = [b for b in out if not (b.kind in ("track_start", "track_edge") and abs(b.t - t1) < 1e-9)]
-            out.append(TrackBreak(tc, 1.0 - cos, "track_edge" if edge else "track_gap", vb, va))
+            # 頂点の近くで遅くなったシャトルを見落とすと、上がる所と下りる所で向きが逆に見える（ネット・高いロブ）
+            apex = False
+            if vb[1] < 0.0 < va[1] and vb[0] * va[0] > 0.0:
+                both = np.concatenate([pb, pa])
+                c1 = _fit(t[both], uv[both], t0)
+                rms = float(np.sqrt(np.mean(np.sum((_pos(c1, t[both] - t0) - uv[both]) ** 2, axis=1))))
+                apex = rms <= max(apex_rms_px, 6.0 * noise_px)
+            out.append(TrackBreak(tc, 1.0 - cos, "track_edge" if edge else "track_gap", vb, va, (float(t0), float(t1)),
+                                  apex))
     return sorted(out, key=lambda b: b.t)
 
 
@@ -335,7 +347,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         camera: キャリブレーションのカメラ（打った側を決めるのに使う。なければ側は空欄）
         av_offset_s: 映像の時刻 = 音声の時刻 + av_offset_s
         match_s: 打球音と軌道の変化を同じ打球とみなす時刻の差 [s]（音が届くまでの遅れを含む）
-        min_track_score: 打球音のない軌道の変化を打球にする、変化の大きさ（しきい値の何倍か）
+        min_track_score: 打球音のない軌道の変化を打球にする、変化の大きさ（しきい値の何倍か）。
+            途切れた所（track_gap）は大きさによらず打球にするが、音のある動画で、見えない間（前後 ``match_s``）に打球音がなく、
+            ``TrackBreak.apex``（上がって下りる 1 本の軌道に乗る）なら打球にしない
         min_audio_strength: シャトルが見えていない所の打球音を打球にする、音の強さ（雑音比）
         quiet_window_s: 打球音の前後これだけの間シャトルが見えていて変化がなければ、その音を捨てる [s]
         rally_window_s: 軌道の変化のない打球音は、前後それぞれこれだけの間にシャトルが見えていなければ捨てる [s]
@@ -393,6 +407,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             if not audio:
                 hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=0.4, t_track=b.t))
             continue
+        if (b.kind == "track_gap" and b.apex and audio and b.gap is not None
+                and not any(b.gap[0] - match_s <= ta <= b.gap[1] + match_s for ta, _ in audio)):
+            continue   # 音のある動画で、見えない間に打球音がなく、1 本の軌道の頂点を見落としただけに見える
         if b.kind == "track_gap" or b.score >= min_track_score:
             conf = float(np.clip(0.5 + 0.1 * b.score, 0.5, 0.85)) if b.kind == "track" else 0.5
             hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=conf, t_track=b.t))
