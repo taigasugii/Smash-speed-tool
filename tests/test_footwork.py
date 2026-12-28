@@ -535,6 +535,25 @@ def test_peak_restore_at_window_start_is_partial():
         assert half == pytest.approx(plain + 0.375 * (full - plain), rel=0.01)
 
 
+def test_peak_restore_short_quick_step():
+    """S24：0.55 m を 0.35 秒で踏み込む短く速い動きも戻す（位置の差が 0.5 m に届かず戻していなかった）。
+    揺れの大きい選手は、位置の差の下限を揺れの 5 倍（0.5 m まで）に上げて戻さない。"""
+    from smash_speed.footwork import peak_restore
+
+    feet = {"h": np.tile([-3.0, 0.0], (len(T), 1)), "o": _lunge([2.5, -0.3], [2.5, 0.25], 2.0, 0.35)}
+    true = 1.875 * 0.55 / 0.35
+    for cam in (rally_camera(CFG), corner_rally_camera()):
+        tr = player_tracks(_quiet(feet, camera=cam), cam)[("o", 0)]
+        plain = peak_restore(tr, 1.6, 3.2, FootworkOptions(restore_peak=False))
+        old = peak_restore(tr, 1.6, 3.2, FootworkOptions(restore_min_m=0.5))
+        new = peak_restore(tr, 1.6, 3.2, FootworkOptions())
+        assert old == plain and plain < true - 1.0, (plain, true)
+        assert abs(new - true) < 0.5 * abs(plain - true), (plain, new, true)
+        # 揺れ 0.06 m なら下限 0.3 m のまま、0.1 m なら 0.5 m に上がって戻さない
+        assert peak_restore(tr.assign(jitter_m=0.06), 1.6, 3.2, FootworkOptions(restore_jitter_m=None)) == new
+        assert peak_restore(tr.assign(jitter_m=0.1), 1.6, 3.2, FootworkOptions(restore_jitter_m=None)) == plain
+
+
 def test_move_peak_not_worse_for_shaky_corner_camera():
     """S19：揺れ 3 倍の角のカメラで、1 本ごとの最高の速さの戻しが差を大きくしない（戻しすぎて高く出ていた）。"""
     cam = corner_rally_camera()

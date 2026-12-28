@@ -133,7 +133,12 @@ class FootworkOptions:
     # 最高の速さの、ならしで削れた分の戻し（S1。``peak_restore``）。False なら前のとおり、ならした速さの山のまま
     restore_peak: bool = True
     restore_min_ratio: float = 0.6   # 戻す倍率の上限は 1 / これ（ならした山が本当の山のこの割合より小さいとはみなさない）
-    restore_min_m: float = 0.5       # 山の前後の位置の差がこれより小さい本は戻さない（止まっていた本の揺れを大きくしない）[m]
+    restore_min_m: float = 0.3       # 山の前後の位置の差がこれより小さい本は戻さない（止まっていた本の揺れを大きくしない）[m]
+    # ただし位置の揺れの大きい選手は、下限を窓の揺れ（``jitter_m``）のこの倍まで（``restore_min_max_m`` を超えない）上げる（S24）。
+    # 0.5 m のままだと、0.4〜0.6 m の短く速い踏み込み（動いた本の 3%）を戻さず、揺れ 0 倍でも差の中央値が −1.2 m/s。揺れ 2〜3 倍の
+    # 止まっていた本は位置の差が 0.2〜0.3 m 出るので、揺れで下限を上げないと高く出る（横 3 倍の最大 2.04 → 2.94 m/s）。0 で ``restore_min_m`` だけ
+    restore_min_jitter_k: float = 5.0
+    restore_min_max_m: float = 0.5
     restore_slack: float = 1.2       # 位置の差から出る上限（最小躍度なら 1.875 × 差 ÷ 長さ）の余裕の倍率
     restore_edge_s: float = 0.1      # 山が窓の端からこれ以内なら戻さない（山の形が窓で切れている）[s]
     # ただし山が窓の始め（受けた球を打たれた時刻）の側に近い本は、戻す分をこの倍率で戻す（S23）。こういう本は動いた本の 14% で、
@@ -558,7 +563,8 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     山の半値幅から、ならしの分（2.355σ）を 2 乗で引いて動きの長さ T を見積もり（最小躍度なら半値幅 = 0.541 T）、
     最小躍度の動きをならしたときの山の比 r(T/σ) で割る（r は ``restore_min_ratio`` より小さくしない）。
     山の前後で位置が動いた差 D からの上限（最小躍度なら 1.875 D / T。``restore_slack`` 倍）も超えない。
-    次の本は戻さない（ならした山のまま）：山の前後の差が ``restore_min_m`` より小さい（止まっていた本の揺れ）、
+    次の本は戻さない（ならした山のまま）：山の前後の差が ``restore_min_m``（揺れの ``restore_min_jitter_k`` 倍の方が大きければそれ。S24）
+    より小さい（止まっていた本の揺れ）、
     山が打つ時刻に近い（山の形が切れている）、打つ前後に高く浮いた（跳んだ所で足元が飛ぶ）。
     山が窓の始めに近い本は、戻す分を ``restore_edge_start_gain`` 倍にする（S23）。
     位置の揺れの大きい選手は、戻す分を ``restore_jitter_m`` で弱める（S19）。
@@ -576,6 +582,7 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
         return pk
     tk = float(w["t"].iloc[k_in])
     gain = 1.0
+    min_m = o.restore_min_m
     if t1 - tk < o.restore_edge_s:
         return pk
     if tk - t0 < o.restore_edge_s:
@@ -586,11 +593,14 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     jw = _window(tr, t1 + o.jump_window_s[0], t1 + o.jump_window_s[1])["jump_lift"].to_numpy(float)
     if np.isfinite(jw).any() and np.nanmax(jw) > o.restore_jump_m:
         return pk
-    if o.restore_jitter_m is not None and "jitter_m" in w and w["jitter_m"].notna().any():
-        j0, j1 = o.restore_jitter_m
-        gain *= float(np.clip((j1 - float(np.nanmedian(w["jitter_m"].to_numpy(float)))) / (j1 - j0), 0.0, 1.0))
-        if gain <= 0:
-            return pk
+    if "jitter_m" in w and w["jitter_m"].notna().any():
+        jit = float(np.nanmedian(w["jitter_m"].to_numpy(float)))
+        min_m = max(min_m, min(o.restore_min_max_m, o.restore_min_jitter_k * jit))
+        if o.restore_jitter_m is not None:
+            j0, j1 = o.restore_jitter_m
+            gain *= float(np.clip((j1 - jit) / (j1 - j0), 0.0, 1.0))
+            if gain <= 0:
+                return pk
     # 山の形は、ならしの広がりの分だけ窓の外も見る
     sig = float(np.nanmedian(w["peak_sigma_s"].to_numpy(float)))
     if not np.isfinite(sig) or sig <= 0:
@@ -600,7 +610,7 @@ def peak_restore(tr: pd.DataFrame, t0: float, t1: float, o: FootworkOptions) -> 
     s = np.nan_to_num(ww["peak_speed"].to_numpy(float))
     k = int(np.argmin(np.abs(t - tk)))
     v = max(pk, restored_peak(t, s, ww[["x", "y"]].to_numpy(float), k, pk, sig,
-                              o.restore_min_ratio, o.restore_min_m, o.restore_slack))
+                              o.restore_min_ratio, min_m, o.restore_slack))
     return pk + gain * (v - pk)
 
 

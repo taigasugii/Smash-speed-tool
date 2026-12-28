@@ -139,6 +139,32 @@ def test_reversal_inside_a_gap_is_a_hit():
     br = track_breaks(_det(np.r_[t1, t2], uv), fps, noise_px=1.0)
     assert [b.kind for b in br] == ["track_start", "track_gap"]
     assert br[1].t == pytest.approx(0.65, abs=0.05)
+    assert not br[1].apex
+
+
+def test_unseen_apex_without_a_click_is_not_a_hit():
+    """頂点の近くでシャトルを見落とすと、上がる所と下りる所で向きが逆に見える。音のある動画で、見えない間に
+    打球音がなく、前後が 1 本の 2 次式に乗るときは打球にしない（音がない動画・見えない間に音があるときは前のまま）。"""
+    fps = 240.0
+    t1 = np.arange(0, 0.3, 1 / fps)
+    t2 = np.arange(0.65, 1.0, 1 / fps)
+    t = np.r_[t1, t2]
+    rng = np.random.default_rng(0)
+    uv = np.c_[600 + 120 * t, 600 - 940 * t + 1000 * t ** 2] + rng.normal(0, 0.5, (len(t), 2))
+    det = _det(t, uv)
+    br = track_breaks(det, fps)
+    assert [b.kind for b in br] == ["track_start", "track_gap"] and br[1].apex
+    clicks = [(0.0, 30.0), (1.2, 30.0)]   # 打った所と、相手が打ち返した所（どちらも見えない間の外）
+    assert [h.method for h in find_hits(det, fps, clicks)] == ["audio+track"]
+    # 見えない間に打球音があれば、前のまま打球にする
+    hs = find_hits(det, fps, clicks + [(0.55, 30.0)])
+    assert len(hs) == 2 and hs[1].method == "audio+track"
+    # 音のない動画は前のまま
+    assert [h.method for h in find_hits(det, fps)] == ["track_start", "track_gap"]
+    # 打ち返した所（横の向きも逆になる）は印を付けない
+    uv2 = np.r_[uv[:len(t1)], np.c_[700 - 300 * (t2 - 0.65), 560 + 200 * (t2 - 0.65)]]
+    br2 = track_breaks(_det(t, uv2), fps)
+    assert br2[-1].kind == "track_gap" and not br2[-1].apex
 
 
 def test_sides_alternate_but_follow_strong_votes():

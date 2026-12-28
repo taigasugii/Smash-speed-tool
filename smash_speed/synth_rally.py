@@ -529,10 +529,12 @@ def observe_rally(rally: SyntheticRally, camera: Camera, fps: float, phys: Physi
 def render_rally_video(rally: SyntheticRally, camera: Camera, cfg: dict[str, Any], phys: PhysicsParams,
                        path: str | Path, fps: float = 120.0, pre_s: float = 0.3, post_s: float = 0.3,
                        radius_px: int = 4, audio_path: str | Path | None = None, audio_rate: int = 48000,
-                       seed: int = 0, speed_of_sound: float | None = 343.0) -> pd.DataFrame:
+                       seed: int = 0, speed_of_sound: float | None = 343.0, subpixel: bool = False) -> pd.DataFrame:
     """白い背景にコートと小さな点（シャトル）が動く、1 ラリー分の合成動画を書き出す（瞬間露光）。
 
     動画の時刻 0 は ``rally.t_start - pre_s``（正解のショットは ``rally.to_shots(pre_s - rally.t_start)``）。
+    ``subpixel`` が真なら、点を 1/16 px 単位の位置に描く（偽は今までどおり整数の画素に丸める。速いコマの動画で
+    ゆっくり飛ぶ所は、丸めると何コマも同じ位置に止まって見え、本物のカメラと違うため）。
     ``audio_path`` を与えると、打つたびにクリック音を入れた WAV も書き出す
     （打点からカメラまでの距離 / 音速だけ遅れる）。
 
@@ -554,7 +556,10 @@ def render_rally_video(rally: SyntheticRally, camera: Camera, cfg: dict[str, Any
     for k in range(n_frames):
         frame = base.copy()
         vis = bool(which[k] >= 0 and 0 <= uv[k, 0] < w and 0 <= uv[k, 1] < h)
-        if vis:
+        if vis and subpixel:
+            cv2.circle(frame, (int(round(uv[k, 0] * 16)), int(round(uv[k, 1] * 16))), radius_px * 16, (30, 30, 30), -1,
+                       cv2.LINE_AA, shift=4)
+        elif vis:
             cv2.circle(frame, (int(round(uv[k, 0])), int(round(uv[k, 1]))), radius_px, (30, 30, 30), -1, cv2.LINE_AA)
         rows.append({"frame": k, "timestamp": t_vid[k], "x_px": uv[k, 0] if vis else np.nan,
                      "y_px": uv[k, 1] if vis else np.nan, "visible": int(vis), "shot_index": int(which[k])})

@@ -6,6 +6,14 @@
 動いているコマの上から 10% の速さ [画面の幅/秒] で決める。手元の実動画 8 本では 0.5〜1.7、合成の練習 4 種類 × カメラ 4 か所では
 いちばん遠い角のカメラで 0.33（30〜240 fps）。240 fps を 8 倍に延ばすと、実動画 1 本で 0.09（4 倍で 0.15）、合成で 0.10〜0.29。4 倍（120 → 30 fps）では
 0.12〜0.57 で、ふつうの動画と重なる。まちがって言わない方を大事にして線を引いたので、8 倍はほぼ見つかり、4 倍は遠くから撮ったものだけ見つかる。
+
+画面の幅で割った速さは、カメラが近いほど速く出る。画面の上の大きさの目安があれば、それで割った速さでも確かめる（S26）：
+- コート合わせがあるとき（ショットの一覧）：コートの中央の打点の高さでの 1 m あたりの画素（``camera_px_per_m``）で割り、[m/s] にする。
+- 人の枠があるとき（基礎打ちの打った側。``drill.sides_for_dir``）：2 人の枠の高さの中央値の平均で割り、[人の高さ/秒] にする。
+  打った側を決めない解析（``drill.detect``）でも、24 コマだけ人を探して、分けていない枠の高さ（``person_height_px``）で割る（S29）。
+コート合わせの縮尺があるときは、縮尺だけで決める（S28）。画面の幅で割った速さは、遠い角のカメラのふつうの動画でも線の近くまで
+下がり（合成の乱数 0〜15 の 1,024 場面のうち 3 つで線を下回った）、縮尺で割った速さの方が、ふつうと 4 倍の間が広い。
+速さの落ち方（0.2 秒後に何倍になるか）も試したが、角のカメラで奥行きの向きに飛ぶと、近づくほど速く写る分と重なって使えなかった。
 """
 
 from __future__ import annotations
@@ -22,6 +30,17 @@ MIN_LEN = 5            # つながりの長さの下限 [コマ]
 MIN_SPREAD = 0.03      # つながりの広がりの下限 [画面の幅]（止まっている物・検出の揺れを外す）
 MAX_STEP = 0.10        # 1 コマにこれより動いたら、別の物へ飛んだとみなして切る [画面の幅]
 BASE_S = 0.03          # 速さを測る間隔 [s]（fps が高い動画で、検出の揺れが速さに出ないように）
+# 大きさの目安で割った速さの線（S26）。上から 10% の速さ（``SLOW_P90`` と同じ）がこれより遅ければ、スローモーションとみなす
+SLOW_MPS = 6.25        # コート合わせの縮尺（``camera_px_per_m``）で割った速さ [m/s]。これがあるときは、これだけで決める（S28）。
+                       # 合成（乱数 0〜15）のふつう 7.0 以上・4 倍 7.5 以下（4 倍を知らせる割合 0.96 → 0.97、8 倍 1.00、ふつうの誤り 3 → 0）、
+                       # 実動画 3 本のふつう 16.5〜17.3・4 倍 4.1〜4.8
+SLOW_HEIGHTS = 2.0     # 人の枠の高さで割った速さ [人の高さ/秒]。合成のふつう 3.0 以上・4 倍 4.8 以下（カメラの向きで重なる。知らせる割合
+                       # 0.68 → 0.77）、実動画の基礎打ち 4 本のふつう 3.3〜4.7・4 倍 0.8〜1.2
+# 打った側を決めないときの人の枠（``person_height_px``。S29）
+PERSON_MIN_SCORE = 0.3     # 枠のスコアの下限（``drill.SideOptions.min_score`` と同じ）
+PERSON_MIN_HEIGHT = 0.04   # 枠の高さの下限（画像の高さに対する割合。``drill.SideOptions.min_height`` と同じ）
+PERSON_MIN_FRAMES = 5      # 枠のあるコマがこれより少なければ決めない
+CENTER_M = (0.0, 0.0, 1.5)    # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]
 
 
 def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
@@ -40,23 +59,83 @@ def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
     return np.concatenate(out) if out else np.empty(0)
 
 
-def slow_motion_warning(det: pd.DataFrame, width: int) -> str | None:
-    """スローモーションらしければ、使う人に出す文を返す。"""
+def camera_px_per_m(camera: Any) -> float:
+    """コート合わせのカメラで、コートの中央の打点の高さでの 1 m あたりの画素 [px/m]。
+
+    コートの長い向きと上向きに 1 m 動いたときの画面の上の長さの 2 乗平均。角・後ろから撮ると長い向きの動きは縮んで写るので、
+    カメラからの距離だけで決めるより、カメラの置き場所による違いが小さい（合成のふつうの動画の最も遅いものが 5.5 → 7.3 m/s）。
+    """
+    c = np.asarray(CENTER_M, float)
+    steps = []
+    for e in ((0.5, 0.0, 0.0), (0.0, 0.0, 0.5)):
+        uv = camera.project(np.array([c - e, c + e]))
+        steps.append(float(np.hypot(*(uv[1] - uv[0]))))
+    return float(np.sqrt(np.mean(np.square(steps))))
+
+
+def person_height_px(people: pd.DataFrame, height: int | None = None, min_score: float = PERSON_MIN_SCORE,
+                     min_height: float = PERSON_MIN_HEIGHT) -> float | None:
+    """どちらの人かを分けていない人の枠（``frame, x0, y0, x1, y1``、あれば ``score``）から、人の枠の高さの目安 [px]（S29）。
+
+    コマごとに高い方から 2 つの枠を取り、2 つあるコマでの 1 番目・2 番目の高さの中央値の平均（2 つあるコマが
+    ``PERSON_MIN_FRAMES`` より少なければ 1 番目だけ）。1 対 1 の練習では 2 人の高さの平均になり、打った側を決めたときの値
+    （``drill.group_people`` の ``median_height_px``）に近い（合成 256 場面の中央値 1.00 倍。手前の人がほとんど写らない場面は奥の人だけになり、低く出る）。
+    ``height`` は画像の高さ（これの ``min_height`` 倍より低い枠は、遠くの人・誤検出として落とす）。
+    """
+    if people is None or len(people) == 0:
+        return None
+    p = people
+    if "score" in p:
+        p = p[p.score >= min_score]
+    h = (p.y1 - p.y0).astype(float)
+    p = p.assign(_h=h)[h >= (min_height * height if height else 1.0)]
+    if p.frame.nunique() < PERSON_MIN_FRAMES:
+        return None
+    p = p.sort_values("_h", ascending=False)
+    rank = p.groupby("frame").cumcount()
+    first, second = p[rank == 0], p[rank == 1]
+    if len(second) < PERSON_MIN_FRAMES:
+        return float(first._h.median())
+    # 2 人とも写っているコマだけで測る（手前の人が画面の外に出たコマでは、奥の人が 1 番目になって低く出る）
+    first = first[first.frame.isin(second.frame)]
+    return float(np.mean([first._h.median(), second._h.median()]))
+
+
+def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person_px: float | None = None) -> bool:
+    """スローモーションらしいか。``px_per_m`` はコート合わせの縮尺 [px/m]、``person_px`` は人の枠の高さ [px]（なければ画面の幅だけで決める）。
+
+    縮尺があるときは縮尺だけで決める（画面の幅の線は、遠くから撮ったふつうの動画をまちがって知らせることがあるため）。
+    """
     v = shuttle_speeds(det, width)
     if len(v) < MIN_STEPS:
-        return None
-    p90 = float(np.percentile(v, 90))
-    if p90 >= SLOW_P90:
+        return False
+    p90 = float(np.percentile(v, 90)) * width            # [px/s]
+    if px_per_m is not None and px_per_m > 0:
+        return p90 / px_per_m < SLOW_MPS
+    return p90 < SLOW_P90 * width or (person_px is not None and person_px > 0 and p90 / person_px < SLOW_HEIGHTS)
+
+
+def slow_motion_warning(det: pd.DataFrame, width: int, px_per_m: float | None = None,
+                        person_px: float | None = None) -> str | None:
+    """スローモーションらしければ、使う人に出す文を返す。"""
+    if not is_slow(det, width, px_per_m, person_px):
         return None
     return ("シャトルの動きがとても遅いので、スローモーションの動画かもしれません。そうなら、速さは実際より遅く、打つ間隔は長く出ます。"
             "撮影したときの 1 秒のコマ数（240 など）を、ホームの「スロー動画の場合」（コマンドでは --capture-fps）に入れて、解析し直してください。")
 
 
-def warn_if_slow(det: pd.DataFrame, meta: Any, progress: Callable[[str], None] = print) -> None:
+def warn_if_slow(det: pd.DataFrame, meta: Any, progress: Callable[[str], None] = print,
+                 px_per_m: float | None = None) -> None:
     """撮影の fps が指定されていない動画なら確かめ、らしければ ``[注意]`` を出して ``meta.warnings`` に足す。"""
     if abs(meta.time_scale - 1.0) > 0.01:
         return
-    w = slow_motion_warning(det, meta.width)
-    if w and w not in meta.warnings:
-        meta.warnings.append(w)
-        progress(f"[注意] {w}")
+    add_warning(slow_motion_warning(det, meta.width, px_per_m), meta.warnings, progress)
+
+
+def add_warning(w: str | None, warnings: list[str], progress: Callable[[str], None] = print) -> bool:
+    """``w`` がまだなければ ``warnings`` に足して ``[注意]`` を出す。足したら True。"""
+    if not w or w in warnings:
+        return False
+    warnings.append(w)
+    progress(f"[注意] {w}")
+    return True
