@@ -106,6 +106,34 @@ def test_refine_hit_times_skips_discarded_fits(rally_fit, cam):
     assert all(out[i] == moved[i] for i in range(len(fits)) if i not in (k, k + 1))
 
 
+def test_refine_hit_times_reaches_across_an_unseen_gap(rally_fit, cam):
+    """シャトルの見えない切れ目の中の打球は、±0.03 秒より遠い交わる時刻まで直す。見えている所の打球は ±0.03 秒まで（S30）。"""
+    import dataclasses
+
+    from smash_speed.shot_fit import cut_observations
+
+    rally, _, fits = rally_fit
+    k = next(i for i, s in enumerate(rally.segments[1:], 1) if s.speed0 > 20)
+    t_true = rally.segments[k].t_hit
+    # 軌道から出した時刻が 45 ms 早い（切れ目の打球 ``track_gap`` は前後の 2 次式が近づく所なので、数十 ms ずれる）
+    early = [dataclasses.replace(sf, t_hit=sf.t_hit - 0.045) if i == k else sf for i, sf in enumerate(fits)]
+    seen = refine_hit_times(early, cam, PHYS)
+    assert abs(seen[k] - early[k].t_hit) <= 0.03 + 1e-6          # 見えている所では大きく動かさない
+    # 打った前 0.15 秒・後 0.1 秒にシャトルが見えない
+    prev, cur = early[k - 1], early[k]
+    gap = list(early)
+    gap[k - 1] = dataclasses.replace(prev, obs=cut_observations(prev.obs, -np.inf, t_true - 0.15))
+    gap[k] = dataclasses.replace(cur, obs=cut_observations(cur.obs, t_true + 0.1, np.inf))
+    # 短い切れ目（30 fps で 1〜2 コマ）では広げない
+    short = list(early)
+    short[k - 1] = dataclasses.replace(prev, obs=cut_observations(prev.obs, -np.inf, t_true - 0.06))
+    short[k] = dataclasses.replace(cur, obs=cut_observations(cur.obs, t_true + 0.03, np.inf))
+    assert abs(refine_hit_times(short, cam, PHYS)[k] - early[k].t_hit) <= 0.03 + 1e-6
+    assert abs(refine_hit_times(gap, cam, PHYS)[k] - t_true) < 0.003
+    old = refine_hit_times(gap, cam, PHYS, gap_shift_s=0.0)[k]   # 前の形：±0.03 秒まで
+    assert abs(old - early[k].t_hit) <= 0.03 + 1e-6 and abs(old - t_true) > 0.01
+
+
 def test_audio_hit_times_subtract_the_sound_delay(rally_fit, cam):
     """打球音の時刻から、打点からカメラまでの音の遅れを引いた時刻にする。交わる時刻と近ければそのまま。"""
     rally, _, fits = rally_fit

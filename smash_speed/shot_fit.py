@@ -611,13 +611,18 @@ def crossing_time(prev: FitResult, nxt: FitResult, camera: Camera, phys: Physics
 
 
 def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, max_shift_s: float = 0.03,
-                     max_gap_px: float = 6.0, max_rms_px: float = np.inf) -> list[float]:
+                     max_gap_px: float = 6.0, max_rms_px: float = np.inf, gap_shift_s: float = 0.1,
+                     min_unseen_s: float = 0.2) -> list[float]:
     """打点の時刻を、前のショットと次のショットの軌道が画像上で交わる時刻に直す。
 
     初速は打点の時刻の速さなので、速いショットは時刻の数 ms のずれが大きく効く。
     交わる所が ``max_gap_px``（と当てはめのずれ）より離れていたら直さない。
     どちらかの当てはめのずれが ``max_rms_px``（失敗として捨てる境目）を超えていても直さない
     （別の物の検出が混ざった軌道に引きずられて、打った時刻が 20〜60 ms 動き、初速が大きく変わっていた。ROADMAP v2 の I2）。
+    打点がシャトルの見えない切れ目（前後の観測の間が ``min_unseen_s`` より長い。30 fps で 1〜2 コマ抜けただけの所は
+    足元からの時刻 ``foot_hit_times`` と押し合うので含めない）の中なら、切れ目の中で
+    ``gap_shift_s`` まで動かす（切れ目からの打球の時刻は、前後の 2 次式が近づく所なので数十 ms ずれる。
+    ±``max_shift_s`` では届く所で 2 つの軌道がまだ離れていて直さず、スマッシュが 143 → 133 km/h になっていた。S30）。
     """
     out = [sf.t_hit for sf in fits]
     for i in range(1, len(fits)):
@@ -626,7 +631,12 @@ def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, m
             continue
         if not (prev.fit.rms_px <= max_rms_px and sf.fit.rms_px <= max_rms_px):
             continue
-        lo, hi = sf.t_hit - max_shift_s, sf.t_hit + max_shift_s
+        shift = max_shift_s
+        if (prev.obs is not None and len(prev.obs.t) and sf.obs is not None and len(sf.obs.t)
+                and float(sf.obs.t[0]) - float(prev.obs.t[-1]) > max(min_unseen_s, 2 * max_shift_s)
+                and float(prev.obs.t[-1]) < sf.t_hit < float(sf.obs.t[0])):
+            shift = max(max_shift_s, gap_shift_s)
+        lo, hi = sf.t_hit - shift, sf.t_hit + shift
         if prev.obs is not None and len(prev.obs.t):
             lo = max(lo, float(prev.obs.t[-1]) - 0.02)
         if sf.obs is not None and len(sf.obs.t):
