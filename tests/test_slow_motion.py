@@ -8,7 +8,8 @@ import pytest
 
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
-from smash_speed.slow_motion import SLOW_P90, camera_px_per_m, shuttle_speeds, slow_motion_warning, warn_if_slow
+from smash_speed.slow_motion import (SLOW_P90, camera_px_per_m, person_height_px, shuttle_speeds, slow_motion_warning,
+                                     warn_if_slow)
 from smash_speed.synth_drill import DrillOptions, make_drill_scene, observe_drill
 from smash_speed.synth_rally import named_rally_camera
 
@@ -112,3 +113,64 @@ def test_court_scale_is_smaller_from_farther_and_foreshortened_views():
     cfg = load_config()
     s = {n: camera_px_per_m(named_rally_camera(n, cfg)) for n in ("oblique", "side", "corner")}
     assert s["oblique"] > s["side"] > s["corner"] > 0
+
+
+def _boxes(frames, h, x0=100.0, score=0.9):
+    return pd.DataFrame({"frame": frames, "x0": x0, "x1": x0 + h / 3, "y0": 900.0 - h, "y1": 900.0, "score": score})
+
+
+def test_person_height_uses_frames_with_both_people():
+    # 手前の人（600 px）は半分のコマで画面の外。外のコマで奥の人（200 px）を 1 番目に数えると低く出る（S29）
+    people = pd.concat([_boxes(np.arange(0, 100, 2), 600.0), _boxes(np.arange(100), 200.0, x0=1500.0),
+                        _boxes(np.arange(100), 500.0, score=0.1),                  # スコアの低い枠
+                        _boxes(np.arange(100), 30.0, x0=1800.0)])                  # 遠くの小さな人（画像の高さの 4% 未満）
+    assert person_height_px(people, 1080) == pytest.approx(400.0)
+    assert person_height_px(_boxes(np.arange(100), 200.0), 1080) == pytest.approx(200.0)     # 1 人だけ
+    assert person_height_px(_boxes(np.arange(3), 200.0), 1080) is None                         # コマが少ない
+    assert person_height_px(pd.DataFrame(columns=["frame", "x0", "y0", "x1", "y1"]), 1080) is None
+
+
+def test_people_size_without_sides_notices_a_close_slowed_video(oblique):
+    # 近くから撮ったプッシュの 4 倍は画面の幅では見逃すが、どちらの人かを分けない人の枠の高さで割ると知らせる。ふつうは知らせない
+    cfg = load_config()
+    o = DrillOptions(n_streaks=3, streak_hits=(5, 7), pause_s=(2.0, 3.0))
+    ob = observe_drill(make_drill_scene(np.random.default_rng([1, 11, 1]), PhysicsParams.from_config(cfg), "push_receive", o),
+                       oblique, 240.0, np.random.default_rng([1, 12, 1]), o)
+    det = ob.det
+    det = det[(det.visible > 0) & (det.source == "shuttle")].drop_duplicates("frame")
+    raw = ob.players.drop(columns=["side"])
+    frames = np.unique(raw.frame)
+    h = person_height_px(raw[raw.frame.isin(frames[np.linspace(0, len(frames) - 1, 24).astype(int)])], oblique.height)
+    assert h is not None
+    w = oblique.width
+    assert slow_motion_warning(_slowed(det, 4), w) is None
+    assert "スローモーション" in slow_motion_warning(_slowed(det, 4), w, person_px=h)
+    for d in (det, _every(det, 4), _every(det, 8)):
+        assert slow_motion_warning(d, w, person_px=h) is None
+
+
+def test_drill_detect_checks_people_only_when_it_can_matter(monkeypatch, scenes):
+    from smash_speed import drill
+
+    dets, w = scenes
+    calls = []
+
+    def fake(meta, start_s=None, end_s=None, n=drill.SLOW_PEOPLE_FRAMES):
+        calls.append(n)
+        return _boxes(np.arange(30), 0.8 * meta.height)          # 画面の高さの 8 割の人
+
+    monkeypatch.setattr(drill, "sample_video_people", fake)
+    meta = SimpleNamespace(width=w, height=1080, warnings=[])
+    slow = _slowed(dets["smash"], 4)
+    assert drill.check_slow_with_people(slow, meta, progress=lambda m: None)
+    assert drill.check_slow_with_people(slow, meta, progress=lambda m: None) is False   # 2 回は足さない
+    assert len(meta.warnings) == 1 and len(calls) == 2
+    meta = SimpleNamespace(width=w, height=1080, warnings=[])
+    assert not drill.check_slow_with_people(dets["smash"], meta, progress=lambda m: None) and not meta.warnings
+    # 画面の幅で知らせるときと、画面いっぱいの人で割っても速すぎるときは、人を探さない
+    n = len(calls)
+    assert drill.check_slow_with_people(_slowed(dets["drive"], 8), SimpleNamespace(width=w, height=1080, warnings=[]),
+                                        progress=lambda m: None)
+    assert not drill.check_slow_with_people(dets["drive"], SimpleNamespace(width=w, height=100, warnings=[]),
+                                            progress=lambda m: None)
+    assert len(calls) == n

@@ -108,6 +108,22 @@ def test_sides_for_dir_notices_slow_motion_from_the_people_size(tmp_path):
     assert sum(s.startswith("[注意]") for s in said) == 1
 
 
+def test_sides_for_dir_checks_slow_motion_even_when_sides_are_not_decided(tmp_path):
+    # シャトルの近くに誰もいない（打った人が 2 人とも画面の外・人として出ない）と打った側は決まらないが、
+    # 写っている人の枠の高さ（300 px）で割った速さで確かめる（S29。画面の幅では 0.27 倍/秒で知らせない）
+    det, _, hits, _ = _scene(interval=2.0, bystander=False)
+    people = pd.DataFrame([(f, t, 1820, 400, 1900, 700, 0.9) for f, t in zip(det.frame, det.timestamp)],
+                          columns=["frame", "t", "x0", "y0", "x1", "y1", "score"])
+    det.to_csv(tmp_path / DETECTIONS_FILE, index=False)
+    people.to_csv(tmp_path / DRILL_PEOPLE_FILE, index=False)
+    hits_table(hits).to_csv(tmp_path / HITS_FILE, index=False)
+    (tmp_path / DETECT_INFO_FILE).write_text(json.dumps({"frame_size": [W, H], "video_warnings": []}), encoding="utf-8")
+    info = sides_for_dir(tmp_path, progress=lambda s: None)
+    assert info.get("split") is None
+    warns = json.loads((tmp_path / DETECT_INFO_FILE).read_text(encoding="utf-8"))["video_warnings"]
+    assert len(warns) == 1 and "スローモーション" in warns[0]
+
+
 @pytest.fixture(scope="module")
 def bench():
     small = DrillOptions(n_streaks=2, streak_hits=(4, 10), pause_s=(3.0, 5.0))

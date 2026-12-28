@@ -321,6 +321,8 @@ class DrillDetectOptions:
     tracknet_threshold: float = TRACKNET_THRESHOLD
     tracknet_fallback: bool = False
     roi: list[float] | None = None
+    # 人を何コマか探して、印のないスローモーションを人の大きさでも確かめる（S29。あとで打った側を決めるときは、そこで確かめるので要らない）
+    people_check: bool = True
 
 
 def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str], None] = print) -> dict[str, Any]:
@@ -378,6 +380,9 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
                             + ([TRY_BASELINE_HINT] if tracknet is not None else []))
     progress(f"[進行] シャトルらしい軌道 {int(tab.selected.sum())} / {len(tab)} 本、見えたコマ {n_vis} / {len(det)}")
     lap("shuttle_tracks")
+    if o.people_check and abs(meta.time_scale - 1.0) <= 0.01:
+        check_slow_with_people(det, meta, o.start_s, o.end_s, progress)
+        lap("slow_check")
 
     hits = drill_hits(det, meta.capture_fps, onsets, (meta.width, meta.height))
     hits_table(hits).to_csv(out / HITS_FILE, index=False)
@@ -392,6 +397,69 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     (out / DETECT_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     progress(f"[進行] 打球 {len(hits)} 本（1 分あたり {info['hits_per_min']}）")
     return info
+
+
+SLOW_PEOPLE_FRAMES = 24    # 印のないスローモーションを確かめるために人を探すコマの数（合成で 24・48 と全コマは同じ割合。実動画 4K 1 本で 7〜12 秒）
+
+
+def check_slow_with_people(det: pd.DataFrame, meta: Any, start_s: float | None = None, end_s: float | None = None,
+                           progress: Callable[[str], None] = print) -> bool:
+    """打った側を決めない解析で、印のないスローモーションを、1 コマ 1 点に絞った検出と、何コマかで探した人の枠の高さで確かめる（S29）。
+
+    知らせたら ``meta.warnings`` に足して True。画面いっぱいの人で割っても速すぎるときは、人を探さない。
+    """
+    from smash_speed.slow_motion import SLOW_HEIGHTS, MIN_STEPS, person_height_px, shuttle_speeds
+
+    if add_warning(slow_motion_warning(det, meta.width), meta.warnings, progress):
+        return True
+    v = shuttle_speeds(det, meta.width)
+    if len(v) < MIN_STEPS or float(np.percentile(v, 90)) * meta.width >= SLOW_HEIGHTS * meta.height:
+        return False
+    people = sample_video_people(meta, start_s, end_s)
+    h = person_height_px(people, meta.height) if people is not None else None
+    return h is not None and add_warning(slow_motion_warning(det, meta.width, person_px=h), meta.warnings, progress)
+
+
+def sample_video_people(meta: Any, start_s: float | None = None, end_s: float | None = None,
+                        n: int = SLOW_PEOPLE_FRAMES) -> pd.DataFrame | None:
+    """動画から間を空けて ``n`` コマ取り、人の枠を探す（``players.detect_people`` の形）。
+
+    人を探すモデルがこの PC にない・動かせないときは None（確かめるためだけに、モデルを落とすことはしない）。
+    """
+    import cv2
+
+    from smash_speed.players import PersonDetector, PlayerOptions, detect_people, model_path
+    from smash_speed.video_io import seek_read
+
+    po = PlayerOptions()
+    path = model_path(po.model)
+    if not path.exists():
+        return None
+    ts = np.asarray(meta.timestamps, float)
+    idx = np.flatnonzero((ts >= (start_s or 0.0)) & (ts <= (np.inf if end_s is None else end_s)))
+    if len(idx) == 0:
+        return None
+    pick = np.unique(idx[np.linspace(0, len(idx) - 1, min(n, len(idx))).round().astype(int)])
+    scale = min(1.0, po.process_width / meta.width)
+    size = (int(round(meta.width * scale)), int(round(meta.height * scale)))
+    try:
+        detector = PersonDetector(path, po.min_score, po.nms_iou)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
+    cap = cv2.VideoCapture(str(meta.path))
+
+    def frames():
+        for i in pick:
+            img = seek_read(cap, meta, int(i))
+            if img is not None:
+                yield int(i), float(ts[i]), (cv2.resize(img, size, interpolation=cv2.INTER_AREA) if scale < 1.0 else img)
+
+    try:
+        return detect_people(frames(), detector, scale)
+    except (cv2.error, OSError, RuntimeError, ValueError):
+        return None
+    finally:
+        cap.release()
 
 
 # =============================================================================
@@ -712,6 +780,12 @@ def sides_for_dir(out_dir: Path, o: SideOptions | None = None, progress: Callabl
     (out / SIDES_INFO_FILE).write_text(json.dumps(s_info, ensure_ascii=False, indent=2), encoding="utf-8")
     # 印のないスローモーションを、人の枠の高さで割った速さでも確かめる（S26。カメラが近いと、画面の幅で割った速さだけでは分からない）
     heights = [float(h) for h in (s_info.get("median_height_px") or {}).values() if h]
+    if not heights:
+        # 打った側を決められなかったときも、分けていない人の枠で確かめる（S29）
+        from smash_speed.slow_motion import person_height_px
+
+        h = person_height_px(people, int(size[1]))
+        heights = [h] if h else []
     if info and heights:
         w = slow_motion_warning(det, int(size[0]), person_px=float(np.mean(heights)))
         if add_warning(w, info.setdefault("video_warnings", []), progress):
@@ -1709,7 +1783,7 @@ def main(argv: list[str] | None = None) -> None:
     if not a.sides_only:
         tracknet, fallback = choose_tracknet(a.tracknet, a.detections, a.baseline_detector, cfg)
         info = detect(DrillDetectOptions(a.video, out, a.capture_fps, a.start, a.end, a.audio, not a.no_audio,
-                                         tracknet, a.detections, a.tracknet_threshold, fallback), cfg)
+                                         tracknet, a.detections, a.tracknet_threshold, fallback, people_check=not a.people), cfg)
         print(f"打球 {info['n_hits']} 本（1 分あたり {info['hits_per_min']}）、{info['elapsed_s']:.0f} 秒")
     if a.people or a.sides_only:
         if a.people or not (out / DRILL_PEOPLE_FILE).exists():

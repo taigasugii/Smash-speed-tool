@@ -10,6 +10,7 @@
 画面の幅で割った速さは、カメラが近いほど速く出る。画面の上の大きさの目安があれば、それで割った速さでも確かめる（S26）：
 - コート合わせがあるとき（ショットの一覧）：コートの中央の打点の高さでの 1 m あたりの画素（``camera_px_per_m``）で割り、[m/s] にする。
 - 人の枠があるとき（基礎打ちの打った側。``drill.sides_for_dir``）：2 人の枠の高さの中央値の平均で割り、[人の高さ/秒] にする。
+  打った側を決めない解析（``drill.detect``）でも、24 コマだけ人を探して、分けていない枠の高さ（``person_height_px``）で割る（S29）。
 コート合わせの縮尺があるときは、縮尺だけで決める（S28）。画面の幅で割った速さは、遠い角のカメラのふつうの動画でも線の近くまで
 下がり（合成の乱数 0〜15 の 1,024 場面のうち 3 つで線を下回った）、縮尺で割った速さの方が、ふつうと 4 倍の間が広い。
 速さの落ち方（0.2 秒後に何倍になるか）も試したが、角のカメラで奥行きの向きに飛ぶと、近づくほど速く写る分と重なって使えなかった。
@@ -35,7 +36,11 @@ SLOW_MPS = 6.25        # コート合わせの縮尺（``camera_px_per_m``）で
                        # 実動画 3 本のふつう 16.5〜17.3・4 倍 4.1〜4.8
 SLOW_HEIGHTS = 2.0     # 人の枠の高さで割った速さ [人の高さ/秒]。合成のふつう 3.0 以上・4 倍 4.8 以下（カメラの向きで重なる。知らせる割合
                        # 0.68 → 0.77）、実動画の基礎打ち 4 本のふつう 3.3〜4.7・4 倍 0.8〜1.2
-CENTER_M = (0.0, 0.0, 1.5)     # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]
+# 打った側を決めないときの人の枠（``person_height_px``。S29）
+PERSON_MIN_SCORE = 0.3     # 枠のスコアの下限（``drill.SideOptions.min_score`` と同じ）
+PERSON_MIN_HEIGHT = 0.04   # 枠の高さの下限（画像の高さに対する割合。``drill.SideOptions.min_height`` と同じ）
+PERSON_MIN_FRAMES = 5      # 枠のあるコマがこれより少なければ決めない
+CENTER_M = (0.0, 0.0, 1.5)    # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]
 
 
 def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
@@ -66,6 +71,34 @@ def camera_px_per_m(camera: Any) -> float:
         uv = camera.project(np.array([c - e, c + e]))
         steps.append(float(np.hypot(*(uv[1] - uv[0]))))
     return float(np.sqrt(np.mean(np.square(steps))))
+
+
+def person_height_px(people: pd.DataFrame, height: int | None = None, min_score: float = PERSON_MIN_SCORE,
+                     min_height: float = PERSON_MIN_HEIGHT) -> float | None:
+    """どちらの人かを分けていない人の枠（``frame, x0, y0, x1, y1``、あれば ``score``）から、人の枠の高さの目安 [px]（S29）。
+
+    コマごとに高い方から 2 つの枠を取り、2 つあるコマでの 1 番目・2 番目の高さの中央値の平均（2 つあるコマが
+    ``PERSON_MIN_FRAMES`` より少なければ 1 番目だけ）。1 対 1 の練習では 2 人の高さの平均になり、打った側を決めたときの値
+    （``drill.group_people`` の ``median_height_px``）に近い（合成 256 場面の中央値 1.00 倍。手前の人がほとんど写らない場面は奥の人だけになり、低く出る）。
+    ``height`` は画像の高さ（これの ``min_height`` 倍より低い枠は、遠くの人・誤検出として落とす）。
+    """
+    if people is None or len(people) == 0:
+        return None
+    p = people
+    if "score" in p:
+        p = p[p.score >= min_score]
+    h = (p.y1 - p.y0).astype(float)
+    p = p.assign(_h=h)[h >= (min_height * height if height else 1.0)]
+    if p.frame.nunique() < PERSON_MIN_FRAMES:
+        return None
+    p = p.sort_values("_h", ascending=False)
+    rank = p.groupby("frame").cumcount()
+    first, second = p[rank == 0], p[rank == 1]
+    if len(second) < PERSON_MIN_FRAMES:
+        return float(first._h.median())
+    # 2 人とも写っているコマだけで測る（手前の人が画面の外に出たコマでは、奥の人が 1 番目になって低く出る）
+    first = first[first.frame.isin(second.frame)]
+    return float(np.mean([first._h.median(), second._h.median()]))
 
 
 def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person_px: float | None = None) -> bool:
