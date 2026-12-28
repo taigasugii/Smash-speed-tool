@@ -8,7 +8,8 @@ import pytest
 
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
-from smash_speed.slow_motion import (SLOW_P90, camera_px_per_m, person_height_px, shuttle_speeds, slow_motion_warning,
+from smash_speed.slow_motion import (GRAVITY_NORMAL, GRAVITY_SLOW, SLOW_P90, apex_accels, apex_gravity, camera_px_per_m,
+                                     person_height_px, shuttle_speeds, slow_motion_warning,
                                      warn_if_slow)
 from smash_speed.synth_drill import DrillOptions, make_drill_scene, observe_drill
 from smash_speed.synth_rally import named_rally_camera
@@ -109,6 +110,61 @@ def test_court_scale_alone_decides_for_a_far_corner_camera():
     assert "スローモーション" in slow_motion_warning(_slowed(normal, 4), cam.width, px_per_m=s)   # 4 倍（120 → 30 fps）は知らせる
 
 
+def test_apex_accels_measure_gravity_of_a_lob():
+    # 頂点のある放物線（下向き 1,000 px/s²、揺れ 1 px）を 120 fps で見る。4 倍に延ばすと 1/16 だが、揺れの分が残って 1/16 までは下がらない
+    rng = np.random.default_rng(3)
+    parts = []
+    for k in range(6):
+        t = np.arange(0, 1.2, 1 / 120)
+        parts.append(pd.DataFrame({"frame": 1000 * k + np.arange(len(t)), "timestamp": 10.0 * k + t, "visible": 1,
+                                   "x_px": 300 + 400 * t + rng.normal(0, 1, len(t)),
+                                   "y_px": 800 - 600 * t + 500 * t ** 2 + rng.normal(0, 1, len(t))}))
+    det = pd.concat(parts, ignore_index=True)
+    a = apex_accels(det, 1920)
+    assert len(a) >= 6 and np.median(a) == pytest.approx(1000.0, rel=0.05)
+    assert 1000.0 / 16 <= np.median(apex_accels(_slowed(det, 4), 1920)) < 1000.0 / 5
+    # 打ち返した所（まっすぐ来てまっすぐ戻る）は頂点に数えない
+    t = np.arange(0, 1.2, 1 / 120)
+    v = pd.DataFrame({"frame": np.arange(len(t)), "timestamp": t, "visible": 1, "x_px": 300 + 400 * t,
+                      "y_px": 300 + 500 * np.abs(t - 0.6) + rng.normal(0, 1, len(t))})
+    assert len(apex_accels(v, 1920)) == 0
+    assert apex_gravity(det, 1920, 200.0) == pytest.approx(5.0, rel=0.05)
+    assert apex_gravity(det.iloc[:150], 1920, 200.0) is None                    # 頂点が少ない
+    assert len(apex_accels(pd.concat([det, det]), 1920)) == 0                    # 1 コマに 2 点ある検出では測らない
+
+
+def test_gravity_stops_the_width_line_for_a_far_corner_camera():
+    # 遠い角のカメラのふつうのプッシュ（120 fps）は、画面の幅の線ではまちがって知らせるが、頂点の加速度は人の高さの 5 倍以上ある（S32）
+    cfg = load_config()
+    cam = named_rally_camera("corner", cfg)
+    o = DrillOptions(n_streaks=3, streak_hits=(5, 7), pause_s=(2.0, 3.0))
+    ob = observe_drill(make_drill_scene(np.random.default_rng([1, 11, 8]), PhysicsParams.from_config(cfg), "push_receive", o),
+                       cam, 240.0, np.random.default_rng([1, 12, 8]), o)
+    det = ob.det
+    det = det[(det.visible > 0) & (det.source == "shuttle")].drop_duplicates("frame")
+    raw = ob.players.drop(columns=["side"])
+    frames = np.unique(raw.frame)
+    h = person_height_px(raw[raw.frame.isin(frames[np.linspace(0, len(frames) - 1, 24).astype(int)])], cam.height)
+    normal = _every(det, 2)                                      # 120 fps
+    assert slow_motion_warning(normal, cam.width) is not None
+    assert apex_gravity(normal, cam.width, h) >= GRAVITY_NORMAL
+    assert slow_motion_warning(normal, cam.width, person_px=h) is None
+    for d in (_slowed(normal, 4), _slowed(det, 4), _slowed(det, 8)):         # 4 倍（120 → 30・240 → 60 fps）・8 倍は知らせる
+        assert apex_gravity(d, cam.width, h) < GRAVITY_SLOW
+        assert "スローモーション" in slow_motion_warning(d, cam.width, person_px=h)
+
+
+def test_drill_detect_uses_the_width_line_alone_when_no_people_are_found(monkeypatch, scenes):
+    from smash_speed import drill
+
+    dets, w = scenes
+    monkeypatch.setattr(drill, "sample_video_people", lambda *a, **k: None)
+    meta = SimpleNamespace(width=w, height=1080, warnings=[])
+    assert drill.check_slow_with_people(_slowed(dets["drive"], 8), meta, progress=lambda m: None) and meta.warnings
+    meta = SimpleNamespace(width=w, height=1080, warnings=[])
+    assert not drill.check_slow_with_people(_slowed(dets["smash"], 4), meta, progress=lambda m: None) and not meta.warnings
+
+
 def test_court_scale_is_smaller_from_farther_and_foreshortened_views():
     cfg = load_config()
     s = {n: camera_px_per_m(named_rally_camera(n, cfg)) for n in ("oblique", "side", "corner")}
@@ -167,10 +223,11 @@ def test_drill_detect_checks_people_only_when_it_can_matter(monkeypatch, scenes)
     assert len(meta.warnings) == 1 and len(calls) == 2
     meta = SimpleNamespace(width=w, height=1080, warnings=[])
     assert not drill.check_slow_with_people(dets["smash"], meta, progress=lambda m: None) and not meta.warnings
-    # 画面の幅で知らせるときと、画面いっぱいの人で割っても速すぎるときは、人を探さない
+    # 画面の幅で知らせるときも人を探して確かめる（S32）。画面いっぱいの人で割っても遅いと言えないときは、人を探さない
     n = len(calls)
     assert drill.check_slow_with_people(_slowed(dets["drive"], 8), SimpleNamespace(width=w, height=1080, warnings=[]),
                                         progress=lambda m: None)
+    assert len(calls) == n + 1
     assert not drill.check_slow_with_people(dets["drive"], SimpleNamespace(width=w, height=100, warnings=[]),
                                             progress=lambda m: None)
-    assert len(calls) == n
+    assert len(calls) == n + 1

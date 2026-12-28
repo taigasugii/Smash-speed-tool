@@ -29,7 +29,7 @@ from smash_speed.session_change import drill_change_words, drill_changes, streak
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, TRY_BASELINE_HINT, ShotListOptions, TrackFilter,
                                    choose_tracknet, detect_all, hit_onsets, load_detections, one_per_frame,
                                    recorded_at, select_tracks, tracknet_detections, tracknet_hint)
-from smash_speed.slow_motion import add_warning, slow_motion_warning, warn_if_slow
+from smash_speed.slow_motion import add_warning, slow_motion_warning
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import check_video, probe
 
@@ -362,8 +362,9 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
             tracknet = None
     hint = None
     if det_path is not None:
+        # 印のないスローモーションは、1 コマ 1 点に絞った後に人の大きさと合わせて確かめる（``check_slow_with_people``、
+        # 打った側を決めるときは ``sides_for_dir``）。ここで画面の幅だけで知らせると、後で取り消せない（S32）
         det = load_detections(det_path, meta, o.start_s, o.end_s)
-        warn_if_slow(det, meta, progress)
     else:
         # 既定のモデルのファイルはあるのに、この PC で動かせないとき（torch も .onnx もない）は、書き出し方を出す（K1）
         hint = tracknet_hint(cfg)
@@ -406,18 +407,19 @@ def check_slow_with_people(det: pd.DataFrame, meta: Any, start_s: float | None =
                            progress: Callable[[str], None] = print) -> bool:
     """打った側を決めない解析で、印のないスローモーションを、1 コマ 1 点に絞った検出と、何コマかで探した人の枠の高さで確かめる（S29）。
 
-    知らせたら ``meta.warnings`` に足して True。画面いっぱいの人で割っても速すぎるときは、人を探さない。
+    知らせたら ``meta.warnings`` に足して True。画面いっぱいの人で割っても遅いと言えないときは、人を探さない。
+    画面の幅で割った速さだけで遅く見えるときも人を探し、人の大きさで決める（遠くから撮ったふつうの動画を知らせないため。S32）。
+    人が見つからないときは、画面の幅だけで決める。
     """
-    from smash_speed.slow_motion import SLOW_HEIGHTS, MIN_STEPS, person_height_px, shuttle_speeds
+    from smash_speed.slow_motion import is_slow, person_height_px
 
-    if add_warning(slow_motion_warning(det, meta.width), meta.warnings, progress):
-        return True
-    v = shuttle_speeds(det, meta.width)
-    if len(v) < MIN_STEPS or float(np.percentile(v, 90)) * meta.width >= SLOW_HEIGHTS * meta.height:
+    width_only = slow_motion_warning(det, meta.width)
+    if not width_only and not is_slow(det, meta.width, person_px=meta.height):
         return False
     people = sample_video_people(meta, start_s, end_s)
     h = person_height_px(people, meta.height) if people is not None else None
-    return h is not None and add_warning(slow_motion_warning(det, meta.width, person_px=h), meta.warnings, progress)
+    w = width_only if h is None else slow_motion_warning(det, meta.width, person_px=h)
+    return add_warning(w, meta.warnings, progress)
 
 
 def sample_video_people(meta: Any, start_s: float | None = None, end_s: float | None = None,
@@ -786,8 +788,9 @@ def sides_for_dir(out_dir: Path, o: SideOptions | None = None, progress: Callabl
 
         h = person_height_px(people, int(size[1]))
         heights = [h] if h else []
-    if info and heights:
-        w = slow_motion_warning(det, int(size[0]), person_px=float(np.mean(heights)))
+    if info:
+        # 人が見つからなかったときは、画面の幅だけで決める（S32。検出のときには画面の幅だけでは知らせない）
+        w = slow_motion_warning(det, int(size[0]), person_px=float(np.mean(heights)) if heights else None)
         if add_warning(w, info.setdefault("video_warnings", []), progress):
             (out / DETECT_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     progress(f"[進行] 打った側 {s_info['n_sided']} / {s_info['n_hits']} 本（分け方 {s_info.get('split')}、"

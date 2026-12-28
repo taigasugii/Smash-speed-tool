@@ -14,6 +14,11 @@
 コート合わせの縮尺があるときは、縮尺だけで決める（S28）。画面の幅で割った速さは、遠い角のカメラのふつうの動画でも線の近くまで
 下がり（合成の乱数 0〜15 の 1,024 場面のうち 3 つで線を下回った）、縮尺で割った速さの方が、ふつうと 4 倍の間が広い。
 速さの落ち方（0.2 秒後に何倍になるか）も試したが、角のカメラで奥行きの向きに飛ぶと、近づくほど速く写る分と重なって使えなかった。
+
+人の枠があるときは、先に頂点の近くのシャトルの下向きの加速度（重さの分。``apex_gravity``）を人の高さで割って決める（S32）。
+速さは 4 倍に延ばすと 1/4 だが、加速度は 1/16 になり、カメラの向き（奥行きの向きの縮み）にもよらない（頂点では縦に曲がる）。
+画面の幅の線は、遠い角のカメラのプッシュのふつうの動画（合成 1,024 場面のうち 3 つ）を 4 倍と言っていたが、その 3 つの加速度は 5.4〜5.9 人の高さ/秒²。
+頂点が少ない（5 つ未満）・加速度がふつうとスローモーションの間（2.5〜4.0）のときは、前からの速さの線で決める。
 """
 
 from __future__ import annotations
@@ -41,6 +46,14 @@ PERSON_MIN_SCORE = 0.3     # 枠のスコアの下限（``drill.SideOptions.min_
 PERSON_MIN_HEIGHT = 0.04   # 枠の高さの下限（画像の高さに対する割合。``drill.SideOptions.min_height`` と同じ）
 PERSON_MIN_FRAMES = 5      # 枠のあるコマがこれより少なければ決めない
 CENTER_M = (0.0, 0.0, 1.5)    # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]
+# 頂点の近くの下向きの加速度（重さの分。``apex_accels``。S32）。ふつうの動画ではほぼ g で、人の高さ（1.7〜1.8 m）で割ると 約 5.5〜5.8 /秒²、
+# 4 倍に延ばすと 1/16 になる（速さは 1/4）。合成（乱数 0〜15、窓 0.3 秒、頂点 5 つ以上）のふつう 3.5 以上（中央値 5.9）・4 倍と 8 倍 3.0 以下（中央値 1.2。検出の揺れの分）
+APEX_WIN_S = 0.3       # 2 次式を当てる窓の長さ [s]（動画の上の時間）
+APEX_MIN_PTS = 7       # 窓の中の点の数の下限
+APEX_MIN_N = 5         # 頂点がこれより少なければ使わない
+APEX_V_RATIO = 0.5     # 2 本の直線（「く」の字）の残差の 2 乗和が 2 次式のこれ倍より小さい窓は、打ち返した所として外す
+GRAVITY_NORMAL = 4.0   # 人の高さで割った頂点の加速度 [人の高さ/秒²] がこれ以上なら、ふつうの速さとみなす（画面の幅・人の高さの速さの線より先に決める）
+GRAVITY_SLOW = 2.5     # これより小さければ、スローモーションとみなす
 
 
 def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
@@ -57,6 +70,47 @@ def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
         n = int(np.clip(round(BASE_S / max(float(np.median(np.diff(t[k]))), 1e-6)), 1, len(k) - 1))
         out.append(np.hypot(*(p[k][n:] - p[k][:-n]).T) / (t[k][n:] - t[k][:-n]))
     return np.concatenate(out) if out else np.empty(0)
+
+
+def apex_accels(det: pd.DataFrame, width: int) -> np.ndarray:
+    """1 コマ 1 点の検出から、頂点（上向きの速さが 0 になる所）を真ん中あたりに持つ窓の下向きの加速度 [px/s²] の並び（S32）。
+
+    つながり（``shuttle_speeds`` と同じ切り方）を ``APEX_WIN_S`` の窓で半分ずつずらしながら、縦の位置に 2 次式を当てる。
+    下向きに曲がり（画像の y は下が正）、頂点が窓の真ん中 6 割にある窓だけを数える。頂点の近くでは遅いので、空気の抵抗より重さが効く。
+    """
+    d = det[det.visible > 0].sort_values("frame")
+    if len(d) < APEX_MIN_PTS or d.frame.duplicated().any():
+        return np.empty(0)
+    f, t, p = d.frame.to_numpy(), d.timestamp.to_numpy(float), d[["x_px", "y_px"]].to_numpy(float)
+    cut = np.flatnonzero((np.diff(f) > 2) | (np.hypot(*np.diff(p, axis=0).T) > MAX_STEP * width)) + 1
+    out = []
+    for k in np.split(np.arange(len(d)), cut):
+        if len(k) < APEX_MIN_PTS:
+            continue
+        tk, yk = t[k], p[k, 1]
+        n = max(APEX_MIN_PTS, int(round(APEX_WIN_S / max(float(np.median(np.diff(tk))), 1e-6))))
+        for i in range(0, len(k) - n + 1, max(1, n // 2)):
+            tc, yy = tk[i:i + n] - tk[i:i + n].mean(), yk[i:i + n]
+            c2, c1, c0 = np.polyfit(tc, yy, 2)
+            t0 = -c1 / (2 * c2) if c2 > 0 else np.inf
+            if not abs(t0) < 0.3 * np.ptp(tc):
+                continue
+            # 打ち返した所（まっすぐ来てまっすぐ戻る「く」の字）は、2 本の直線の方がずっとよく合うので外す
+            rss_par = float(np.sum((yy - np.polyval([c2, c1, c0], tc)) ** 2))
+            hinge = np.column_stack([np.ones_like(tc), tc - t0, np.abs(tc - t0)])
+            rss_v = float(np.sum((yy - hinge @ np.linalg.lstsq(hinge, yy, rcond=None)[0]) ** 2))
+            if rss_v < APEX_V_RATIO * rss_par:
+                continue
+            out.append(2.0 * c2)
+    return np.asarray(out, float)
+
+
+def apex_gravity(det: pd.DataFrame, width: int, person_px: float) -> float | None:
+    """頂点の近くの下向きの加速度の中央値を人の枠の高さで割った値 [人の高さ/秒²]。頂点が ``APEX_MIN_N`` より少なければ None。"""
+    a = apex_accels(det, width)
+    if len(a) < APEX_MIN_N or not person_px or person_px <= 0:
+        return None
+    return float(np.median(a)) / person_px
 
 
 def camera_px_per_m(camera: Any) -> float:
@@ -105,6 +159,7 @@ def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person
     """スローモーションらしいか。``px_per_m`` はコート合わせの縮尺 [px/m]、``person_px`` は人の枠の高さ [px]（なければ画面の幅だけで決める）。
 
     縮尺があるときは縮尺だけで決める（画面の幅の線は、遠くから撮ったふつうの動画をまちがって知らせることがあるため）。
+    人の枠の高さがあるときは、先に頂点の近くの加速度（``apex_gravity``）で決め、決まらなければ速さの線で決める（S32）。
     """
     v = shuttle_speeds(det, width)
     if len(v) < MIN_STEPS:
@@ -112,6 +167,12 @@ def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person
     p90 = float(np.percentile(v, 90)) * width            # [px/s]
     if px_per_m is not None and px_per_m > 0:
         return p90 / px_per_m < SLOW_MPS
+    if person_px is not None and person_px > 0:
+        g = apex_gravity(det, width, person_px)
+        if g is not None and g >= GRAVITY_NORMAL:
+            return False
+        if g is not None and g < GRAVITY_SLOW:
+            return True
     return p90 < SLOW_P90 * width or (person_px is not None and person_px > 0 and p90 / person_px < SLOW_HEIGHTS)
 
 
