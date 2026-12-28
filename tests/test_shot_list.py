@@ -15,7 +15,7 @@ from smash_speed.shot_list import (DETECTIONS_FILE, SHOT_LIST_FILE, ShotListOpti
                                    analyze_video, court_depth_range, main, one_per_frame, rally_groups,
                                    select_tracks, shuttle_tracks, summarize, track_table)
 from smash_speed.shots import RALLIES_FILE, SHOTS_FILE, Shot, read_rallies, read_shots
-from smash_speed.synth_rally import make_rally, observe_rally, rally_camera, render_rally_video
+from smash_speed.synth_rally import corner_rally_camera, make_rally, observe_rally, rally_camera, render_rally_video
 
 CFG = load_config()
 PHYS = PhysicsParams.from_config(CFG)
@@ -93,6 +93,30 @@ def test_rallies_in_parallel_give_the_same_shots():
     assert [(s.t_hit_s, s.shot_type, s.speed_kmh, s.hit_x_m) for s in two] == \
         [(s.t_hit_s, s.shot_type, s.speed_kmh, s.hit_x_m) for s in one]
     assert sum("ラリー" in m for m in msgs) == 2 and any("済み 2/2" in m for m in msgs)
+
+
+def test_hidden_smash_toward_a_corner_camera_is_added_from_its_click():
+    """角のカメラで奥からカメラへ向かうスマッシュは、前のロブの落ちる軌道と画面の上で同じ向きに動き、軌道から見つからない。
+    打球にしなかった打球音（``hidden``）で 2 本に分けると、ずれが減って速さが跳ね上がるので足す。ロブの途中の音は足さない（S33）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(4), PHYS, n_shots=10)
+    seg = rally.segments
+    assert seg[6].shot_type == "lob" and seg[7].shot_type == "smash"
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=1.5, dropout=0.0)
+    det = det[det.timestamp >= seg[6].t_hit - 0.3].reset_index(drop=True)
+    hits = [Hit(s.t_hit, s.side, "audio+track") for k, s in enumerate(seg) if k >= 6 and k != 7]
+    # 強い方（先に確かめる）はロブの途中の音、弱い方がスマッシュの音
+    hidden = [Hit(seg[6].t_hit + 1.0, method="audio", audio_strength=80.0, t_audio=seg[6].t_hit + 1.04),
+              Hit(seg[7].t_hit, method="audio", audio_strength=50.0, t_audio=seg[7].t_hit + 0.04)]
+    msgs: list[str] = []
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, hidden=hidden, workers=4)
+    assert len(hits) == 4 and hits[1].t == seg[7].t_hit and hits[1].side == "o"
+    truth = rally.to_shots(0.0, phys=PHYS)[6:]
+    found = _match(shots, truth)
+    assert all(f is not None for f in found) and len(shots) == 4
+    assert found[1].side == "o" and abs(found[1].speed_kmh / truth[1].speed_kmh - 1) < 0.15
+    assert abs(found[0].speed_kmh / truth[0].speed_kmh - 1) < 0.03     # 前のロブも 2 本をまたがなくなる
+    assert any("打球を 1 本足しました" in m for m in msgs)
 
 
 def test_hitter_feet_from_players_are_used(monkeypatch):

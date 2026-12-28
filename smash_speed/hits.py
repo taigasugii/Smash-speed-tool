@@ -480,6 +480,34 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     return hits
 
 
+def unused_onsets(hits: list[Hit], onsets: list[tuple[float, float]] | None, det: pd.DataFrame,
+                  av_offset_s: float = 0.0, match_s: float = 0.08, min_strength: float = 30.0,
+                  seen_s: float = 0.1) -> list[Hit]:
+    """打球にしなかった強い打球音のうち、前後にシャトルが見えていたもの（打った側は空欄の ``Hit``。method は audio）。
+
+    ``find_hits`` は、前後にシャトルが見えていて向きが変わっていない打球音を捨てる。角のカメラで奥からカメラへ向かう
+    スマッシュは、前の球の落ちる軌道と画面の上でほとんど同じ向きに動き、向きの変化が見えないので、ここで拾い直す
+    （確かめるのは当てはめの後。``shot_list.analyze_hits`` の ``hidden``）。時刻は、打球と組になった打球音の遅れ
+    （``Hit.t_audio`` と ``Hit.t`` の差の中央値）を引いたもの。
+    """
+    if not onsets:
+        return []
+    lags = [h.t_audio - h.t for h in hits if h.method == "audio+track" and h.t_audio is not None]
+    lag = float(np.median(lags)) if lags else 0.0
+    t_vis = _visible_points(det)[0]
+    out = []
+    for ta, s in onsets:
+        tv = ta + av_offset_s - lag
+        if s < min_strength or any(abs(h.t - tv) <= match_s for h in hits):
+            continue
+        before = np.any((t_vis >= tv - seen_s) & (t_vis < tv - 0.02))
+        after = np.any((t_vis > tv + 0.02) & (t_vis <= tv + seen_s))
+        if before and after:
+            out.append(Hit(float(tv), method="audio", audio_strength=float(s), confidence=0.4,
+                           t_audio=float(ta + av_offset_s)))
+    return out
+
+
 # =============================================================================
 # 打った側
 # =============================================================================

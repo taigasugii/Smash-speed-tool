@@ -8,7 +8,7 @@ from scipy.io import wavfile
 from smash_speed.config import load_config
 from smash_speed.events import audio_onsets
 from smash_speed.hits import (Hit, _drop_same_side, _most_likely_sides, find_hits, hits_to_shots, match_hits,
-                              player_reach, synthetic_benchmark, track_breaks)
+                              player_reach, synthetic_benchmark, track_breaks, unused_onsets)
 from smash_speed.physics import PhysicsParams
 from smash_speed.synth import write_click_audio
 from smash_speed.synth_rally import make_rally, observe_rally, rally_camera
@@ -165,6 +165,20 @@ def test_unseen_apex_without_a_click_is_not_a_hit():
     uv2 = np.r_[uv[:len(t1)], np.c_[700 - 300 * (t2 - 0.65), 560 + 200 * (t2 - 0.65)]]
     br2 = track_breaks(_det(t, uv2), fps)
     assert br2[-1].kind == "track_gap" and not br2[-1].apex
+
+
+def test_unused_onsets_are_strong_clicks_with_the_shuttle_seen_around():
+    """打球にしなかった強い打球音のうち、前後にシャトルが見えていたものだけを、打球音の遅れを引いた時刻で返す（S33）。"""
+    t = np.r_[np.arange(0.0, 1.0, 1 / 60), np.arange(1.5, 2.0, 1 / 60)]
+    det = _det(t, np.c_[100 + 50 * t, 200 + 10 * t])
+    hits = [Hit(0.2, "h", "audio+track", t_audio=0.24), Hit(0.7, "o", "audio+track", t_audio=0.74),
+            Hit(1.6, "h", "track")]
+    onsets = [(0.24, 50.0), (0.74, 50.0), (0.54, 40.0), (0.44, 10.0), (1.24, 60.0)]
+    out = unused_onsets(hits, onsets, det)
+    # 0.54 s（遅れ 0.04 s を引いて 0.50 s）だけ。打球と組の音・弱い音・シャトルの見えない間（1.0〜1.5 s）の音は返さない
+    assert [round(h.t, 3) for h in out] == [0.5]
+    assert out[0].method == "audio" and out[0].t_audio == 0.54 and out[0].side == ""
+    assert unused_onsets(hits, None, det) == []
 
 
 def test_sides_alternate_but_follow_strong_votes():
