@@ -167,6 +167,41 @@ def test_unseen_apex_without_a_click_is_not_a_hit():
     assert br2[-1].kind == "track_gap" and not br2[-1].apex
 
 
+@pytest.mark.parametrize("t_cross", [2.15, 2.135])
+def test_click_inside_a_gap_keeps_its_time(t_cross):
+    """途切れた所の打球は、前後の式を延ばして交わる時刻が確かでないので、強い打球音の遅れを引いた時刻が見えなかった間に
+    入っていれば、軌道の時刻と 30 ms より離れていても音の時刻にする（S34。弱い音・見える所では前のまま軌道の時刻）。"""
+    fps = 240.0
+    t = np.arange(0, 2.6, 1 / fps)
+    uv = np.zeros((len(t), 2))
+    hits_true = [0.5, 1.0, 1.5, 2.2]
+    for i, (a, b) in enumerate(zip([0.0, 0.5, 1.0], hits_true[:3])):   # 左右に打ち返す
+        m = (t >= a) & (t < b)
+        s = t[m] - a
+        uv[m] = np.c_[(600 + 800 * s) if i % 2 == 0 else (1000 - 800 * s), 500 - 300 * s + 600 * s ** 2]
+
+    def after(tt):   # 2.2 s に打ったロブ
+        s = tt - 2.2
+        return np.c_[1000 - 150 * s, 540 - 1400 * s + 900 * s ** 2]
+    m = (t >= 1.5) & (t < 2.2)   # 画面の上ではほとんど動かないプッシュ。延ばすと t_cross のロブの位置に向かう
+    uv[m] = after(np.array([t_cross]))[0] + np.c_[60 * (t[m] - t_cross), 30 * (t[m] - t_cross)]
+    uv[t >= 2.2] = after(t[t >= 2.2])
+    keep = (t <= 1.8) | (t >= 2.2)
+    rng = np.random.default_rng(0)
+    det = _det(t[keep], uv[keep] + rng.normal(0, 0.3, (keep.sum(), 2)))
+    clicks = [(h + 0.01, 50.0) for h in hits_true]
+    hs = find_hits(det, fps, clicks)
+    assert len(hs) == 4 and hs[-1].method == "audio+track"
+    assert abs(hs[-1].t_track - 2.2) > 0.03       # 軌道の時刻はずれる
+    assert hs[-1].t == pytest.approx(2.2, abs=0.005)
+    # 弱い音は前のまま軌道の時刻
+    hs = find_hits(det, fps, clicks[:3] + [(2.21, 20.0)])
+    assert hs[-1].method == "track" and hs[-1].t == hs[-1].t_track
+    # 見える所の打球で音の時刻が離れていれば、前のまま軌道の時刻
+    hs = find_hits(det, fps, [clicks[0], (1.0 + 0.01 + 0.05, 50.0), clicks[2]])
+    assert hs[1].method == "track" and hs[1].t == pytest.approx(1.0, abs=0.005)
+
+
 def test_unused_onsets_are_strong_clicks_with_the_shuttle_seen_around():
     """打球にしなかった強い打球音のうち、前後にシャトルが見えていたものだけを、打球音の遅れを引いた時刻で返す（S33）。"""
     t = np.r_[np.arange(0.0, 1.0, 1 / 60), np.arange(1.5, 2.0, 1 / 60)]

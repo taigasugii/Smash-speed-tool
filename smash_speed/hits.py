@@ -388,6 +388,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     used: set[int] = set()
     hits: list[Hit] = []
     starts: set[int] = set()  # 検出の始まりと組になった打球（id）
+    gaps: dict[int, tuple[float, float]] = {}  # 途切れた所と組になった打球（id）の、見えなかった間
     for b in breaks:
         near = [i for i, (ta, _) in enumerate(audio) if i not in used and abs(ta - b.t) <= match_s]
         if near:
@@ -399,6 +400,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                             t_audio=ta))
             if b.kind in ("track_start", "track_edge"):
                 starts.add(id(hits[-1]))
+            if b.kind == "track_gap" and b.gap is not None:
+                gaps[id(hits[-1])] = b.gap
             continue
         if b.kind == "track_edge":
             continue  # 画面の端から出入りしただけかもしれないので、音で確かめられたときだけ
@@ -454,9 +457,16 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             if h.method.startswith("audio"):
                 h.t -= lag
             # 音の時刻が軌道の時刻と合わない（打球の直前の別の音とまとめて拾った、など）なら軌道の時刻にする。
-            # 検出の始まりより前の音は、始まりの方が遅れているので音のまま
+            # 検出の始まりより前の音は、始まりの方が遅れているので音のまま。途切れた所の軌道の時刻は、見えない間の
+            # 前後の式を延ばして交わる所で確かでないので、強い音（見えない所の音だけでも打球にする強さ）の時刻が
+            # 見えなかった間に入っていれば音のまま（角のカメラでカメラの向きに飛ぶプッシュの後のロブが 32 ms ずれ、
+            # 初速が 135 → 184 km/h になった。実動画の弱い音（雑音比 10〜27）は 60〜90 ms 離れることがあり、
+            # 音の時刻にするとロブが 74 → 220 km/h になったので、前のまま軌道の時刻）
+            g = gaps.get(id(h))
+            in_gap = (g is not None and h.audio_strength >= min_audio_strength
+                      and g[0] - lag_tol_s <= h.t <= g[1] + lag_tol_s)
             if (h.method == "audio+track" and h.score >= 1.0 and abs(h.t - h.t_track) > lag_tol_s
-                    and not (id(h) in start and h.t < h.t_track)):
+                    and not (id(h) in start and h.t < h.t_track) and not in_gap):
                 h.t, h.method, h.t_audio = h.t_track, "track", None
     hits.sort(key=lambda h: h.t)
     reach = None
