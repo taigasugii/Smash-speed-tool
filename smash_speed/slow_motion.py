@@ -19,6 +19,10 @@
 速さは 4 倍に延ばすと 1/4 だが、加速度は 1/16 になり、カメラの向き（奥行きの向きの縮み）にもよらない（頂点では縦に曲がる）。
 画面の幅の線は、遠い角のカメラのプッシュのふつうの動画（合成 1,024 場面のうち 3 つ）を 4 倍と言っていたが、その 3 つの加速度は 5.4〜5.9 人の高さ/秒²。
 頂点が少ない（5 つ未満）・加速度がふつうとスローモーションの間（2.5〜4.0）のときは、前からの速さの線で決める。
+
+コート合わせがあるときも、縮尺で割った速さの線に加えて、頂点の加速度を上向きの縮尺（``camera_px_per_m_up``）で割った [m/s²] で確かめる（S36）。
+ふつうの動画ではほぼ 9.8（合成 乱数 0〜15 の頂点 3 つ以上で 5.3 以上・中央値 10.5、実動画 3 本で 11〜15）、4 倍・8 倍は 0.7〜5.2（中央値 2.2）。
+速さの線を少しだけ上回る 4 倍（打ち合いの速いスマッシュの練習）を拾う。ふつうと言い切るのには使わない（速さの線だけで、ふつうの誤りは 0）。
 """
 
 from __future__ import annotations
@@ -54,6 +58,10 @@ APEX_MIN_N = 5         # 頂点がこれより少なければ使わない
 APEX_V_RATIO = 0.5     # 2 本の直線（「く」の字）の残差の 2 乗和が 2 次式のこれ倍より小さい窓は、打ち返した所として外す
 GRAVITY_NORMAL = 4.0   # 人の高さで割った頂点の加速度 [人の高さ/秒²] がこれ以上なら、ふつうの速さとみなす（画面の幅・人の高さの速さの線より先に決める）
 GRAVITY_SLOW = 2.5     # これより小さければ、スローモーションとみなす
+# コート合わせの上向きの縮尺で割った頂点の加速度（S36）。合成（乱数 0〜15）の 4 倍を知らせる割合 0.969 → 0.980、8 倍 1.000、ふつうの誤り 0 のまま
+# （線 3.0〜4.5 で同じ。頂点 2 つ以上なら 0.986 だが、ふつうの最小が 5.0 に下がる）
+GRAVITY_SLOW_MPS = 3.5     # [m/s²] これより小さければ、スローモーションとみなす
+APEX_MIN_N_COURT = 3       # 頂点がこれより少なければ使わない
 
 
 def shuttle_speeds(det: pd.DataFrame, width: int) -> np.ndarray:
@@ -127,6 +135,13 @@ def camera_px_per_m(camera: Any) -> float:
     return float(np.sqrt(np.mean(np.square(steps))))
 
 
+def camera_px_per_m_up(camera: Any) -> float:
+    """コート合わせのカメラで、コートの中央の打点の高さで上向きに 1 m 動いたときの画面の上の長さ [px/m]（S36。重さは上下の向きに効く）。"""
+    c = np.asarray(CENTER_M, float)
+    uv = camera.project(np.array([c - (0.0, 0.0, 0.5), c + (0.0, 0.0, 0.5)]))
+    return float(np.hypot(*(uv[1] - uv[0])))
+
+
 def person_height_px(people: pd.DataFrame, height: int | None = None, min_score: float = PERSON_MIN_SCORE,
                      min_height: float = PERSON_MIN_HEIGHT) -> float | None:
     """どちらの人かを分けていない人の枠（``frame, x0, y0, x1, y1``、あれば ``score``）から、人の枠の高さの目安 [px]（S29）。
@@ -155,10 +170,13 @@ def person_height_px(people: pd.DataFrame, height: int | None = None, min_score:
     return float(np.mean([first._h.median(), second._h.median()]))
 
 
-def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person_px: float | None = None) -> bool:
+def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person_px: float | None = None,
+            px_per_m_up: float | None = None) -> bool:
     """スローモーションらしいか。``px_per_m`` はコート合わせの縮尺 [px/m]、``person_px`` は人の枠の高さ [px]（なければ画面の幅だけで決める）。
+    ``px_per_m_up`` はコート合わせの上向きの縮尺 [px/m]（``camera_px_per_m_up``）。
 
     縮尺があるときは縮尺だけで決める（画面の幅の線は、遠くから撮ったふつうの動画をまちがって知らせることがあるため）。
+    上向きの縮尺もあれば、速さの線を上回っても、頂点の加速度が ``GRAVITY_SLOW_MPS`` より小さければ知らせる（S36）。
     人の枠の高さがあるときは、先に頂点の近くの加速度（``apex_gravity``）で決め、決まらなければ速さの線で決める（S32）。
     """
     v = shuttle_speeds(det, width)
@@ -166,7 +184,12 @@ def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person
         return False
     p90 = float(np.percentile(v, 90)) * width            # [px/s]
     if px_per_m is not None and px_per_m > 0:
-        return p90 / px_per_m < SLOW_MPS
+        if p90 / px_per_m < SLOW_MPS:
+            return True
+        if px_per_m_up is None or px_per_m_up <= 0:
+            return False
+        a = apex_accels(det, width)
+        return len(a) >= APEX_MIN_N_COURT and float(np.median(a)) / px_per_m_up < GRAVITY_SLOW_MPS
     if person_px is not None and person_px > 0:
         g = apex_gravity(det, width, person_px)
         if g is not None and g >= GRAVITY_NORMAL:
@@ -177,20 +200,20 @@ def is_slow(det: pd.DataFrame, width: int, px_per_m: float | None = None, person
 
 
 def slow_motion_warning(det: pd.DataFrame, width: int, px_per_m: float | None = None,
-                        person_px: float | None = None) -> str | None:
+                        person_px: float | None = None, px_per_m_up: float | None = None) -> str | None:
     """スローモーションらしければ、使う人に出す文を返す。"""
-    if not is_slow(det, width, px_per_m, person_px):
+    if not is_slow(det, width, px_per_m, person_px, px_per_m_up):
         return None
     return ("シャトルの動きがとても遅いので、スローモーションの動画かもしれません。そうなら、速さは実際より遅く、打つ間隔は長く出ます。"
             "撮影したときの 1 秒のコマ数（240 など）を、ホームの「スロー動画の場合」（コマンドでは --capture-fps）に入れて、解析し直してください。")
 
 
 def warn_if_slow(det: pd.DataFrame, meta: Any, progress: Callable[[str], None] = print,
-                 px_per_m: float | None = None) -> None:
+                 px_per_m: float | None = None, px_per_m_up: float | None = None) -> None:
     """撮影の fps が指定されていない動画なら確かめ、らしければ ``[注意]`` を出して ``meta.warnings`` に足す。"""
     if abs(meta.time_scale - 1.0) > 0.01:
         return
-    add_warning(slow_motion_warning(det, meta.width, px_per_m), meta.warnings, progress)
+    add_warning(slow_motion_warning(det, meta.width, px_per_m, px_per_m_up=px_per_m_up), meta.warnings, progress)
 
 
 def add_warning(w: str | None, warnings: list[str], progress: Callable[[str], None] = print) -> bool:

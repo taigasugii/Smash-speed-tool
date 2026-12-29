@@ -8,7 +8,8 @@ import pytest
 
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
-from smash_speed.slow_motion import (GRAVITY_NORMAL, GRAVITY_SLOW, SLOW_P90, apex_accels, apex_gravity, camera_px_per_m,
+from smash_speed.slow_motion import (APEX_MIN_N_COURT, GRAVITY_NORMAL, GRAVITY_SLOW, GRAVITY_SLOW_MPS, SLOW_MPS, SLOW_P90,
+                                     apex_accels, apex_gravity, camera_px_per_m, camera_px_per_m_up,
                                      person_height_px, shuttle_speeds, slow_motion_warning,
                                      warn_if_slow)
 from smash_speed.synth_drill import DrillOptions, make_drill_scene, observe_drill
@@ -108,6 +109,31 @@ def test_court_scale_alone_decides_for_a_far_corner_camera():
     assert slow_motion_warning(normal, cam.width) is not None        # 縮尺がないと、まちがって知らせる
     assert slow_motion_warning(normal, cam.width, px_per_m=s) is None
     assert "スローモーション" in slow_motion_warning(_slowed(normal, 4), cam.width, px_per_m=s)   # 4 倍（120 → 30 fps）は知らせる
+
+
+def test_court_gravity_notices_a_slowed_fast_drill(oblique):
+    # 近くから撮ったスマッシュの受けの練習を 4 倍（120 → 30 fps）に延ばすと、縮尺で割った速さは線を少し上回るが、
+    # 頂点の加速度は上向きの縮尺で割って 2 m/s² ほど（ふつうは 9.8 前後）なので知らせる（S36）
+    cfg = load_config()
+    o = DrillOptions(n_streaks=3, streak_hits=(5, 7), pause_s=(2.0, 3.0))
+    ob = observe_drill(make_drill_scene(np.random.default_rng([2, 11, 4]), PhysicsParams.from_config(cfg), "smash_receive", o),
+                       oblique, 240.0, np.random.default_rng([2, 12, 4]), o)
+    det = ob.det
+    det = det[(det.visible > 0) & (det.source == "shuttle")].drop_duplicates("frame")
+    s, up = camera_px_per_m(oblique), camera_px_per_m_up(oblique)
+    slow = _slowed(_every(det, 2), 4)
+    assert np.percentile(shuttle_speeds(slow, oblique.width), 90) * oblique.width / s >= SLOW_MPS
+    assert slow_motion_warning(slow, oblique.width, px_per_m=s) is None                  # 速さの線だけでは見逃す
+    assert len(apex_accels(slow, oblique.width)) >= APEX_MIN_N_COURT
+    assert np.median(apex_accels(slow, oblique.width)) / up < GRAVITY_SLOW_MPS
+    assert "スローモーション" in slow_motion_warning(slow, oblique.width, px_per_m=s, px_per_m_up=up)
+    for d in (det, _every(det, 2), _every(det, 8)):                    # ふつうの 240・120・30 fps は知らせない
+        assert slow_motion_warning(d, oblique.width, px_per_m=s, px_per_m_up=up) is None
+        assert np.median(apex_accels(d, oblique.width)) / up > 2 * GRAVITY_SLOW_MPS
+    said = []
+    meta = SimpleNamespace(time_scale=1.0, width=oblique.width, warnings=[])
+    warn_if_slow(slow, meta, said.append, s, up)
+    assert len(meta.warnings) == 1
 
 
 def test_apex_accels_measure_gravity_of_a_lob():

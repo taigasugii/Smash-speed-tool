@@ -69,7 +69,7 @@ from smash_speed.speed_range import is_reliable, reliable
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                side_of, write_shots)
-from smash_speed.slow_motion import camera_px_per_m, warn_if_slow
+from smash_speed.slow_motion import camera_px_per_m, camera_px_per_m_up, warn_if_slow
 from smash_speed.video_io import VideoMeta, check_video, extract_audio, load_wav, probe
 
 SHOT_LIST_FILE = "shot_list.json"
@@ -848,7 +848,7 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
         tracknet, det_path = None, o.detections
     if det_path is not None:
         det = load_detections(det_path, meta, o.start_s, o.end_s)
-        warn_if_slow(det, meta, progress, camera_px_per_m(camera))
+        warn_if_slow(det, meta, progress, camera_px_per_m(camera), camera_px_per_m_up(camera))
     else:
         det = detect_all(meta, cfg, o.start_s, o.end_s, o.roi, o.n_tracks, exclusive=False, progress=progress)
     lap("shuttle_detect")
