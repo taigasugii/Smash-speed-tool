@@ -8,6 +8,7 @@
 3. 打球の間隔で組に分け、組ごとに軌道と初速を当てはめる（``shot_fit.fit_shots``）。ほかの組の検出が
    混ざらないよう、組の前後で検出を切り分ける。``joint_fit=True`` なら、その後に組の中のショットをつないで
    まとめて当てはめ直し、長いショットからシャトルの終端速度も求める（``rally_fit.fit_rallies``）。
+   打った後のシャトルが見えず初速の出ないショットは、前後のショットからつないで推定する（``bridge_unseen``。確かさは低め）。
 4. 打球の間隔・シャトルの着地・シャトルが飛んでいるかから、ラリーに区切る（``rallies.split_rallies``）。
 5. 軌道から種類を決める（``shot_types.classify_shots``。ラリーの最初のショットは、サーブらしければサーブ）。
 6. 選手の位置も出すとき（``players=True``）は、選手の動きで短いラリーを確かめ、ラリーの間に拾って返した・
@@ -453,7 +454,7 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                  players: pd.DataFrame | None = None, rally_threads: int | None = None, joint: JointOptions | None = None,
                  joint_info: dict[str, Any] | None = None, fit_backend: str = "cpu",
                  batch_processes: int | None = None, priors: ShotPriors | None = None,
-                 hidden: list[Hit] | None = None) -> list[Shot]:
+                 hidden: list[Hit] | None = None, bridge: bool = True) -> list[Shot]:
     """打球ごとに軌道と初速を当てはめ、種類を決めた ``Shot`` の列（時刻の順。ラリーの番号つき）。
 
     Args:
@@ -480,8 +481,9 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
         hidden: 打球にしなかった打球音（``hits.unused_onsets``）。ショットごとの当てはめの後、当てはめが合わないショットの中にあり、
             その音で 2 つに分けるとずれが減って速さが跳ね上がるなら、打球として ``hits`` に足して、そのラリーを当てはめ直す
             （``_hidden_hits``）
+        bridge: シャトルが見えず初速の出ないショットに、前後のショットからつないだ初速を入れる（``bridge_unseen``）
     """
-    opts = FitOptions.from_config(cfg, **({} if ci else {"ci_method": "none"}))
+    opts =FitOptions.from_config(cfg, **({} if ci else {"ci_method": "none"}))
     backend = resolve_backend(fit_backend)
     vis_t = det.timestamp.to_numpy(float)
     groups = rally_groups(hits, rally_gap_s)
@@ -497,7 +499,10 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
         return _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh, max_rms_frac,
                           workers, players, backend, priors)
 
+    n_obs: dict[int, list[int]] = {}    # ラリーごとの、ショットの当てはめに使えたコマの数（``bridge_unseen``）
+
     def to_shots(g: int, fits: list[ShotFit]) -> list[Shot]:
+        n_obs[g] = [sf.n_obs for sf in fits]
         return _rally_shots([hits[i] for i in groups[g]], fits, camera, phys, max_kmh, max_rms_frac)
 
     # 当てはめのプロセスはラリーをまたいで使い回す（起動に 1 回 4〜5 秒かかる。ROADMAP F3）。
@@ -568,8 +573,16 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                 progress(f"[進行] シャトルの終端速度：{vt['value_mps']:.2f} ± {vt['sigma_mps']:.2f} m/s"
                          + ("（この値で計算しました）" if vt["used"]
                             else f"（{vt['reason']}ので、設定の {vt['default_mps']} m/s のまま）"))
+    sound = cfg.get("events", {}).get("speed_of_sound_mps", 343.0)
+    net_h = (cfg.get("court") or {}).get("net_height_center_m", 1.524)
+    n_bridged = 0
     for g in range(len(groups)):
+        if bridge:
+            n_bridged += len(bridge_unseen(by_group[g], [hits[i] for i in groups[g]], camera, phys, max_kmh,
+                                           net_height_m=net_h, speed_of_sound_mps=sound, n_obs=n_obs.get(g)))
         shots += by_group[g]
+    if n_bridged:
+        progress(f"[進行] シャトルが見えなかったショット {n_bridged} 本の初速を、前後のショットから推定しました（確かさは低め）")
     split_rallies(shots, det, RallyOptions(max_gap_s=rally_gap_s), cfg.get("court"))
     return classify_shots(shots, phys)
 
@@ -735,6 +748,108 @@ def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: 
                     out.append((g, replace(h, side=side_of(float(two[1].fit.p0[0])))))
                     break
     return out
+
+
+BRIDGE_CONFIDENCE = 0.2    # 前後のショットからつないだ初速の確かさ（``MIN_CONFIDENCE`` より低く、平均・最高に入れない）
+
+
+def bridge_unseen(shots: list[Shot], hs: list[Hit], camera: Camera, phys: PhysicsParams, max_kmh: float = 600.0,
+                  net_height_m: float = 1.524, speed_of_sound_mps: float = 343.0, min_jump_m: float = 1.0,
+                  max_flight_s: float = 2.5, net_margin_m: float = 0.15, max_miss_m: float = 0.05,
+                  n_obs: list[int] | None = None, min_obs: int = 5) -> list[int]:
+    """打球は見つけたが、打った後のシャトルが 1 コマも見えず初速の出ないショットに、前後のショットから初速を推定して入れる
+    （1 ラリー分 ``shots``・打球 ``hs`` は同じ順。書き換えたショットの番号を返す）。
+
+    カメラへまっすぐ飛ぶプッシュなどは、画面の上でほとんど動かず検出されない（合成の S34：240 fps で 1 コマ 0.4 px）。
+    前のショットの当てはめをその打球の時刻まで延ばした所を打点、次のショットの打点を行き先とし、その間を空気の抵抗つきの
+    飛行の 2 点と時間で決める（打球音があれば、打点からカメラ（マイク）までの音の遅れを引いた時刻を使う。``audio_hit_times`` と同じ）。
+    次の条件をすべて満たすときだけ入れる（確かさは ``BRIDGE_CONFIDENCE``、メモに「前後のショットから推定」）：
+
+    - 当てはめに使えたコマが ``min_obs`` 未満（``n_obs``。ショットごと。``fit_shots`` が当てはめない数）。
+      見えていて当てはめが合わなかった・ありえない速さだったショットには入れない（実動画では、前後の当てはめも外れていて
+      打点がずれ、つないだ初速が 200 km/h を超えるドロップなどになった）
+    - 前後のショットに初速があり、前のショットのまま次の打点の時刻まで飛ぶと、次の打点から ``min_jump_m`` 以上離れる
+      （打ったと言える。打球の見つけすぎなら、前の飛行がそのまま次の打点に着く）
+    - 打点と次の打点がコートの中・高さ 0.3〜3.5 m、打点が打った側、飛ぶ時間が ``max_flight_s`` 以内
+    - 打点と次の打点がネットの反対側にあり、つないだ飛行がネットの上（``net_height_m`` − ``net_margin_m`` 以上）を越え、
+      ``max_kmh`` より遅い（解いた飛行が次の打点から ``max_miss_m`` 以内に着く）
+    """
+    from scipy.optimize import least_squares
+
+    from smash_speed.physics import simulate, simulate_until_ground
+
+    def phys_of(s: Shot) -> PhysicsParams:
+        vt = s.terminal_velocity_mps or phys.terminal_velocity
+        return PhysicsParams(phys.g, vt, phys.method, phys.rtol, phys.atol)
+
+    def in_court(p: np.ndarray) -> bool:   # コートの上（外へ少し出た所まで）・打てる高さ
+        return bool(np.isfinite(p).all() and abs(p[0]) <= 7.5 and abs(p[1]) <= 3.5 and 0.3 <= p[2] <= 3.5)
+
+    done: list[int] = []
+    for i in range(1, len(shots) - 1):
+        s, a, b = shots[i], shots[i - 1], shots[i + 1]
+        if s.speed_kmh is not None or a.speed_kmh is None or b.speed_kmh is None:
+            continue
+        if n_obs is not None and n_obs[i] >= min_obs:
+            continue
+        pa, va, p1 = a.hit_point, a.v0, b.hit_point
+        if pa is None or va is None or p1 is None:
+            continue
+        t0 = s.t_hit_s
+        p0 = None
+        for _ in range(3):   # 打点が決まると音の遅れが決まり、打った時刻が決まる
+            if not a.t_hit_s < t0 < b.t_hit_s:
+                break
+            p, _v = simulate(pa, va, a.t_hit_s, np.array([t0]), phys_of(a))
+            p0 = p[0]
+            if hs[i].t_audio is None or not np.isfinite(p0).all():
+                break
+            t0 = float(hs[i].t_audio) - float(np.linalg.norm(camera.center - p0)) / speed_of_sound_mps
+        dt = b.t_hit_s - t0
+        if p0 is None or not np.isfinite(p0).all() or not 0.05 < dt <= max_flight_s or not a.t_hit_s < t0:
+            continue
+        if not (in_court(p0) and in_court(p1)) or (s.side and side_of(p0[0]) != s.side):
+            continue
+        pn, _v = simulate(pa, va, a.t_hit_s, np.array([b.t_hit_s]), phys_of(a))
+        if np.isfinite(pn).all() and np.linalg.norm(pn[0] - p1) < min_jump_m:
+            continue
+
+        def miss(v0: np.ndarray) -> np.ndarray:
+            q, _ = simulate(p0, v0, t0, np.array([b.t_hit_s]), phys)
+            d = q[0] - p1
+            return d if np.isfinite(d).all() else np.full(3, 1e3)   # 計算できない速さ（ありえない速さ）は大きく外れたとする
+
+        vmax = max_kmh / MPS_TO_KMH
+        sol = least_squares(miss, np.clip((p1 - p0) / dt, -0.9 * vmax, 0.9 * vmax), x_scale=10.0,
+                            bounds=(-vmax, vmax))
+        v0 = sol.x
+        if not np.isfinite(sol.fun).all() or np.abs(sol.fun).max() > max_miss_m:
+            continue
+        kmh = float(np.linalg.norm(v0)) * MPS_TO_KMH
+        if kmh > max_kmh:
+            continue
+        if np.sign(p0[0]) == np.sign(p1[0]):   # ネットを越えない
+            continue
+        q, _ = simulate(p0, v0, t0, np.linspace(t0, b.t_hit_s, 60), phys)
+        k = int(np.argmax(np.sign(q[:, 0]) != np.sign(p0[0])))
+        if not np.isfinite(q).all() or q[k, 2] < net_height_m - net_margin_m:   # ネットを越える所の高さ
+            continue
+        tr = simulate_until_ground(p0, v0, t0, phys, n_dense=2)
+        t_land = float(tr["t_land"]) if np.isfinite(tr["t_land"]) else None
+        s.t_hit_s = t0
+        s.side = s.side or side_of(float(p0[0]))
+        s.speed_kmh = kmh
+        s.speed_ci_low_kmh = s.speed_ci_high_kmh = None
+        s.hit_x_m, s.hit_y_m, s.hit_z_m = (float(x) for x in p0)
+        s.v0_x_mps, s.v0_y_mps, s.v0_z_mps = (float(x) for x in v0)
+        s.land_x_m = float(tr["pos"][-1, 0]) if t_land else None
+        s.land_y_m = float(tr["pos"][-1, 1]) if t_land else None
+        s.t_land_s = t_land
+        s.terminal_velocity_mps = phys.terminal_velocity
+        s.confidence = BRIDGE_CONFIDENCE
+        s.note = f"前後のショットから推定・{s.note}" if s.note else "前後のショットから推定"
+        done.append(i)
+    return done
 
 
 def drill_shot_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, camera: Camera,

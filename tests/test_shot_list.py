@@ -1,6 +1,7 @@
 """動画 1 本のショットの一覧（検出 → 打球 → 軌道と初速 → 種類）のテスト。"""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -117,6 +118,72 @@ def test_hidden_smash_toward_a_corner_camera_is_added_from_its_click():
     assert found[1].side == "o" and abs(found[1].speed_kmh / truth[1].speed_kmh - 1) < 0.15
     assert abs(found[0].speed_kmh / truth[0].speed_kmh - 1) < 0.03     # 前のロブも 2 本をまたがなくなる
     assert any("打球を 1 本足しました" in m for m in msgs)
+
+
+def test_unseen_shot_speed_is_bridged_from_its_neighbours():
+    """打った後のシャトルが 1 コマも見えないショットは、前のショットの飛行を延ばした打点から次の打点までをつないで初速を推定する。
+    確かさは低く（平均・最高に入れない）、打球の見つけすぎ・打った側と合わない打点・ありえない速さには入れない（S38）。"""
+    cam = corner_rally_camera()
+    truth = make_rally(np.random.default_rng(6), PHYS, n_shots=10).to_shots(0.0, phys=PHYS)
+    assert truth[6].shot_type == "push"
+
+    def unseen(i: int, **kw) -> Shot:
+        return Shot(truth[i].t_hit_s, truth[i].side, note="audio", **kw)
+
+    def hit(s: Shot, ta: float | None = None) -> Hit:
+        return Hit(s.t_hit_s, s.side, "audio", t_audio=ta)
+
+    # 打球音の時刻から、打点からマイクまでの音の遅れを引いて打った時刻にする
+    ta = truth[6].t_hit_s + float(np.linalg.norm(cam.center - truth[6].hit_point)) / 343.0
+    shots = [truth[5], Shot(ta - 0.02, "h", note="audio"), truth[7]]
+    assert shot_list.bridge_unseen(shots, [hit(s) for s in shots[:1]] + [hit(shots[1], ta), hit(shots[2])],
+                                   cam, PHYS) == [1]
+    s = shots[1]
+    assert abs(s.speed_kmh / truth[6].speed_kmh - 1) < 0.02 and abs(s.t_hit_s - truth[6].t_hit_s) < 0.002
+    assert np.linalg.norm(s.hit_point - truth[6].hit_point) < 0.05 and s.confidence < 0.25
+    assert "前後のショットから推定" in s.note and s.v0 is not None and s.land_x_m is not None
+    # 打球音がなければ、見つけた時刻のまま
+    shots = [truth[5], unseen(6), truth[7]]
+    assert shot_list.bridge_unseen(shots, [hit(s) for s in shots], cam, PHYS) == [1]
+    assert abs(shots[1].speed_kmh / truth[6].speed_kmh - 1) < 0.02
+
+    # 見つけすぎ：前の飛行がそのまま次の打点に着く所の打球には入れない
+    mid = 0.5 * (truth[5].t_hit_s + truth[6].t_hit_s)
+    shots = [truth[5], Shot(mid, "h"), truth[6]]
+    assert shot_list.bridge_unseen(shots, [hit(s) for s in shots], cam, PHYS) == []
+    assert shots[1].speed_kmh is None
+    # 打点が打った側と合わない・前後に初速がない・次の打点がネットの同じ側・ありえない速さには入れない
+    assert truth[8].side == truth[6].side
+    for shots, kw in (([truth[5], unseen(6, ), truth[7]], {"side": "o"}),
+                      ([Shot(truth[5].t_hit_s, "o"), unseen(6), truth[7]], {}),
+                      ([truth[5], unseen(6), truth[8]], {}),
+                      ([truth[5], unseen(6), truth[7]], {"n_obs": [20, 7, 20]}),     # 見えていて当てはめが合わなかった
+                      ([truth[5], unseen(6), replace(truth[7], hit_y_m=5.0)], {}),   # 次の打点がコートの外
+                      ([truth[5], unseen(6), truth[7]], {"max_kmh": 40.0})):
+        shots[1].side = kw.pop("side", shots[1].side)
+        assert shot_list.bridge_unseen(shots, [hit(s) for s in shots], cam, PHYS, **kw) == []
+        assert shots[1].speed_kmh is None
+
+
+def test_hidden_push_gets_a_bridged_speed_in_the_shot_list():
+    """角のカメラへまっすぐ飛ぶプッシュの検出を消しても、ショットの一覧に前後から推定した初速が出る（S38）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(6), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    det = det[(det.timestamp < seg[6].t_hit) | (det.timestamp > seg[7].t_hit)].reset_index(drop=True)
+    hits = [Hit(s.t_hit, s.side, "audio+track" if k != 6 else "audio",
+                t_audio=s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0) for k, s in enumerate(seg)]
+    msgs: list[str] = []
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, workers=4)
+    truth = rally.to_shots(0.0, phys=PHYS)
+    push = _match(shots, truth)[6]
+    assert push is not None and push.speed_kmh is not None and "前後のショットから推定" in push.note
+    assert abs(push.speed_kmh / truth[6].speed_kmh - 1) < 0.1 and push.shot_type == "push"
+    assert sum("前後のショットから推定" in s.note for s in shots) == 1
+    assert any("前後のショットから推定しました" in m for m in msgs)
+    without = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, bridge=False, workers=4)
+    assert _match(without, truth)[6].speed_kmh is None
 
 
 def test_hitter_feet_from_players_are_used(monkeypatch):
