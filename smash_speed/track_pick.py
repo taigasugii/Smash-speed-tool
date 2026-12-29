@@ -110,6 +110,9 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
         return out
     feat = track_features(det, tab, camera, cfg, onsets)
     out["prob"] = shuttle_prob(feat, bool(onsets))
+    if "keep_if_sound" in out:
+        # 画面の上で遅いだけで落ちた軌道も、打球音のすぐ後に始まれば残す（遠くから横に撮ったネット前のショット。S35）
+        out["keep"] = out.keep | (out.keep_if_sound & (feat.sound0 > 0))
     k = out[out.keep].sort_values(["t_start", "t_end"], kind="stable")
     if k.empty:
         return out

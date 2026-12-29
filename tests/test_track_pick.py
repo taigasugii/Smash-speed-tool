@@ -8,7 +8,7 @@ from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
 from smash_speed.shot_list import shuttle_tracks, track_table
 from smash_speed.synth_clutter import ClutterOptions, clutter_camera, hits_benchmark, make_scene, observe_cluttered
-from smash_speed.track_pick import FEATURES, COEF, pick_tracks, used_points
+from smash_speed.track_pick import FEATURES, COEF, pick_tracks, track_features, used_points
 
 CFG = load_config()
 CAM = clutter_camera("corner_low", CFG)
@@ -39,11 +39,14 @@ def test_picks_the_shuttle_of_this_court(sound):
     assert after[0] >= 0.85 and after[1] >= 0.75
 
 
-def test_hits_stay_the_same_with_only_the_shuttle():
+def test_hits_are_not_worse_with_only_the_shuttle():
     # 雑音のあるときの打球は、場面 1 つでは良くも悪くもなるので ``agent/checks/check_clutter_hits.py``（3 場面）で見る
     kw = dict(camera_name="side", n_sessions=1, n_rallies=4, seed=31)
     old, new = (hits_benchmark(pick=p, opts=ClutterOptions.clean(), **kw) for p in (False, True))
-    assert (new["tp"], new["fp"]) == (old["tp"], old["fp"])
+    assert new["tp"] >= old["tp"] and new["fp"] <= old["fp"]
+    # 横のカメラのネット前の遅い軌道は、打球音の後に始まれば残すので、点の数で選ぶ前の選び方より多く見つかる
+    # （S35。乱数 31 で 23 → 26 本、見つけすぎ 1 → 0 本）
+    assert new["tp"] > old["tp"]
 
 
 def test_an_overlapping_tail_is_trimmed():
@@ -62,6 +65,27 @@ def test_an_overlapping_tail_is_trimmed():
     assert max(tab.use_start[a], tab.use_start[b]) > min(tab.use_end[a], tab.use_end[b])
     out, _ = shuttle_tracks(d, CAM, CFG, pick=True)
     assert out.frame.is_unique
+
+
+@pytest.mark.parametrize("speed, sound, kept", [(0.092, True, True), (0.092, False, False), (0.08, True, False)])
+def test_a_slow_track_after_a_click_is_kept(speed, sound, kept):
+    """画面の上で遅い（画像の幅 0.1/秒 より遅い）だけで落ちる軌道も、打球音のすぐ後に始まれば残す（S35。遠くから横に撮った
+    ネット前のショットは 0.093〜0.098）。音がない・遅すぎる（0.085 より遅い）ときは前のまま落とす。"""
+    det, onsets = _scene(32, ClutterOptions.clean())
+    d = det.drop(columns=["source"])
+    tab = track_table(d, CAM, CFG).set_index("track_id")
+    feat = track_features(d, tab.reset_index(), CAM, CFG, onsets)
+    # 打球音の後に始まり、画像の上の速さが 0.1〜0.12 の軌道を、始まりの点を中心に縮めて遅くする
+    tid = int(tab.reset_index().track_id[(feat.sound0 > 0) & tab.reset_index().image_speed.between(0.1, 0.12).to_numpy()
+                                         & tab.reset_index().keep.to_numpy()].iloc[0])
+    g = d.track_id == tid
+    p0 = d.loc[g & (d.visible > 0)].sort_values("timestamp")[["x_px", "y_px"]].iloc[0].to_numpy(float)
+    f = speed / tab.image_speed[tid]
+    d.loc[g, ["x_px", "y_px"]] = p0 + (d.loc[g, ["x_px", "y_px"]].to_numpy(float) - p0) * f
+    slow = track_table(d, CAM, CFG)
+    assert not slow.set_index("track_id").keep[tid]
+    out = pick_tracks(d, slow, CAM, CFG, onsets if sound else None).set_index("track_id")
+    assert out.keep[tid] == kept and out.selected[tid] == kept
 
 
 def test_empty_and_all_dropped():

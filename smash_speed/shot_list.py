@@ -280,6 +280,8 @@ class TrackFilter:
     min_image_speed: float = 0.1      # 画像の上の速さ（1 コマごとの移動の中央値）の下限 [画像の幅/s]。ゆっくり動く物
                                       # （手に持って歩くシャトル・人の動き。IMG_4397 の 97〜99.5 s で 0.07〜0.08）を落とす。
                                       # 飛んでいるシャトルは、ゆっくり落ちる軌道でも 0.15 ほど以上（練習の動画 3 本と IMG_4397）
+    min_image_speed_sound: float = 0.085  # 打球音のすぐ後に始まる軌道の下限（``track_pick.pick_tracks`` だけで使う）。
+                                      # 遠くから横に撮ったネット前のショットは 0.093〜0.098（合成の横のカメラ。S35）
     min_inside: float = 0.8           # 視線がコートの空間を通る点の割合
     min_speed_mps: float = 3.0        # コートの空間のいちばん奥にあるとしたときの速さの上限 [m/s] がこれより遅い
                                       # 軌道を落とす（人の歩き・手足の動き。飛んでいるシャトルは頂点の近くでも 3 m/s 以上）
@@ -334,10 +336,12 @@ def track_table(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: Tra
                      "speed_max_mps": v_max, "edge_start": bool(min(u0, 1.0 - u0) < flt.edge_margin)})
     tab = pd.DataFrame(rows, columns=["track_id", "n", "t_start", "t_end", "duration_s", "image_speed", "extent",
                                       "inside", "speed_max_mps", "edge_start"])
-    tab["keep"] = ((tab.n >= flt.min_points) & (tab.duration_s >= flt.min_duration_s)
-                   & (tab.image_speed <= flt.max_image_speed) & (tab.image_speed >= flt.min_image_speed)
-                   & (tab.extent >= flt.min_extent)
-                   & (tab.inside >= flt.min_inside) & (tab.speed_max_mps >= flt.min_speed_mps))
+    other = ((tab.n >= flt.min_points) & (tab.duration_s >= flt.min_duration_s)
+             & (tab.image_speed <= flt.max_image_speed) & (tab.extent >= flt.min_extent)
+             & (tab.inside >= flt.min_inside) & (tab.speed_max_mps >= flt.min_speed_mps))
+    tab["keep"] = other & (tab.image_speed >= flt.min_image_speed)
+    # 遅いだけで落ちた軌道のうち、打球音の後に始まれば残してよいもの（``track_pick.pick_tracks`` で音を見て決める）
+    tab["keep_if_sound"] = other & ~tab.keep & (tab.image_speed >= flt.min_image_speed_sound)
     return tab
 
 
