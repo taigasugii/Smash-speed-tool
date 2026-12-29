@@ -162,6 +162,115 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
     return out
 
 
+@dataclass(frozen=True)
+class JoinOptions:
+    """速いコマの動画でゆっくり飛ぶシャトルの、細切れの軌道をつなぐ条件（``join_fragments``。S37）。"""
+
+    min_fps: float = 100.0          # これより遅いコマの動画ではつながない（1 コマの動きが大きく、今の検出で切れない）
+    min_points: int = 10            # つなぐ軌道の点の数の下限（数コマの切れ端は端の向き・速さがあてにならない）
+    max_gap_s: float = 0.06         # A の終わりから B の始まりまでの間の上限 [s]
+    max_overlap_s: float = 0.07     # 重なりの上限 [s]（``TrackFilter.max_overlap_s`` と同じ）
+    end_s: float = 0.04             # 端の速さを測る長さ [s]
+    tol_px: float = 3.0             # A の終わりから延ばした位置と、B の始まりのずれの許し [px]（元の解像度）
+    tol_frac: float = 0.5           # 延ばした時間に動く距離に対する、ずれの許しの割合
+    min_cos: float = 0.5            # 端の向きのそろい方（打った所は向きが逆になるのでつながない）
+    max_ratio: float = 2.5          # 端の速さの比の上限
+    break_score: float = 1.2        # 数える向きの変化の大きさ（``hits.find_hits`` の ``min_track_score`` と同じ）
+
+
+def _end_motion(t: np.ndarray, px: np.ndarray, at_end: bool, span_s: float) -> tuple[np.ndarray, np.ndarray]:
+    """軌道の端（``at_end`` なら終わり）の位置と速さ [px/s]（端から ``span_s`` の点に直線を当てはめる）。"""
+    m = t >= t[-1] - span_s if at_end else t <= t[0] + span_s
+    tt, pp = t[m], px[m]
+    if len(tt) < 2:
+        return px[-1 if at_end else 0], np.zeros(2)
+    c = np.polyfit(tt - tt.mean(), pp, 1)
+    t_end = tt[-1] if at_end else tt[0]
+    return c[1] + c[0] * (t_end - tt.mean()), c[0]
+
+
+def _n_breaks(pts: pd.DataFrame, fps: float, min_score: float) -> int:
+    """点（1 コマに 2 つあれば先の方）の、音のない打球になる大きさの向きの変化の数（``hits.track_breaks``）。"""
+    from smash_speed.hits import track_breaks
+
+    pts = pts.sort_values("timestamp", kind="stable").drop_duplicates("frame")
+    if len(pts) < 6:
+        return 0
+    return sum(b.kind == "track" and b.score >= min_score for b in track_breaks(pts, fps))
+
+
+def join_fragments(det: pd.DataFrame, tab: pd.DataFrame, o: JoinOptions | None = None) -> pd.DataFrame:
+    """速いコマの動画で、1 コマにほとんど動かないシャトルの軌道は、今の検出で 0.1〜0.3 秒ごとに切れ、
+    1 本ずつでは短い・広がりが小さいとして絞り込み（``track_table``）に落ちる（240 fps のネットの後。S37）。
+    A の終わりのすぐ後（または少し重なって）に B が始まり、A の終わりを延ばした位置に B の始まりがあり、端の向きと速さが
+    そろっていれば、B を A の続きにする（``track_id`` を付けかえ、重なったコマの B の点は捨てる）。
+    片方は 1 本では絞り込みで落ちる（``tab`` の ``keep`` が偽の）組だけにし、残る軌道どうしはつながない。
+    つないだ軌道に、前は使わなかった音のない向きの変化（``hits.track_breaks`` の ``track``）が増えるなら、その並びはつながない
+    （頂点の曲がり・つなぎ目の揺れが打球に見え、ショットが 2 つに割れる。合成の横 240 fps のネット・角 240 fps のサーブ）。
+    つないだものがなければ ``det`` をそのまま返す。
+    """
+    o = o or JoinOptions()
+    if tab.empty or _fps(det) < o.min_fps:
+        return det
+    vis = det[(det.visible > 0) & det.x_px.notna()]
+    keep = dict(zip(tab.track_id, tab.keep))
+    ends = {}
+    for tid, g in vis.groupby("track_id"):
+        if tid not in keep or len(g) < o.min_points:
+            continue
+        g = g.sort_values("timestamp")
+        t, px = g.timestamp.to_numpy(float), g[["x_px", "y_px"]].to_numpy(float)
+        ends[tid] = (t[0], t[-1], *_end_motion(t, px, False, o.end_s), *_end_motion(t, px, True, o.end_s))
+    ids = sorted(ends, key=lambda k: ends[k][0])
+    succ: dict[int, tuple[float, int]] = {}
+    for a in ids:
+        a0, a1, _, _, pa, va = ends[a]
+        for b in ids:
+            b0, b1, pb, vb, _, _ = ends[b]
+            if b == a or not (-o.max_overlap_s <= b0 - a1 <= o.max_gap_s) or b1 <= a1 or (keep[a] and keep[b]):
+                continue
+            na, nb = float(np.linalg.norm(va)), float(np.linalg.norm(vb))
+            if na < 1e-6 or nb < 1e-6 or float(va @ vb) / (na * nb) < o.min_cos or max(na, nb) / min(na, nb) > o.max_ratio:
+                continue
+            dt = b0 - a1
+            d = float(np.linalg.norm(pa + va * dt - pb))
+            if d <= o.tol_px + o.tol_frac * na * abs(dt) and (a not in succ or d < succ[a][0]):
+                succ[a] = (d, b)
+    # B を前にしたい A が 2 つ以上あれば、いちばん近い A だけ
+    pred: dict[int, tuple[float, int]] = {}
+    for a, (d, b) in succ.items():
+        if b not in pred or d < pred[b][0]:
+            pred[b] = (d, a)
+    if not pred:
+        return det
+    root = {}
+    for a in ids:
+        if a in pred:
+            p = pred[a][1]
+            root[a] = root.get(p, p)
+    members: dict[int, list[int]] = {}
+    for b, r in root.items():
+        members.setdefault(r, [r]).append(b)
+    fps = _fps(det)
+    bad = {r for r, m in members.items()
+           if _n_breaks(vis[vis.track_id.isin(m)], fps, o.break_score)
+           > sum(_n_breaks(vis[vis.track_id == k], fps, o.break_score) for k in m if keep[k])}
+    root = {b: r for b, r in root.items() if r not in bad}
+    if not root:
+        return det
+    out = det.copy()
+    tid = out.track_id.to_numpy().copy()
+    for b in ids:                      # 始まりの順に付けかえる（A がさらに前の軌道の続きなら、その番号にそろう）
+        if b in root:
+            tid[tid == b] = root[b]
+    out["track_id"] = tid
+    # 同じ軌道の同じコマに点が 2 つあれば、前からあった方（付けかえていない方）を残す
+    v = out[out.visible > 0].assign(_moved=det.track_id.isin(list(root)).to_numpy()[(out.visible > 0).to_numpy()])
+    v = v.sort_values(["_moved", "timestamp"], kind="stable")
+    drop = v.index[v.duplicated(["track_id", "frame"], keep="first")]
+    return out.drop(index=drop).reset_index(drop=True)
+
+
 def used_points(det: pd.DataFrame, tab: pd.DataFrame) -> pd.Series:
     """``pick_tracks`` で選んだ軌道の、使う時間の中の点（``det`` と同じ並びの真偽の列）。"""
     sel = tab[tab.selected].set_index("track_id")

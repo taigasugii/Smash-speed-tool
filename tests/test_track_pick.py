@@ -94,3 +94,49 @@ def test_empty_and_all_dropped():
     out, tab = shuttle_tracks(det, CAM, CFG, pick=True, onsets=[(0.0, 10.0)])
     assert not len(tab) and int(out.visible.sum()) == 0 and len(out) == 2
     assert all(len(w) == len(FEATURES) for w, _ in COEF.values())
+
+
+def _frag_det(fps: float, parts: list[tuple[int, int, int, np.ndarray]]) -> pd.DataFrame:
+    """（軌道の番号, 始まりのコマ, 終わりのコマ, コマ → 位置の配列）から、重なった軌道も残した検出の形を作る。"""
+    rows = []
+    for tid, f0, f1, path in parts:
+        for f in range(f0, f1 + 1):
+            rows.append((f, f / fps, float(path[f, 0]), float(path[f, 1]), 1, 0.5, tid))
+    return pd.DataFrame(rows, columns=["frame", "timestamp", "x_px", "y_px", "visible", "confidence", "track_id"]
+                        ).sort_values(["frame", "track_id"], kind="stable").reset_index(drop=True)
+
+
+def test_slow_fragments_are_joined_into_one_track():
+    """240 fps でゆっくり飛ぶシャトルの、絞り込みで落ちる切れ端どうし・残る軌道へ続く切れ端は 1 本につなぐ（S37）。
+    打ち返した所（向きが逆）・残る軌道どうし・遅いコマの動画・つなぎ目で音のない打球に見えるほど曲がる所はつながない。"""
+    from smash_speed.track_pick import join_fragments
+
+    fps = 240.0
+    rng = np.random.default_rng(0)
+    k = np.arange(400)
+    # 1 コマ 0.6 px で左へ動き、ゆるく下がる（ネットの後の遅いシャトル）。300 コマ目で打ち返して右へ
+    x = np.where(k < 300, 900 - 0.6 * k, 900 - 0.6 * 300 + 2.0 * (k - 300))
+    y = np.where(k < 300, 400 + 0.0004 * k ** 2, 400 + 0.0004 * 300 ** 2 - 1.5 * (k - 300))
+    path = np.column_stack([x, y]) + rng.normal(0, 0.1, (400, 2))
+    det = _frag_det(fps, [(1, 0, 40, path), (2, 43, 80, path), (3, 78, 299, path), (4, 301, 360, path)])
+    tab = pd.DataFrame({"track_id": [1, 2, 3, 4], "keep": [False, False, True, True]})
+    out = join_fragments(det, tab)
+    vis = out[out.visible > 0]
+    assert sorted(set(vis.track_id)) == [1, 4]                  # 1・2・3 は 1 本、打ち返した後の 4 は別
+    one = vis[vis.track_id == 1]
+    assert one.frame.is_unique and one.frame.min() == 0 and one.frame.max() == 299
+    assert len(one) == 41 + 38 + 222 - 3                         # 重なった 3 コマは前からあった方だけ
+    # 残る軌道どうしはつながない・遅いコマの動画では何もしない
+    assert join_fragments(det, tab.assign(keep=True)) is det
+    slow = det.assign(timestamp=det.frame / 60.0)
+    assert join_fragments(slow, tab) is slow
+    # つなぎ目で 45 度曲がる（音のない打球に見える）並びはつながない。まっすぐなら同じ間でもつなぐ
+    d = np.array([-1.0, 1.0]) / np.sqrt(2) * 2.0
+    turn = np.column_stack([900 - 2.0 * k, np.full(400, 400.0)])
+    turn[60:] = turn[59] + d * np.arange(1, 341)[:, None]
+    det2 = _frag_det(fps, [(1, 0, 59, turn), (2, 61, 120, turn)])
+    tab2 = pd.DataFrame({"track_id": [1, 2], "keep": [False, False]})
+    assert join_fragments(det2, tab2) is det2
+    straight = np.column_stack([900 - 2.0 * k, np.full(400, 400.0)]) + rng.normal(0, 0.1, (400, 2))
+    det3 = _frag_det(fps, [(1, 0, 59, straight), (2, 61, 120, straight)])
+    assert sorted(set(join_fragments(det3, tab2).track_id)) == [1]

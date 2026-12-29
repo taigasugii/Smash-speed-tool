@@ -403,8 +403,12 @@ def shuttle_tracks(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: 
     """
     tab = track_table(det, camera, cfg, flt)
     if pick:
-        from smash_speed.track_pick import pick_tracks, used_points
+        from smash_speed.track_pick import join_fragments, pick_tracks, used_points
 
+        # 速いコマの動画でゆっくり飛ぶシャトルの、細切れの軌道をつないでから絞り込み直す（S37）
+        joined = join_fragments(det, tab)
+        if joined is not det:
+            det, tab = joined, track_table(joined, camera, cfg, flt)
         tab = pick_tracks(det, tab, camera, cfg, onsets)
         return one_per_frame(det, used_points(det, tab)), tab
     tab["selected"] = select_tracks(tab, flt)
