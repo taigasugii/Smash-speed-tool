@@ -134,6 +134,36 @@ def test_refine_hit_times_reaches_across_an_unseen_gap(rally_fit, cam):
     assert abs(old - early[k].t_hit) <= 0.03 + 1e-6 and abs(old - t_true) > 0.01
 
 
+def test_refine_hit_times_does_not_jump_to_a_near_miss_in_a_gap(rally_fit, cam):
+    """切れ目の中でも、軌道が離れたまま近づいただけの所へは、当てはめのずれが大きくても ±0.03 秒より遠く動かさない。"""
+    import dataclasses
+
+    from smash_speed.shot_fit import crossing_time, cut_observations
+
+    rally, _, fits = rally_fit
+    k = next(i for i, s in enumerate(rally.segments[1:], 1) if s.speed0 > 20)
+    t_true = rally.segments[k].t_hit
+    prev, cur = fits[k - 1], fits[k]
+
+    def case(off_m: float, rms_px: float) -> tuple[list, float, float]:
+        """次のショットの軌道をコートの長い向きに ``off_m`` ずらし（交わらなくする）、当てはめのずれを ``rms_px`` にした、45 ms 早い打球。"""
+        f = [dataclasses.replace(prev.fit, rms_px=rms_px),
+             dataclasses.replace(cur.fit, rms_px=rms_px, p0=cur.fit.p0 + np.array([off_m, 0.0, 0.0]))]
+        out = list(fits)
+        out[k - 1] = dataclasses.replace(prev, fit=f[0], obs=cut_observations(prev.obs, -np.inf, t_true - 0.15))
+        out[k] = dataclasses.replace(cur, fit=f[1], t_hit=t_true - 0.045,
+                                     obs=cut_observations(cur.obs, t_true + 0.1, np.inf))
+        t, d = crossing_time(*f, cam, PHYS, t_true - 0.145, t_true + 0.055)
+        return out, t, d
+
+    apart, t, d = case(-0.4, 6.0)
+    assert 6.0 < d < 3 * (6.0 + 6.0) and abs(t - apart[k].t_hit) > 0.03    # 前の決まりなら動かしていた
+    assert abs(refine_hit_times(apart, cam, PHYS)[k] - apart[k].t_hit) <= 0.03 + 1e-6
+    meet, t, d = case(0.0, 6.0)                                            # 本当に交わっていれば、ずれが大きくても動かす
+    assert d <= 6.0
+    assert abs(refine_hit_times(meet, cam, PHYS)[k] - t_true) < 0.003
+
+
 def test_audio_hit_times_subtract_the_sound_delay(rally_fit, cam):
     """打球音の時刻から、打点からカメラまでの音の遅れを引いた時刻にする。交わる時刻と近ければそのまま。"""
     rally, _, fits = rally_fit
