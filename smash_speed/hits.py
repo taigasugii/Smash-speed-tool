@@ -337,7 +337,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               rally_gap_s: float = 3.0, min_lag_pairs: int = 3, lag_tol_s: float = 0.03, weak_scale: float = 0.8,
               audio_before_start: bool = True,
               players: pd.DataFrame | None = None, max_reach: float = 0.8, reach_window_s: float = 0.1,
-              same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True, **break_kw) -> list[Hit]:
+              same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True,
+              wide_match_s: float = 0.2, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -375,6 +376,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             指していることがある）
         rally_both_sides: 偽なら、軌道の変化のない打球音は、前後どちらかにシャトルが見えていれば打球にする
             （基礎打ちの、続いた打ち合いの最初と最後の打球は、片側にシャトルが見えない）
+        wide_match_s: 組にならなかった強い打球音（``min_audio_strength`` 以上）のこれだけ以内に、音のない向きの変化の打球があれば、
+            同じ打球として音の時刻にする [s]（振ったラケットの点が軌道につながって、向きの変化がずれた所）。``match_s`` 以下なら使わない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -416,6 +419,25 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         if b.kind == "track_gap" or b.score >= min_track_score:
             conf = float(np.clip(0.5 + 0.1 * b.score, 0.5, 0.85)) if b.kind == "track" else 0.5
             hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=conf, t_track=b.t))
+    # 振ったラケットの点がシャトルの軌道につながると（打つ前後にシャトルが隠れ、近くのラケットの点が続きになる）、
+    # 向きの変化は打球から 0.1〜0.2 秒ずれて打球音と組にならず、音は「前後にシャトルが見えていて向きが変わっていない」で捨てられる。
+    # 組にならなかった強い打球音の ``wide_match_s`` 以内に、音のない向きの変化の打球があれば、同じ打球として音の時刻にする
+    wide: set[int] = set()
+    if wide_match_s > match_s:
+        for i, (ta, s) in enumerate(audio):
+            if i in used or s < min_audio_strength or any(abs(h.t - ta) <= match_s for h in hits):
+                continue
+            near_h = [h for h in hits if h.method == "track" and abs(h.t - ta) <= wide_match_s]
+            if not near_h:
+                continue
+            h = min(near_h, key=lambda h: abs(h.t - ta))
+            # ほかの強い音の方が近い変化は、その音の打球
+            if any(j != i and j not in used and sj >= min_audio_strength and abs(tj - h.t) < abs(ta - h.t)
+                   for j, (tj, sj) in enumerate(audio)):
+                continue
+            used.add(i)
+            h.t, h.method, h.audio_strength, h.t_audio, h.confidence = ta, "audio+track", s, ta, 0.8
+            wide.add(id(h))
     weak: list[TrackBreak] | None = None
     for i, (ta, s) in enumerate(audio):
         if i in used:
@@ -466,7 +488,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             in_gap = (g is not None and h.audio_strength >= min_audio_strength
                       and g[0] - lag_tol_s <= h.t <= g[1] + lag_tol_s)
             if (h.method == "audio+track" and h.score >= 1.0 and abs(h.t - h.t_track) > lag_tol_s
-                    and not (id(h) in start and h.t < h.t_track) and not in_gap):
+                    and not (id(h) in start and h.t < h.t_track) and not in_gap and id(h) not in wide):
                 h.t, h.method, h.t_audio = h.t_track, "track", None
     hits.sort(key=lambda h: h.t)
     reach = None
