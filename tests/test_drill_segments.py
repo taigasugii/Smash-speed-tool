@@ -201,6 +201,54 @@ def test_drill_segments_check_compares_with_baseline_and_skips(tmp_path, monkeyp
     assert mod.run(ctx)["skipped"]
 
 
+def test_normal_segments_check_notices_a_drop_the_model_check_cannot_see(tmp_path, monkeypatch):
+    """ふつうの見つけ方の区切りだけが悪くなったら失敗にする。保存した検出がなければ飛ばす。"""
+    path = Path(__file__).resolve().parents[1] / "agent" / "checks" / "check_drill_segments_normal.py"
+    spec = importlib.util.spec_from_file_location("check_drill_segments_normal", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "BASELINE", tmp_path / "baseline.json")
+    ctx = {"root": tmp_path, "config": {}}
+    d, n = tmp_path / "outputs" / "drills" / "IMG_5286", tmp_path / "outputs" / "drills_normal" / "IMG_5286"
+    for folder, names in ((d, ("detections.csv", "onsets.csv", "people.csv")), (n, ("detections.csv",))):
+        assert mod.run(ctx)["skipped"]      # 片方だけでは比べられない
+        folder.mkdir(parents=True)
+        for name in names:
+            (folder / name).write_text(name, encoding="utf-8")
+    counts = {k: {"tp": 8, "fp": 2, "fn": 2} for k in mod.KEYS}
+    used = []
+
+    class Check:
+        _sides_check = staticmethod(mod._model_check()._sides_check)
+
+        @staticmethod
+        def analyze_video(folder, truth, windows, size, detections):
+            used.append((folder, detections, windows))
+            return counts
+
+    monkeypatch.setattr(mod, "_model_check", lambda: Check)
+    assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert used[0][0] == d and used[0][1] == n / "detections.csv"
+    assert len(used[0][2]) == 4             # 2 + 1 + 1 区間
+    counts = {**counts, "found/segments": {"tp": 7, "fp": 2, "fn": 3}}
+    assert not mod.run(ctx)["ok"]
+    (n / "detections.csv").write_text("changed", encoding="utf-8")
+    assert mod.run(ctx)["skipped"]
+
+
+def test_normal_segments_check_keeps_the_rallies_of_each_truth_file_apart():
+    path = Path(__file__).resolve().parents[1] / "agent" / "checks" / "check_drill_segments_normal.py"
+    spec = importlib.util.spec_from_file_location("check_drill_segments_normal", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    truth = mod.load_truth()
+    assert sum(len(w) for _, w in truth.values()) == 20
+    for t, windows in truth.values():
+        t = t.dropna(subset=["rally"])
+        where = [next(i for i, (a, b) in enumerate(windows) if a <= x <= b) for x in t.t_s]
+        assert (t.assign(where=where).groupby("rally")["where"].nunique() == 1).all()
+
+
 def test_match_segments_and_breaks():
     truth = pd.DataFrame({"t_start": [0.0, 10.0, 20.0], "t_end": [5.0, 15.0, 25.0]})
     pred = pd.DataFrame({"t_start": [0.5, 10.2, 13.0, 20.0], "t_end": [5.2, 12.0, 15.0, 26.5]})

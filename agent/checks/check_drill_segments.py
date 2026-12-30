@@ -38,15 +38,15 @@ def _sides_check():
     return mod
 
 
-def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: tuple[int, int]
-                  ) -> dict[str, dict[str, int]]:
-    """打球を見つけて打った側を決め、区切って、正解のある区間の数を返す。"""
+def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: tuple[int, int],
+                  detections: Path | None = None) -> dict[str, dict[str, int]]:
+    """打球を見つけて打った側を決め、区切って、正解のある区間の数を返す。``detections`` は別のシャトルの検出を使うとき。"""
     import numpy as np
     import pandas as pd
 
     from smash_speed.drill import assign_drill_sides, drill_hits, score_drill_segments
 
-    det = pd.read_csv(d / "detections.csv")
+    det = pd.read_csv(detections or d / "detections.csv")
     on = pd.read_csv(d / "onsets.csv")
     fps = 1.0 / float(np.median(np.diff(np.unique(det.timestamp.to_numpy(float)))))
     hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size,
