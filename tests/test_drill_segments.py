@@ -120,6 +120,22 @@ def test_sounds_without_a_moving_shuttle_are_left_out_of_streak_ends():
     assert split_streaks(inside, det, W, H, SegmentOptions(silent_span=0.01)).n_hits.tolist() == [6]
 
 
+def test_offscreen_hits_at_the_ends_stay_in_the_rally():
+    # 5.0〜8.0 の 6 本の前と後に、シャトルが写らない打球音。打った側が入れ替わり、間もふだんどおりなら画面の外の打球として残す
+    rally = _hits(5.0 + 0.6 * np.arange(6))
+    det = _det(20.0, [(4.95, 8.05)])
+    det.loc[det.visible > 0, "x_px"] += 400 * (np.arange(int((det.visible > 0).sum())) % 20) / 20.0
+    first, last = Hit(4.3, side="o", method="audio"), Hit(8.7, side="h", method="audio")
+    assert (rally[0].side, rally[-1].side) == ("h", "o")
+    seg = split_streaks([first, *rally, last], det, W, H)
+    assert seg.n_hits.tolist() == [8] and seg.t_start.iloc[0] == 4.3 and seg.t_end.iloc[0] == 8.7
+    assert split_streaks([first, *rally, last], det, W, H, SegmentOptions(silent_keep_factor=0.0)).n_hits.tolist() == [6]
+    # 同じ側・打った側が分からない・間が長い・ほかに打球がない音は、今までどおり外す
+    for h in (Hit(8.7, side="o", method="audio"), Hit(8.7, method="audio"), Hit(9.1, side="h", method="audio"),
+              Hit(15.0, side="h", method="audio")):
+        assert split_streaks([*rally, h], det, W, H).n_hits.tolist() == [6]
+
+
 def test_floor_bounce_sounds_are_dropped():
     # 打球は y 500 で打球音が強い。床（y 950）で跳ねる音は弱い打球だけ外し、強い音の低い打球（下からの球出し）は残す
     t = 1.0 + 0.6 * np.arange(14)
