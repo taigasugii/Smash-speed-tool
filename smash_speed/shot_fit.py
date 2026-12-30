@@ -623,6 +623,9 @@ def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, m
     足元からの時刻 ``foot_hit_times`` と押し合うので含めない）の中なら、切れ目の中で
     ``gap_shift_s`` まで動かす（切れ目からの打球の時刻は、前後の 2 次式が近づく所なので数十 ms ずれる。
     ±``max_shift_s`` では届く所で 2 つの軌道がまだ離れていて直さず、スマッシュが 143 → 133 km/h になっていた。S30）。
+    ただし ±``max_shift_s`` より遠くへは、交わる所の距離が ``max_gap_px`` 以内のときだけ動かす（当てはめのずれでは緩めない）。
+    見えない間に延ばした軌道は、当てはめが悪いほど遠くまで外れるので、離れたまま近づいただけの所
+    （実動画の 30 fps で 9〜18 px）へ動かすと、打った時刻が 50 ms ほど遅れていた。
     """
     out = [sf.t_hit for sf in fits]
     for i in range(1, len(fits)):
@@ -642,6 +645,10 @@ def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, m
         if sf.obs is not None and len(sf.obs.t):
             hi = min(hi, float(sf.obs.t[0]) + 0.02)
         c = crossing_time(prev.fit, sf.fit, camera, phys, lo, hi)
+        if c is not None and abs(c[0] - sf.t_hit) > max_shift_s + 1e-9 and c[1] > max_gap_px:
+            # 遠くで本当に交わっているのではない。いつもの幅の中だけで見る
+            c = crossing_time(prev.fit, sf.fit, camera, phys, max(lo, sf.t_hit - max_shift_s),
+                              min(hi, sf.t_hit + max_shift_s))
         if c is not None and c[1] <= max(max_gap_px, 3 * (prev.fit.rms_px + sf.fit.rms_px)):
             out[i] = c[0]
     return out
