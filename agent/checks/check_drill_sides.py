@@ -56,11 +56,13 @@ def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: t
     import pandas as pd
 
     from smash_speed.drill import assign_drill_sides, drill_hits, score_drill_hits
+    from smash_speed.video_io import load_wav
 
     det = pd.read_csv(d / "detections.csv")
     on = pd.read_csv(d / "onsets.csv")
     fps = 1.0 / float(np.median(np.diff(np.unique(det.timestamp.to_numpy(float)))))
-    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size)
+    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size,
+                      sound=load_wav(d / "audio.wav") if (d / "audio.wav").exists() else None)     # 音が残っていれば音色も使う
     assign_drill_sides(hits, det, pd.read_csv(d / "people.csv"), *frame_size)
     total = dict.fromkeys(COUNTS, 0)
     for w in windows:

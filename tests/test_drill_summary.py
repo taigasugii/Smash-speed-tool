@@ -5,6 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 
+from smash_speed import drill
 from smash_speed.drill import (DETECT_INFO_FILE, HITS_FILE, HITS_VERSION, SEGMENTS_FILE, STATS_FILE, load_drill_kind, summarize,
                                summarize_dir)
 from smash_speed.rally_report import REPORT_FILE, build_drill_report, trend_svg
@@ -159,8 +160,9 @@ def test_only_single_hits():
     assert st["n_streaks"] == 0 and st["n_single"] == 3 and st["streak_hits"]["median"] is None and st["streaks"] == []
 
 
-def test_summarize_dir_brings_an_older_output_up_to_date(tmp_path):
+def test_summarize_dir_brings_an_older_output_up_to_date(tmp_path, monkeypatch):
     # 種類を変えるなどでまとめだけ書き直しても、区切り・数え方と版がずれない。検出がなければ版は変えない
+    monkeypatch.setattr(drill, "SEGMENTS_ONLY_SINCE", 2)         # 版 2 と、打球の見つけ方は同じとする
     hits, seg, dur = _session([0.6], n_streaks=2)
     path = tmp_path / DETECT_INFO_FILE
     hits.to_csv(tmp_path / HITS_FILE, index=False)
