@@ -36,7 +36,7 @@ from smash_speed.video_io import check_video, probe
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
-HITS_VERSION = 5     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+HITS_VERSION = 6     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
 SEGMENTS_ONLY_SINCE = 5   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
 
 
@@ -853,6 +853,8 @@ class SegmentOptions:
     # 打つ人が画面の外にいる本当の打球が端で外れることもある（合成の区切りは少し下がる。JOURNAL 2026-11-29 G4b）
     silent_span: float = 0.05
     silent_window_s: float = 0.5
+    # ただし、打ち合いの中の隣の打球と打った側が違い、間が ``tempo`` のこの倍以内なら、画面の外で打った球として残す（N21。0 なら残さない）
+    silent_keep_factor: float = 1.5
     # 見落としらしい区切りの印（G5。区切り方は変えない）：同じ人が続けて打ったと出て区切った間（``same_side``。間の相手の打球を 1 本
     # 見落とすとこうなる）が ``tempo`` の ``join_max_factor`` 倍以下（ちょうど 1 本分なら約 2 倍）で、その間シャトルが
     # ``join_frac`` 以上の割合で見えているか、続けて見えなかった時間が ``tempo`` の ``join_blank_factor`` 倍以下で、いちばん下の
@@ -917,6 +919,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     - 間がふだんより長く、その間シャトルがふだんより低い所（床の近く）まで落ちた（``floor``）
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
     区切った後、打ち合いの端にある「シャトルが動いていない打球音」（``_silent_sound``）は打ち合いに入れない（それだけの打ち合いは消える）。
+    ただし、隣の打球と打った側が違い、間もふだんどおりなら、画面の外で打った球として残す（``SegmentOptions.silent_keep_factor``）。
 
     Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""。``maybe_miss`` は
     その区切りが打球の見落としだけかもしれない印。``SegmentOptions.join_max_factor``）。
@@ -987,10 +990,13 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     reasons.append("")
     joins.append(False)
     if det is not None and len(t_v) and o.silent_span > 0:
+        def _in_rally(h: Hit, near: list[Hit]) -> bool:
+            return any(h.side and n.side and h.side != n.side and abs(n.t - h.t) <= o.silent_keep_factor * tempo for n in near)
+
         for g in groups:
-            while g and _silent_sound(g[0], t_v, uv_v, width, o):
+            while g and not _in_rally(g[0], g[1:2]) and _silent_sound(g[0], t_v, uv_v, width, o):
                 del g[0]
-            while g and _silent_sound(g[-1], t_v, uv_v, width, o):
+            while g and not _in_rally(g[-1], g[-2:-1]) and _silent_sound(g[-1], t_v, uv_v, width, o):
                 del g[-1]
         reasons = [r for g, r in zip(groups, reasons) if g]
         joins = [j for g, j in zip(groups, joins) if g]
