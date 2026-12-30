@@ -42,6 +42,17 @@ def find_drill_dir(name: str, cfg: dict[str, Any], root: Path = ROOT) -> Path | 
     return None
 
 
+def saved_sound(d: Path) -> Any:
+    """保存してある打球音の波形（音色に使う）。``drills_g3`` には音がないので、同じ動画の ``drills`` も探す。なければ None。"""
+    from smash_speed.video_io import load_wav
+
+    for out in ("", *OUT_DIRS):
+        p = (d.parent.parent / out / d.name if out else d) / "audio.wav"
+        if p.exists():
+            return load_wav(p)
+    return None
+
+
 def files_hash(d: Path) -> str:
     """使うファイルの中身のハッシュ（改行の形の違いは無視する）。"""
     h = hashlib.sha1()
@@ -56,13 +67,12 @@ def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: t
     import pandas as pd
 
     from smash_speed.drill import assign_drill_sides, drill_hits, score_drill_hits
-    from smash_speed.video_io import load_wav
 
     det = pd.read_csv(d / "detections.csv")
     on = pd.read_csv(d / "onsets.csv")
     fps = 1.0 / float(np.median(np.diff(np.unique(det.timestamp.to_numpy(float)))))
     hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size,
-                      sound=load_wav(d / "audio.wav") if (d / "audio.wav").exists() else None)     # 音が残っていれば音色も使う
+                      sound=saved_sound(d))
     assign_drill_sides(hits, det, pd.read_csv(d / "people.csv"), *frame_size)
     total = dict.fromkeys(COUNTS, 0)
     for w in windows:
