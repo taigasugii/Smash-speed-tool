@@ -49,7 +49,8 @@ def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: t
     det = pd.read_csv(d / "detections.csv")
     on = pd.read_csv(d / "onsets.csv")
     fps = 1.0 / float(np.median(np.diff(np.unique(det.timestamp.to_numpy(float)))))
-    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size)
+    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size,
+                      sound=_sides_check().saved_sound(d))
     assign_drill_sides(hits, det, pd.read_csv(d / "people.csv"), *frame_size)
     return score_drill_segments(hits, det, truth, windows, *frame_size)
 

@@ -610,6 +610,7 @@ python -m smash_speed.shot_list outputs/synth_rally/rally.mp4 --calib outputs/sy
 この合成ラリーには人・隣のコート・検出の誤りがないので、実動画ではこれより下がる（足したものは `synth_clutter` の節）。
 
 **基礎打ちの動画**：練習の種類が分かっている動画（画面で選んだもの）は、続いた打ち合いの並びから打球を選ぶ（見落としと見つけすぎが減る）。
+音のある動画では、その動画のはっきりした打球とそうでない音の音色の違いを覚え、迷う候補を選び直す（`drill_tone.py`。違いが分からない動画では使わない）。
 種類の分からない動画と試合の動画は今までどおり。`--drill-hits on` / `off` でいつも使う・使わないにできる。
 
 **選手の位置を使う**：ショットの一覧を `--players` で出すと、選手の位置（`players.csv`）を打球を見つける前に出し、
@@ -1343,6 +1344,7 @@ smash_speed/
   rally_report.py       1 本の動画の統計を 1 枚のページ（report.html）にまとめる
   history.py            日付ごとの記録の推移（history.csv・history.html。基礎打ちは drill_history.csv・drill_monthly.csv）
   drill.py              基礎打ちの解析（コート合わせなし：打球・打った側・続いた打ち合い・まとめ）
+  drill_tone.py         基礎打ちの打球音の音色（動画ごとに、はっきりした打球とそうでない音の違いを覚える）
   video_queue.py        フォルダの中の新しい動画をまとめて解析する
   overlay.py            シャトルの通り道・種類・初速を重ねた動画と、見どころの動画
   shot_labels.py        ショットの種類の正解ラベル（shot_labels.csv）

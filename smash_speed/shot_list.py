@@ -436,6 +436,17 @@ def hit_onsets(meta: VideoMeta, cfg: dict[str, Any], out_dir: Path, audio: Path 
     return [(t, s) for t, s in ons if lo <= t <= hi]
 
 
+def onset_sound(meta: VideoMeta, out_dir: Path, audio: Path | None = None) -> tuple[np.ndarray, int] | None:
+    """``hit_onsets`` が打球音を探した波形とサンプリング周波数（基礎打ちの打球の音色に使う。``drill_tone``）。
+
+    スローモーションにした動画は、音も伸びて音色が変わるので None。
+    """
+    path = Path(audio) if audio is not None else Path(out_dir) / "audio.wav"
+    if abs(meta.time_scale - 1.0) > 0.01 or not path.exists():
+        return None
+    return load_wav(path)
+
+
 # =============================================================================
 # ラリーごとの当てはめと種類
 # =============================================================================
@@ -924,7 +935,8 @@ def bridge_unseen(shots: list[Shot], hs: list[Hit], camera: Camera, phys: Physic
 
 
 def drill_shot_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, camera: Camera,
-                    players: pd.DataFrame | None = None, rally_gap_s: float = 3.0) -> list[Hit] | None:
+                    players: pd.DataFrame | None = None, rally_gap_s: float = 3.0,
+                    sound: tuple[np.ndarray, int] | None = None) -> list[Hit] | None:
     """基礎打ちの見つけ方（``drill.drill_hits``。続いた打ち合いの並びごと選ぶ）で見つけた打球に、コートの上の打った側を付ける。
 
     ``find_hits`` は 1 本ずつ決めるので、テンポの速い基礎打ちでは見落とし・見つけすぎが多い。打球音がない・並びを選ぶ手がかりが
@@ -936,7 +948,7 @@ def drill_shot_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
     if not onsets:
         return None
     size = (camera.width, camera.height)
-    hits = pick_drill_hits(det, fps, onsets, size, drill_rule_hits(det, fps, onsets, size))
+    hits = pick_drill_hits(det, fps, onsets, size, drill_rule_hits(det, fps, onsets, size), sound=sound)
     if not hits:
         return None
     reach = None
@@ -1073,7 +1085,8 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     drill_kind = drill_kind_for(o.video, out) if o.drill_hits == "auto" else None
     used_drill_hits = False
     if o.drill_hits == "on" or drill_kind is not None:
-        picked = drill_shot_hits(det, meta.capture_fps, onsets, camera, players if o.hit_players else None, o.rally_gap_s)
+        picked = drill_shot_hits(det, meta.capture_fps, onsets, camera, players if o.hit_players else None, o.rally_gap_s,
+                                 onset_sound(meta, out, o.audio) if onsets else None)
         if picked is not None:
             hits, used_drill_hits = picked, True
             progress("[進行] 基礎打ちの動画なので、続いた打ち合いの並びから打球を選んだ")

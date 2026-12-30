@@ -28,7 +28,7 @@ from smash_speed.hits import Hit, find_hits, match_hits
 from smash_speed.session_change import drill_change_words, drill_changes, streak_rows
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, TRY_BASELINE_HINT, ShotListOptions, TrackFilter,
                                    choose_tracknet, detect_all, hit_onsets, load_detections, one_per_frame,
-                                   recorded_at, select_tracks, tracknet_detections, tracknet_hint)
+                                   onset_sound, recorded_at, select_tracks, tracknet_detections, tracknet_hint)
 from smash_speed.slow_motion import add_warning, slow_motion_warning
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import check_video, probe
@@ -36,8 +36,8 @@ from smash_speed.video_io import check_video, probe
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
-HITS_VERSION = 4     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
-SEGMENTS_ONLY_SINCE = 2   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
+HITS_VERSION = 5     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+SEGMENTS_ONLY_SINCE = 5   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
 
 
 # =============================================================================
@@ -91,21 +91,21 @@ DRILL_HIT_KWARGS: dict[str, Any] = {
 
 
 def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, frame_size: tuple[int, int],
-               pick: bool = True, **kw: Any) -> list[Hit]:
+               pick: bool = True, sound: tuple[np.ndarray, int] | None = None, **kw: Any) -> list[Hit]:
     """絞り込んだ検出と打球音から打球を見つける（``hits.find_hits``。コート合わせがないので、打った側は空欄）。
 
     練習は続けて打つので、``rally_gap_s`` は既定のまま。打った側をそろえる単位は G3 で決める。
     見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を、``drop_floor_bounces`` で床に落ちた音を、
     ``drop_weak_hits`` でシャトルの動きのない打球音と飛んでいる途中の弱い変化を外す。
     最後に、この決まりの打球を手がかりの 1 つにして、候補の並びごと選び直す（``drill_pick``。G2f）。打球音がないとき・打球が
-    少ないとき・``pick`` が偽のときは、決まりの打球をそのまま返す。
+    少ないとき・``pick`` が偽のときは、決まりの打球をそのまま返す。``sound``（打球音を探した波形とサンプリング周波数）があれば、音色も使う（N20）。
     """
     rule = drill_rule_hits(det, fps, onsets, frame_size, **kw)
     if not (pick and onsets):
         return rule
     from smash_speed.drill_pick import pick_drill_hits
 
-    picked = pick_drill_hits(det, fps, onsets, frame_size, rule)
+    picked = pick_drill_hits(det, fps, onsets, frame_size, rule, sound=sound)
     return rule if picked is None else picked
 
 
@@ -385,7 +385,8 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
         check_slow_with_people(det, meta, o.start_s, o.end_s, progress)
         lap("slow_check")
 
-    hits = drill_hits(det, meta.capture_fps, onsets, (meta.width, meta.height))
+    hits = drill_hits(det, meta.capture_fps, onsets, (meta.width, meta.height),
+                      sound=onset_sound(meta, out, o.audio) if onsets else None)
     hits_table(hits).to_csv(out / HITS_FILE, index=False)
     lap("hits")
     t_lo = float(det.timestamp.min())
