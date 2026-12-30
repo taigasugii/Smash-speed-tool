@@ -5,6 +5,7 @@
    コマンドでは、設定の ``detection.shot_list_model`` が置いてあればそれを使う（F1c。``choose_tracknet``）。
 2. 打球音（音声があれば）と軌道の向きの変化から、すべての打球の時刻と打った側を出す（``hits.find_hits``）。
    向きの変化がなく捨てた打球音は、3 の当てはめが合わないショットの中にあれば確かめ直す（``_hidden_hits``）。
+   音のある動画で、打球音のない向きの変化だけの打球は、前後が 1 本の飛行として合えば外す（``_quiet_breaks``）。
 3. 打球の間隔で組に分け、組ごとに軌道と初速を当てはめる（``shot_fit.fit_shots``）。ほかの組の検出が
    混ざらないよう、組の前後で検出を切り分ける。``joint_fit=True`` なら、その後に組の中のショットをつないで
    まとめて当てはめ直し、長いショットからシャトルの終端速度も求める（``rally_fit.fit_rallies``）。
@@ -454,7 +455,7 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                  players: pd.DataFrame | None = None, rally_threads: int | None = None, joint: JointOptions | None = None,
                  joint_info: dict[str, Any] | None = None, fit_backend: str = "cpu",
                  batch_processes: int | None = None, priors: ShotPriors | None = None,
-                 hidden: list[Hit] | None = None, bridge: bool = True) -> list[Shot]:
+                 hidden: list[Hit] | None = None, bridge: bool = True, merge_quiet: bool = False) -> list[Shot]:
     """打球ごとに軌道と初速を当てはめ、種類を決めた ``Shot`` の列（時刻の順。ラリーの番号つき）。
 
     Args:
@@ -482,6 +483,8 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
             その音で 2 つに分けるとずれが減って速さが跳ね上がるなら、打球として ``hits`` に足して、そのラリーを当てはめ直す
             （``_hidden_hits``）
         bridge: シャトルが見えず初速の出ないショットに、前後のショットからつないだ初速を入れる（``bridge_unseen``）
+        merge_quiet: 打球音のない向きの変化だけで決めた打球の前後を 1 本の飛行として当てはめ直し、ずれがほとんど増えなければ
+            その打球を ``hits`` から外して、そのラリーを当てはめ直す（``_quiet_breaks``。音のある動画で使う）
     """
     opts =FitOptions.from_config(cfg, **({} if ci else {"ci_method": "none"}))
     backend = resolve_backend(fit_backend)
@@ -552,6 +555,18 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                                            max_rms_frac, workers, players, "cpu", priors)
                     by_group[g] = to_shots(g, fitted[g][0])
                 progress(f"[進行] 打球音の所で軌道が別の飛行に変わっていたので、打球を {len(add)} 本足しました")
+        if merge_quiet:
+            drop = _quiet_breaks(fitted, hits, groups, det, camera, phys, opts, max_kmh, max_rms_frac * camera.width,
+                                 workers, cfg.get("events", {}).get("speed_of_sound_mps", 343.0))
+            if drop:
+                gone = {i for _, i in drop}
+                hits[:] = [h for i, h in enumerate(hits) if i not in gone]
+                groups = rally_groups(hits, rally_gap_s)   # 打球の間を外すだけなので、ラリーの分け方は変わらない
+                for g in sorted({g for g, _ in drop}):
+                    fitted[g] = _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh,
+                                           max_rms_frac, workers, players, "cpu", priors)
+                    by_group[g] = to_shots(g, fitted[g][0])
+                progress(f"[進行] 打球音のない向きの変化が 1 本の飛行の中だったので、打球を {len(drop)} 本外しました")
         if joint is not None and groups:
             t0 = time.time()
             n_before = sum(s.speed_kmh is not None for g in by_group for s in by_group[g])
@@ -747,6 +762,46 @@ def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: 
                 if two[1].speed_kmh >= jump * float(np.linalg.norm(st[1])) * MPS_TO_KMH:
                     out.append((g, replace(h, side=side_of(float(two[1].fit.p0[0])))))
                     break
+    return out
+
+
+def _quiet_breaks(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: list[Hit], groups: list[list[int]],
+                  det: pd.DataFrame, camera: Camera, phys: PhysicsParams, opts: FitOptions, max_kmh: float,
+                  max_rms_px: float, workers: int = 1, speed_of_sound_mps: float = 343.0, ratio: float = 1.3,
+                  min_px: float = 0.5, min_kept: float = 0.9) -> list[tuple[int, int]]:
+    """音のある動画で、打球音のない向きの変化（``method`` が "track"）だけで決めた打球のうち、前後の 2 本のショットを
+    1 本の飛行として当てはめ直しても、ずれ（RMS）が 2 本のまとめたずれの ``ratio`` 倍（``min_px`` 以上）以下で、
+    使えたコマが ``min_kept`` 以上残るものを返す（``analyze_hits`` の ``merge_quiet``。外す打球の ``hits`` の番号と、そのラリーの番号の組）。
+
+    30 fps の角のカメラでは、頂点の近くで遅くなったシャトルの画面の上の向きの揺れを打球にしてしまう（合成ラリー 28 本の見つけすぎ
+    20 本のうち 18 本。S39）。本当の打球は、1 本の飛行では合わずずれが何倍にもなる（実動画の音のない打球の正解で 52〜90 倍、
+    外さなかったもので 1.7 倍から）。画像の上の軌道だけで外すと、実動画で当てはめが次の物までまたいだ（S35）ので、当てはめで確かめる。
+    """
+    vis_t = det.timestamp.to_numpy(float)
+    out: list[tuple[int, int]] = []
+    for g, (fits, _) in sorted(fitted.items()):
+        idx = groups[g]
+        k = 1
+        while k < len(fits):
+            h = hits[idx[k]]
+            a, b = fits[k - 1], fits[k]
+            if (h.method != "track" or h.audio_strength > 0 or a.fit is None or b.fit is None or a.t_cut is not None
+                    or a.fit.rms_px > max_rms_px or b.fit.rms_px > max_rms_px):
+                k += 1
+                continue
+            part = det[(vis_t >= a.t_hit - 0.5) & (vis_t <= b.t_end)]
+            one = fit_shots(part, [a.t_hit], camera, phys, [a.side], opts, workers=workers, max_rms_px=max_rms_px,
+                            max_kmh=max_kmh, t_last=b.t_end, t_audio=[hits[idx[k - 1]].t_audio],
+                            speed_of_sound_mps=speed_of_sound_mps)[0]
+            n = np.array([a.n_obs, b.n_obs], float)
+            r2 = float(np.sqrt(np.sum(n * np.array([a.fit.rms_px, b.fit.rms_px]) ** 2) / n.sum()))
+            ok = (one.fit is not None and one.speed_kmh <= max_kmh and one.n_obs >= min_kept * n.sum()
+                  and one.fit.rms_px <= max(min_px, ratio * r2))
+            if ok:
+                out.append((g, idx[k]))
+                k += 2      # 続けて外すと、2 本先までまたぐので 1 つおき
+            else:
+                k += 1
     return out
 
 
@@ -1012,10 +1067,12 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
     joint_info: dict[str, Any] = {}
     # 前後にシャトルが見えていて向きの変化がなかった打球音は、当てはめが合わないショットの中にあれば確かめ直す（S33）
     hidden = unused_onsets(hits, onsets, det) if onsets and not used_drill_hits else None
+    # 打球音のない向きの変化だけの打球は、前後が 1 本の飛行として合えば外す（S39）
     shots = analyze_hits(det, hits, camera, phys, cfg, o.rally_gap_s, workers=workers, progress=progress,
                          players=players if o.hitter_prior else None,
                          joint=(o.joint_options or JointOptions()) if o.joint_fit else None, joint_info=joint_info,
-                         fit_backend=o.fit_backend, priors=o.priors, hidden=hidden)
+                         fit_backend=o.fit_backend, priors=o.priors, hidden=hidden,
+                         merge_quiet=bool(onsets) and not used_drill_hits)
     lap("fit")
     rallies = split_rallies(shots, det, RallyOptions(max_gap_s=o.rally_gap_s), cfg.get("court"))
     write_shots(out / SHOTS_FILE, shots)

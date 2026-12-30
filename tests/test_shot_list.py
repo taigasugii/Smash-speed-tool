@@ -186,6 +186,39 @@ def test_hidden_push_gets_a_bridged_speed_in_the_shot_list():
     assert _match(without, truth)[6].speed_kmh is None
 
 
+def test_quiet_break_inside_one_flight_is_merged_back():
+    """音のある動画で、打球音のない向きの変化（``track``）だけで決めた打球が 1 本の飛行の途中にあれば、前後を 1 本で当てはめ直して
+    ずれが増えないので外し、そのショットの初速を戻す。本当の打球は、1 本では合わないので外さない（S39）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(0), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    truth = rally.to_shots(0.0, phys=PHYS)
+    k = max(range(1, len(seg) - 1), key=lambda i: seg[i + 1].t_hit - seg[i].t_hit)   # いちばん長い飛行の途中に置く
+    t_mid = 0.5 * (seg[k].t_hit + seg[k + 1].t_hit)
+
+    def hits_with(quiet: list[int]) -> list[Hit]:
+        hs = [Hit(s.t_hit, s.side, "track" if i in quiet else "audio+track", audio_strength=0.0 if i in quiet else 40.0,
+                  t_audio=None if i in quiet else s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0)
+              for i, s in enumerate(seg)]
+        return sorted(hs + [Hit(t_mid, "o" if seg[k].side == "h" else "h", "track", score=1.5)], key=lambda h: h.t)
+
+    msgs: list[str] = []
+    hits = hits_with([])
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, merge_quiet=True, workers=4)
+    assert len(hits) == len(seg) and all(abs(h.t - t_mid) > 0.05 for h in hits)
+    assert len(shots) == len(seg) and any("打球を 1 本外しました" in m for m in msgs)
+    found = _match(shots, truth)[k]
+    assert found is not None and abs(found.speed_kmh / truth[k].speed_kmh - 1) < 0.05
+    # 外さなければ、正解にない打球が 1 本残る（前の形）
+    before = analyze_hits(det, hits_with([]), cam, PHYS, CFG, ci=False, progress=lambda m: None, workers=4)
+    assert len(before) == len(seg) + 1
+    # 本当の打球が音のない向きの変化だけでも、外さない
+    hits = hits_with([k])
+    analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, workers=4)
+    assert any(abs(h.t - seg[k].t_hit) < 0.05 for h in hits)
+
+
 def test_hitter_feet_from_players_are_used(monkeypatch):
     """選手の位置（``players.csv`` の形）を渡すと、打球ごとの打つ人の足元を ``fit_shots`` に渡す（ROADMAP D3c）。"""
     rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
