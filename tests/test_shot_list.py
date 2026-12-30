@@ -219,6 +219,35 @@ def test_quiet_break_inside_one_flight_is_merged_back():
     assert any(abs(h.t - seg[k].t_hit) < 0.05 for h in hits)
 
 
+def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
+    """打球音のすぐ後の音のない向きの変化を打球にして、サーブに 5 コマ未満しか残らず当てはめられなかったときも、前後を 1 本で
+    当てはめ直して外し、サーブの初速と打った側を戻す（合成の角 30 fps 乱数 0 の形。S40）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(0), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    truth = rally.to_shots(0.0, phys=PHYS)
+    t_quiet = seg[0].t_hit + 0.11
+    other = "o" if seg[0].side == "h" else "h"
+
+    def hits_with() -> list[Hit]:
+        # 1 本多く数えたので、サーブの側が反対になっている
+        hs = [Hit(s.t_hit, other if i == 0 else s.side, "audio+track", audio_strength=40.0,
+                  t_audio=s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0) for i, s in enumerate(seg)]
+        return sorted(hs + [Hit(t_quiet, seg[0].side, "track", score=1.5)], key=lambda h: h.t)
+
+    before = analyze_hits(det, hits_with(), cam, PHYS, CFG, ci=False, progress=lambda m: None, workers=4)
+    assert len(before) == len(seg) + 1 and before[0].speed_kmh is None   # サーブの飛行が後の打球に取られている
+    msgs: list[str] = []
+    hits = hits_with()
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, merge_quiet=True, workers=4)
+    assert len(hits) == len(seg) and all(abs(h.t - t_quiet) > 0.05 for h in hits)
+    assert hits[0].side == seg[0].side
+    serve = _match(shots, truth)[0]
+    assert serve is not None and serve.side == seg[0].side
+    assert abs(serve.speed_kmh / truth[0].speed_kmh - 1) < 0.05
+
+
 def test_hitter_feet_from_players_are_used(monkeypatch):
     """選手の位置（``players.csv`` の形）を渡すと、打球ごとの打つ人の足元を ``fit_shots`` に渡す（ROADMAP D3c）。"""
     rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)

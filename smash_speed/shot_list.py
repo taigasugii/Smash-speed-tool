@@ -559,10 +559,13 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
             drop = _quiet_breaks(fitted, hits, groups, det, camera, phys, opts, max_kmh, max_rms_frac * camera.width,
                                  workers, cfg.get("events", {}).get("speed_of_sound_mps", 343.0))
             if drop:
-                gone = {i for _, i in drop}
+                gone = {i for _, i, _ in drop}
+                for _, i, side in drop:   # 前の打球の当てはめがなかったときは、つないだ飛行の打点の側にする
+                    if side:
+                        hits[i - 1] = replace(hits[i - 1], side=side)
                 hits[:] = [h for i, h in enumerate(hits) if i not in gone]
                 groups = rally_groups(hits, rally_gap_s)   # 打球の間を外すだけなので、ラリーの分け方は変わらない
-                for g in sorted({g for g, _ in drop}):
+                for g in sorted({g for g, _, _ in drop}):
                     fitted[g] = _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh,
                                            max_rms_frac, workers, players, "cpu", priors)
                     by_group[g] = to_shots(g, fitted[g][0])
@@ -768,37 +771,50 @@ def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: 
 def _quiet_breaks(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: list[Hit], groups: list[list[int]],
                   det: pd.DataFrame, camera: Camera, phys: PhysicsParams, opts: FitOptions, max_kmh: float,
                   max_rms_px: float, workers: int = 1, speed_of_sound_mps: float = 343.0, ratio: float = 1.3,
-                  min_px: float = 0.5, min_kept: float = 0.9) -> list[tuple[int, int]]:
+                  min_px: float = 0.5, min_kept: float = 0.9, min_obs: int = 5
+                  ) -> list[tuple[int, int, str | None]]:
     """音のある動画で、打球音のない向きの変化（``method`` が "track"）だけで決めた打球のうち、前後の 2 本のショットを
     1 本の飛行として当てはめ直しても、ずれ（RMS）が 2 本のまとめたずれの ``ratio`` 倍（``min_px`` 以上）以下で、
-    使えたコマが ``min_kept`` 以上残るものを返す（``analyze_hits`` の ``merge_quiet``。外す打球の ``hits`` の番号と、そのラリーの番号の組）。
+    使えたコマが ``min_kept`` 以上残るものを返す（``analyze_hits`` の ``merge_quiet``。そのラリーの番号・外す打球の ``hits`` の番号・
+    前の打球の打った側を直すときはその側（直さなければ None）の組）。
 
     30 fps の角のカメラでは、頂点の近くで遅くなったシャトルの画面の上の向きの揺れを打球にしてしまう（合成ラリー 28 本の見つけすぎ
     20 本のうち 18 本。S39）。本当の打球は、1 本の飛行では合わずずれが何倍にもなる（実動画の音のない打球の正解で 52〜90 倍、
     外さなかったもので 1.7 倍から）。画像の上の軌道だけで外すと、実動画で当てはめが次の物までまたいだ（S35）ので、当てはめで確かめる。
+
+    前のショットが、打った後のコマが ``min_obs`` 未満で当てはめられていなかったときも確かめる（ずれは後のショットだけと比べる）。
+    打球音のすぐ後で減速するサーブの向きの揺れを打球にすると、サーブの飛行が後の打球に取られ、サーブの初速が出ない
+    （合成の角 30 fps 乱数 0：0.29 秒の打球音のサーブに 2 コマ、0.41 秒の音のない打球に 54 コマ。S40）。
+    このときの前の打球の側は、打球の数を 1 本多く数えて決めたものなので、つないだ飛行の打点の側に直す（側は決めずに当てはめる）。
     """
     vis_t = det.timestamp.to_numpy(float)
-    out: list[tuple[int, int]] = []
+    out: list[tuple[int, int, str | None]] = []
     for g, (fits, _) in sorted(fitted.items()):
         idx = groups[g]
         k = 1
         while k < len(fits):
             h = hits[idx[k]]
             a, b = fits[k - 1], fits[k]
-            if (h.method != "track" or h.audio_strength > 0 or a.fit is None or b.fit is None or a.t_cut is not None
-                    or a.fit.rms_px > max_rms_px or b.fit.rms_px > max_rms_px):
+            unseen = a.fit is None and a.n_obs < min_obs   # 前のショットはコマが足りず当てはめていない
+            if (h.method != "track" or h.audio_strength > 0 or (a.fit is None and not unseen) or b.fit is None
+                    or a.t_cut is not None or (a.fit is not None and a.fit.rms_px > max_rms_px)
+                    or b.fit.rms_px > max_rms_px):
                 k += 1
                 continue
             part = det[(vis_t >= a.t_hit - 0.5) & (vis_t <= b.t_end)]
-            one = fit_shots(part, [a.t_hit], camera, phys, [a.side], opts, workers=workers, max_rms_px=max_rms_px,
-                            max_kmh=max_kmh, t_last=b.t_end, t_audio=[hits[idx[k - 1]].t_audio],
+            one = fit_shots(part, [a.t_hit], camera, phys, ["" if unseen else a.side], opts, workers=workers,
+                            max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=b.t_end, t_audio=[hits[idx[k - 1]].t_audio],
                             speed_of_sound_mps=speed_of_sound_mps)[0]
-            n = np.array([a.n_obs, b.n_obs], float)
-            r2 = float(np.sqrt(np.sum(n * np.array([a.fit.rms_px, b.fit.rms_px]) ** 2) / n.sum()))
+            if unseen:
+                n = np.array([a.n_obs + b.n_obs], float)
+                r2 = b.fit.rms_px
+            else:
+                n = np.array([a.n_obs, b.n_obs], float)
+                r2 = float(np.sqrt(np.sum(n * np.array([a.fit.rms_px, b.fit.rms_px]) ** 2) / n.sum()))
             ok = (one.fit is not None and one.speed_kmh <= max_kmh and one.n_obs >= min_kept * n.sum()
                   and one.fit.rms_px <= max(min_px, ratio * r2))
             if ok:
-                out.append((g, idx[k]))
+                out.append((g, idx[k], side_of(float(one.fit.p0[0])) if unseen else None))
                 k += 2      # 続けて外すと、2 本先までまたぐので 1 つおき
             else:
                 k += 1
