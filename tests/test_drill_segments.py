@@ -195,6 +195,9 @@ def test_drill_segments_check_compares_with_baseline_and_skips(tmp_path, monkeyp
     counts = {k: {"tp": 8, "fp": 2, "fn": 2} for k in mod.KEYS}
     monkeypatch.setattr(mod, "analyze_video", lambda *a: counts)
     assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert "音色を使わずに測った：IMG_5286" in mod.run(ctx)["summary"]
+    (d / "audio.wav").write_bytes(b"")
+    assert "音色" not in mod.run(ctx)["summary"]
     monkeypatch.setattr(mod, "analyze_video", lambda *a: {**counts, "found/breaks": {"tp": 7, "fp": 2, "fn": 3}})
     assert not mod.run(ctx)["ok"]
     (d / "people.csv").write_text("changed", encoding="utf-8")
@@ -215,6 +218,9 @@ def test_normal_segments_check_notices_a_drop_the_model_check_cannot_see(tmp_pat
         folder.mkdir(parents=True)
         for name in names:
             (folder / name).write_text(name, encoding="utf-8")
+    assert "IMG_5286（音がない）" in mod.run(ctx)["summary"]     # 音色を使わない数字を基準と比べない
+    assert mod.run(ctx, make_baseline=True)["skipped"]
+    (d / "audio.wav").write_bytes(b"")
     counts = {k: {"tp": 8, "fp": 2, "fn": 2} for k in mod.KEYS}
     used = []
 
