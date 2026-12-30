@@ -8,7 +8,7 @@
 0.12〜0.57 で、ふつうの動画と重なる。まちがって言わない方を大事にして線を引いたので、8 倍はほぼ見つかり、4 倍は遠くから撮ったものだけ見つかる。
 
 画面の幅で割った速さは、カメラが近いほど速く出る。画面の上の大きさの目安があれば、それで割った速さでも確かめる（S26）：
-- コート合わせがあるとき（ショットの一覧）：コートの中央の打点の高さでの 1 m あたりの画素（``camera_px_per_m``）で割り、[m/s] にする。
+- コート合わせがあるとき（ショットの一覧）：コートの中央（片側しか写らなければ写っている所の真ん中）の打点の高さでの 1 m あたりの画素（``camera_px_per_m``）で割り、[m/s] にする。
 - 人の枠があるとき（基礎打ちの打った側。``drill.sides_for_dir``）：2 人の枠の高さの中央値の平均で割り、[人の高さ/秒] にする。
   打った側を決めない解析（``drill.detect``）でも、24 コマだけ人を探して、分けていない枠の高さ（``person_height_px``）で割る（S29）。
 コート合わせの縮尺があるときは、縮尺だけで決める（S28）。画面の幅で割った速さは、遠い角のカメラのふつうの動画でも線の近くまで
@@ -49,7 +49,9 @@ SLOW_HEIGHTS = 2.0     # 人の枠の高さで割った速さ [人の高さ/秒]
 PERSON_MIN_SCORE = 0.3     # 枠のスコアの下限（``drill.SideOptions.min_score`` と同じ）
 PERSON_MIN_HEIGHT = 0.04   # 枠の高さの下限（画像の高さに対する割合。``drill.SideOptions.min_height`` と同じ）
 PERSON_MIN_FRAMES = 5      # 枠のあるコマがこれより少なければ決めない
-CENTER_M = (0.0, 0.0, 1.5)    # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]
+CENTER_M = (0.0, 0.0, 1.5)    # コート合わせの縮尺を測る点（ネットの下のコートの中央、打点の高さ）[m]。片側のコートしか写らなければ ``seen_center``
+COURT_HALF_M = (6.7, 3.05)    # コートの長さ・幅の半分 [m]
+HALF_SEEN = 0.25              # 手前・奥どちらかのコートの、画面に写る割合がこれより小さければ、片側だけを撮っているとみなす
 # 頂点の近くの下向きの加速度（重さの分。``apex_accels``。S32）。ふつうの動画ではほぼ g で、人の高さ（1.7〜1.8 m）で割ると 約 5.5〜5.8 /秒²、
 # 4 倍に延ばすと 1/16 になる（速さは 1/4）。合成（乱数 0〜15、窓 0.3 秒、頂点 5 つ以上）のふつう 3.5 以上（中央値 5.9）・4 倍と 8 倍 3.0 以下（中央値 1.2。検出の揺れの分）
 APEX_WIN_S = 0.3       # 2 次式を当てる窓の長さ [s]（動画の上の時間）
@@ -121,13 +123,30 @@ def apex_gravity(det: pd.DataFrame, width: int, person_px: float) -> float | Non
     return float(np.median(a)) / person_px
 
 
+def seen_center(camera: Any) -> np.ndarray:
+    """コート合わせの縮尺を測る点 [m]。ふつうはコートの中央。片側のコートしか写っていなければ、写っている所の真ん中。
+
+    ネットのすぐ横から片側のコートを撮ると、コートの中央は画面の端の、カメラにとても近い所になる。そこの縮尺で割ると、
+    打ち合いをしている遠い所のシャトルが実際よりずっと遅く見え、ふつうの動画をスローモーションと言ってしまう（IMG_4521）。
+    """
+    gx, gy = (np.linspace(-h, h, n) for h, n in zip(COURT_HALF_M, (15, 7)))
+    g = np.array([(x, y, CENTER_M[2]) for x in gx for y in gy])
+    uv = camera.project(g)
+    with np.errstate(invalid="ignore"):
+        seen = (uv[:, 0] >= 0) & (uv[:, 0] < camera.width) & (uv[:, 1] >= 0) & (uv[:, 1] < camera.height)
+    halves = [float(seen[h].mean()) for h in (g[:, 0] < 0, g[:, 0] > 0)]
+    if not seen.any() or min(halves) >= HALF_SEEN:
+        return np.asarray(CENTER_M, float)
+    return g[seen].mean(axis=0)
+
+
 def camera_px_per_m(camera: Any) -> float:
-    """コート合わせのカメラで、コートの中央の打点の高さでの 1 m あたりの画素 [px/m]。
+    """コート合わせのカメラで、コートの中央（片側しか写らなければ写っている所の真ん中。``seen_center``）の打点の高さでの 1 m あたりの画素 [px/m]。
 
     コートの長い向きと上向きに 1 m 動いたときの画面の上の長さの 2 乗平均。角・後ろから撮ると長い向きの動きは縮んで写るので、
     カメラからの距離だけで決めるより、カメラの置き場所による違いが小さい（合成のふつうの動画の最も遅いものが 5.5 → 7.3 m/s）。
     """
-    c = np.asarray(CENTER_M, float)
+    c = seen_center(camera)
     steps = []
     for e in ((0.5, 0.0, 0.0), (0.0, 0.0, 0.5)):
         uv = camera.project(np.array([c - e, c + e]))
@@ -136,8 +155,8 @@ def camera_px_per_m(camera: Any) -> float:
 
 
 def camera_px_per_m_up(camera: Any) -> float:
-    """コート合わせのカメラで、コートの中央の打点の高さで上向きに 1 m 動いたときの画面の上の長さ [px/m]（S36。重さは上下の向きに効く）。"""
-    c = np.asarray(CENTER_M, float)
+    """コート合わせのカメラで、``camera_px_per_m`` と同じ所で上向きに 1 m 動いたときの画面の上の長さ [px/m]（S36。重さは上下の向きに効く）。"""
+    c = seen_center(camera)
     uv = camera.project(np.array([c - (0.0, 0.0, 0.5), c + (0.0, 0.0, 0.5)]))
     return float(np.hypot(*(uv[1] - uv[0])))
 
