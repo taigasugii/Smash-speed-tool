@@ -1234,6 +1234,14 @@ def _tempo(dt: np.ndarray) -> dict[str, Any]:
             "iqr_s": round(float(q3 - q1), 3), "cv": round(float(np.std(dt) / mean), 3) if mean > 0 else None}
 
 
+def tempo_headline(tempo: dict[str, Any]) -> str:
+    """レポート・画面と同じテンポの代表値の文（例「テンポ 0.62 秒」、交互の練習は「テンポ 1.00 秒（平均）」）。
+    進行の表示と CLI の最後の行に使い、同じ動画で違う数字が出ないようにする（S42。``rally_report.drill_section`` と同じ選び方・桁）。"""
+    alt = bool(tempo.get("alternating")) and tempo.get("mean_s") is not None
+    v = tempo.get("mean_s" if alt else "median_s")
+    return f"テンポ {'—' if v is None else f'{v:.2f}'} 秒" + ("（平均）" if alt else "")
+
+
 def join_maybe_miss(segments: pd.DataFrame) -> pd.DataFrame:
     """``drill_segments.csv`` の、打球の見落としだけかもしれない区切り（``maybe_miss``）をつないだ表（列は同じ）。"""
     seg = segments.sort_values("t_start").reset_index(drop=True)
@@ -1381,7 +1389,7 @@ def summarize_dir(out_dir: Path, kind: str | None = None, progress: Callable[[st
     (out / STATS_FILE).write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
     write_drill_report(out, stats)
     progress(f"[進行] 練習のまとめ：打球 {stats['n_hits']} 本・続いた打ち合い {stats['n_streaks']} 回・"
-             f"テンポ {stats['tempo']['median_s']} 秒")
+             f"{tempo_headline(stats['tempo'])}")
     return stats
 
 
@@ -1808,7 +1816,7 @@ def main(argv: list[str] | None = None) -> None:
         print("前に画面で直した所（打った側・打った球）は、直したとおりにしました")
     print(f"続いた打ち合い {len(seg)} 回" + (f"（本数のまん中の値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）" if len(seg) else ""))
     stats = summarize_dir(out, a.kind, progress=lambda m: None)
-    print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（テンポ {stats['tempo']['median_s']} 秒）"
+    print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（{tempo_headline(stats['tempo'])}）"
           + ("。" + "。".join(stats["trend_words"]) if stats["trend_words"] else ""))
 
 
