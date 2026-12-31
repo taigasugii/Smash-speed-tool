@@ -305,6 +305,25 @@ def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
     assert abs(serve.speed_kmh / truth[0].speed_kmh - 1) < 0.05
 
 
+def test_sides_are_decided_again_after_removing_a_quiet_break():
+    """音のない向きの変化を 1 本多く数えたために交互からずれた打った側を、外した後に残った打球だけで決め直す
+    （前は、外した打球の前のサーブから 4 本の側が反対のまま残っていた）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng([1, 3]), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng([1, 4]), noise_px=1.0, dropout=0.05)
+    onsets = [(s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0, 40.0) for s in seg]
+    hits = find_hits(det, 30.0, onsets, camera=cam)
+    first = list(hits)
+    assert len(hits) == len(seg) + 1
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")
+    assert len(hits) == len(seg)
+    wrong = [h for h in first if min(abs(h.t - s.t_hit) for s in seg if s.side == h.side) > 0.1]
+    assert len(wrong) >= 4                                       # 外す前の側のままなら、ずれている
+    truth = [s.side for s in seg]
+    assert [h.side for h in hits] == truth and [s.side for s in shots] == truth
+
+
 def test_hitter_feet_from_players_are_used(monkeypatch):
     """選手の位置（``players.csv`` の形）を渡すと、打球ごとの打つ人の足元を ``fit_shots`` に渡す（ROADMAP D3c）。"""
     rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
