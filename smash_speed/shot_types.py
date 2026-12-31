@@ -57,7 +57,11 @@ class RuleThresholds:
     """判定のしきい値。合成ラリー（``synth_rally.SHOT_PROFILES``）の範囲から決めた。"""
 
     overhead_z_m: float = 1.95        # これより高い打点は、頭より上で打ったショット（スマッシュ・クリア・ドロップ）
-    smash_speed_mps: float = 36.0     # 頭より上で、下向きでこれより速ければスマッシュ
+    # 頭より上で、下向きでこれより速ければスマッシュ（前は 36 m/s。あいまいな範囲の合成で、30〜36 m/s の遅いスマッシュが
+    # ドロップになっていた。既定の範囲のドロップは 32 m/s 以上が 1 本だけ。S53）
+    smash_speed_mps: float = 32.0
+    # clear_land_m より深く飛ぶ球は、これより速ければスマッシュ（ドロップと重ならない。水平に近い深いスマッシュがドライブになっていた。S53）
+    smash_deep_speed_mps: float = 30.0
     smash_max_elev_deg: float = 2.0   # スマッシュの打ち出し角の上限（ほぼ水平でも、奥からこの速さならスマッシュ）
     clear_land_m: float = 3.8         # 頭より上で、これより深く飛べばクリア（浅ければドロップ）
     # 頭より下で、これより浅く（ネットの近くに）落ちればネット。ショートサービスラインの位置
@@ -134,7 +138,8 @@ def classify_features(f: ShotFeatures, th: RuleThresholds | None = None) -> str:
         return "serve"
     land = f.land_depth_m if np.isfinite(f.land_depth_m) else 0.0
     if f.hit_z_m >= th.overhead_z_m:
-        if f.elevation_deg <= th.smash_max_elev_deg and f.speed_mps >= th.smash_speed_mps:
+        min_speed = th.smash_deep_speed_mps if land >= th.clear_land_m else th.smash_speed_mps
+        if f.elevation_deg <= th.smash_max_elev_deg and f.speed_mps >= min_speed:
             return "smash"
         if land < th.clear_land_m:
             return "drop"
