@@ -67,6 +67,47 @@ def test_an_overlapping_tail_is_trimmed():
     assert out.frame.is_unique
 
 
+def test_an_overlap_cuts_the_tail_of_the_earlier_track(monkeypatch):
+    """重なりは、前の軌道の方がらしくても前の軌道の終わりを切り、後の軌道の初め（打った直後のシャトル）を残す（S45）。
+    前のように、らしくない方を切ると、後の軌道の初めが切られる。"""
+    import smash_speed.track_pick as tp
+
+    det, _ = _scene(32, ClutterOptions.clean())
+    d = det[det.visible > 0].drop(columns=["source"])
+    ids = d.groupby("track_id").agg(t0=("timestamp", "min"), t1=("timestamp", "max"), n=("frame", "size")).sort_values("t0")
+    a = next(i for i, j in zip(ids.index[:-1], ids.index[1:]) if ids.n[i] >= 14 and ids.n[j] >= 14 and ids.t0[j] - ids.t1[i] < 0.2)
+    b = ids.index[list(ids.index).index(a) + 1]
+    last = d[d.track_id == a].iloc[-1]
+    tail = d[d.track_id == b].head(7).assign(track_id=a, x_px=last.x_px + 3.0 * np.arange(1, 8), y_px=last.y_px)
+    d = pd.concat([d, tail], ignore_index=True).sort_values(["frame", "track_id"], kind="stable")
+    tab = track_table(d, CAM, CFG)
+    # 前の軌道の方がらしいとする
+    monkeypatch.setattr(tp, "shuttle_prob", lambda feat, s: np.where(tab.track_id.to_numpy() == a, 0.99, 0.9))
+    t0b = float(ids.t0[b])
+    new = pick_tracks(d, tab, CAM, CFG).set_index("track_id")
+    assert new.selected[a] and new.selected[b]
+    assert new.use_start[b] == t0b and new.use_end[a] < t0b
+    old = pick_tracks(d, tab, CAM, CFG, o=tp.PickOptions(cut_tail=False)).set_index("track_id")
+    assert old.use_start[b] > t0b and old.use_end[a] == old.t_end[a]
+    out, _ = shuttle_tracks(d, CAM, CFG, pick=True)
+    first = out[(out.visible > 0) & (out.timestamp >= t0b)].iloc[0]
+    assert first.timestamp == t0b and first.frame in set(d[d.track_id == b].frame)
+
+
+def test_side_60fps_hits_with_the_tail_cut(monkeypatch):
+    """雑音を足した合成の横 60 fps（乱数 0 の 1 場面）で、前の軌道の終わりを切ると、らしくない方を切るより打球を多く見つけ、
+    見つけすぎは増えない（S45。乱数 0〜3・40 の 15 場面で再現率 0.800 → 0.835・適合率 0.771 → 0.805）。"""
+    import smash_speed.track_pick as tp
+
+    kw = dict(camera_name="side", n_sessions=1, n_rallies=5, fps=60.0, seed=0)
+    new = hits_benchmark(**kw)
+    pick = tp.pick_tracks
+    monkeypatch.setattr(tp, "pick_tracks", lambda det, tab, camera, cfg, onsets=None, o=None:
+                        pick(det, tab, camera, cfg, onsets, tp.PickOptions(cut_tail=False)))
+    old = hits_benchmark(**kw)
+    assert new["tp"] > old["tp"] and new["fp"] <= old["fp"]
+
+
 @pytest.mark.parametrize("speed, sound, kept", [(0.092, True, True), (0.092, False, False), (0.08, True, False)])
 def test_a_slow_track_after_a_click_is_kept(speed, sound, kept):
     """画面の上で遅い（画像の幅 0.1/秒 より遅い）だけで落ちる軌道も、打球音のすぐ後に始まれば残す（S35。遠くから横に撮った
@@ -175,6 +216,33 @@ def test_flight_away_puts_a_neighbor_court_flight_outside(cam):
             assert a >= 2.0
         else:
             assert a <= 0.3
+
+
+def test_flight_away_takes_the_nearest_of_equally_good_fits(monkeypatch):
+    """ほぼ視線に沿って飛ぶ短い軌道は、どの奥行きでも同じくらい合う。いちばん合う当てはめとのずれの差が ``tie_px`` 以内なら、
+    いちばん近い距離をとる（S46。合成ラリー 角 120・240 fps 乱数 2 のサーブは、ずれ 0.54〜0.60 px の 4 つの当てはめのうち
+    わずかに合う 26 m の方をとって 5 m の外に出され、選ばれなかった）。"""
+    import smash_speed.track_pick as tp
+    from smash_speed.physics import simulate
+    from smash_speed.synth_rally import corner_rally_camera, make_rally
+
+    rms = np.array([[0.54, 0.55, 0.58, 0.60], [0.50, 3.0, 3.0, 3.0], [5.0, 5.0, 5.0, 5.0], [np.nan] * 4])
+    away = np.array([[5.0, 5.0, 0.0, 0.0], [5.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [np.nan] * 4])
+    tracks = [(np.zeros(1), np.zeros((1, 2)))] * 4
+    with monkeypatch.context() as m:
+        m.setattr(tp, "flight_fits", lambda *a, **k: (rms, away))
+        np.testing.assert_array_equal(tp.flight_away(tracks, CAM, CFG), [0.0, 5.0, 0.0, 0.0])
+        np.testing.assert_array_equal(tp.flight_away(tracks, CAM, CFG, tp.AwayOptions(tie_px=0.0)), [5.0, 5.0, 0.0, 0.0])
+    # 角のカメラから見たショートサーブ（画面の上で横に 5 px・縦に 70 px）に、検出の雑音を足しても、コートの中に出る
+    phys = PhysicsParams.from_config(CFG)
+    camera = corner_rally_camera()
+    s = make_rally(np.random.default_rng(2), phys, n_shots=10).to_shots(0.0, phys=phys)[0]
+    t = np.arange(49) / 240.0
+    P, _ = simulate(np.array([s.hit_x_m, s.hit_y_m, s.hit_z_m]), np.array([s.v0_x_mps, s.v0_y_mps, s.v0_z_mps]), 0.0, t, phys)
+    tracks = [(t, camera.project(P) + np.random.default_rng(k).normal(0, 1.0, (len(t), 2))) for k in range(12)]
+    assert s.shot_type == "serve"
+    assert (tp.flight_away(tracks, camera, CFG) <= 0.3).all()
+    assert (tp.flight_away(tracks, camera, CFG, tp.AwayOptions(tie_px=0.0)) > 1.0).any()
 
 
 def test_neighbor_court_tracks_are_picked_less(monkeypatch):

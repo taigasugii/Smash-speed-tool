@@ -202,6 +202,50 @@ def test_click_inside_a_gap_keeps_its_time(t_cross):
     assert hs[1].method == "track" and hs[1].t == pytest.approx(1.0, abs=0.005)
 
 
+def _gap_rally(apex):
+    """240 fps で 0.5・1.0・1.6・2.3 s に打つ。1.3〜2.0 s は見えない。``apex`` なら 1.0 s からの球は上がって下りる 1 本の
+    軌道で、1.6 s に頂点の近くで打たれる。偽なら、1.6 s の打球の後は見えなくなる前の軌道を延ばした線と 1.42 s で交わる直線。"""
+    fps = 240.0
+    t = np.arange(0, 2.8, 1 / fps)
+    uv = np.zeros((len(t), 2))
+    for i, (a, b) in enumerate(zip([0.0, 0.5, 1.0], [0.5, 1.0, 1.6])):   # 左右に打ち返す
+        m = (t >= a) & (t < b)
+        s = t[m] - a
+        uv[m] = np.c_[(600 + 800 * s) if i % 2 == 0 else (1000 - 800 * s), 500 - 300 * s + 600 * s ** 2]
+    m = (t >= 1.0) & (t < 2.3) if apex else (t >= 1.6) & (t < 2.3)
+    if apex:
+        s = t[m] - 1.0
+        uv[m] = np.c_[600 + 300 * s, 500 - 600 * s + 500 * s ** 2]
+    else:
+        p, vb, va, tc = np.array([840.0, 464.0]), np.array([800.0, 60.0]), np.array([-700.0, 150.0]), 1.42
+        uv[m] = p + vb * (tc - 1.3) + va * (t[m] - tc)[:, None]
+    m = t >= 2.3
+    uv[m] = uv[np.flatnonzero(m)[0] - 1] + np.c_[-700 * (t[m] - 2.3), -200 * (t[m] - 2.3)]
+    keep = (t <= 1.3) | (t >= 2.0)
+    rng = np.random.default_rng(0)
+    return _det(t[keep], uv[keep] + rng.normal(0, 0.3, (keep.sum(), 2))), fps
+
+
+def test_click_inside_an_apex_gap_is_the_same_hit():
+    """前後が上がって下りる 1 本の軌道に乗る途切れた所は、前後の式を延ばして交わる時刻が打球から大きくずれ、見えない間の
+    打球音と組にならず、途切れた所の打球と音だけの打球の 2 本になっていた（S44。合成の角 240 fps 乱数 0 で 7.32 秒と 7.61 秒）。
+    見えない間の強い打球音は、途切れた所の打球と組にして音の時刻にする（弱い音・頂点に見えない途切れは前のまま交わる時刻）。"""
+    hits_true = [0.5, 1.0, 1.6, 2.3]
+    clicks = [(h + 0.01, 50.0) for h in hits_true]
+    det, fps = _gap_rally(apex=True)
+    hs = find_hits(det, fps, clicks)
+    m = match_hits(hs, hits_true, tol_s=0.01)
+    assert len(hs) == 4 and m["fp"] == 0 and m["fn"] == 0
+    assert hs[2].method == "audio+track" and abs(hs[2].t_track - 1.6) > 0.1   # 軌道の時刻は大きくずれている
+    # 弱い音（見えない所の音だけでは打球にしない強さ）は前のまま交わる時刻
+    hs = find_hits(det, fps, clicks[:2] + [(1.61, 20.0)] + clicks[3:])
+    assert len(hs) == 4 and hs[2].method == "track_gap" and hs[2].t == hs[2].t_track
+    # 頂点に見えない途切れは、向きの変化が音のない別の打球のことがあるので、前のまま交わる時刻の打球を残す
+    det, fps = _gap_rally(apex=False)
+    hs = find_hits(det, fps, clicks)
+    assert any(h.method == "track_gap" and abs(h.t - 1.6) > 0.1 for h in hs)
+
+
 def test_racket_points_on_the_track_do_not_move_the_hit_away_from_a_strong_click():
     """打つ前後にシャトルが隠れ、振ったラケットの点が飛んできた軌道の続きになると、向きの変化は打球から 0.1〜0.2 秒ずれて
     打球音と組にならない（S41。雑音を足した合成の角の低いカメラで、時刻のずれた打球の 19/20 組がこれ）。強い音の 0.2 秒以内の
