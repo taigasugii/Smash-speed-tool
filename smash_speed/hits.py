@@ -338,7 +338,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               audio_before_start: bool = True,
               players: pd.DataFrame | None = None, max_reach: float = 0.8, reach_window_s: float = 0.1,
               same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True,
-              wide_match_s: float = 0.2, **break_kw) -> list[Hit]:
+              wide_match_s: float = 0.2, weak_min_ratio: float = 0.9,
+              **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -378,6 +379,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             （基礎打ちの、続いた打ち合いの最初と最後の打球は、片側にシャトルが見えない）
         wide_match_s: 組にならなかった強い打球音（``min_audio_strength`` 以上）のこれだけ以内に、音のない向きの変化の打球があれば、
             同じ打球として音の時刻にする [s]（振ったラケットの点が軌道につながって、向きの変化がずれた所）。``match_s`` 以下なら使わない
+        weak_min_ratio: 軌道の変化と組にならなかった打球音の近くの小さな向きの変化（``weak_scale``）を打球にするのは、音の強さが
+            軌道の変化と組になった打球音の強さの中央値のこの倍以上のときだけ（隣のコートの音・足音などの弱い音と、飛んでいる途中の
+            小さな揺れが組になるのを除く。組になった打球音が ``min_lag_pairs`` 本より少なければ使わない）。0 なら強さによらない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -462,6 +466,11 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             h.t, h.method, h.audio_strength, h.t_audio, h.confidence = ta, "audio+track", s, ta, 0.8
             wide.add(id(h))
     weak: list[TrackBreak] | None = None
+    # 小さな向きの変化と組にする音は、この動画の打球音くらいの強さのものだけ。雑音を足した合成で、この道で足した打球は
+    # このコートの打球音（中央値の 0.96 倍以上）ならほぼ正しく、隣のコートの音・足音（多くは 0.85 倍以下）なら 35/36 本が見つけすぎだった（S54）
+    paired_s = [h.audio_strength for h in hits if h.method == "audio+track"]
+    weak_min_s = (weak_min_ratio * float(np.median(paired_s))
+                  if weak_min_ratio > 0 and len(paired_s) >= min_lag_pairs else 0.0)
     for i, (ta, s) in enumerate(audio):
         if i in used:
             continue
@@ -473,7 +482,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                 weak = [b for b in track_breaks(det, fps, threshold_scale=weak_scale, **break_kw)
                         if b.kind == "track"]
             near = [b for b in weak if abs(b.t - ta) <= match_s and not any(abs(h.t - ta) <= match_s for h in hits)]
-            if near:
+            if near and s >= weak_min_s:
                 b = max(near, key=lambda b: b.score)
                 hits.append(Hit(ta, method="audio+track", score=b.score * weak_scale, audio_strength=s,
                                 confidence=0.8, t_track=b.t, t_audio=ta))
