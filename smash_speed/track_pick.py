@@ -10,7 +10,7 @@
 - コートの外にいる距離：軌道を 3 次元の飛行として当てはめた位置がコートの外にどれだけ出るか（``flight_away``）。隣のコートの
   シャトルは視線の上でこのコートの空間も通るので、ほかの手がかりではほとんど見分けられない（S43）。奥行きの決まらない軌道は、
   同じくらい合う当てはめのうちいちばん近いものをとる（S46）
-- 重なり：軌道の終わりが別の物に乗り移ると、次の軌道と重なる。短い方の半分までの重なりは、らしくない方を切り詰めて両方使う
+- 重なり：軌道の終わりが別の物に乗り移ると、次の軌道と重なる。短い方の半分までの重なりは、前の軌道の終わりを切り詰めて両方使う（S45）
 
 学習したモデルの検出はほかの物をほとんど拾わないので、今までの ``select_tracks`` のままにする（``shot_list.shuttle_tracks`` の ``pick``）。
 """
@@ -49,6 +49,10 @@ class PickOptions:
     free_overlap_s: float = 0.07    # これまでの重なりは、同じシャトルの続きとして許す（``TrackFilter.max_overlap_s`` と同じ）
     trim_frac: float = 0.5          # 短い方の長さのこの割合までの重なりは、らしくない方を切り詰めて両方使う
     trim_cost: float = 2.0          # 切り詰めるたびに引く点数
+    # 重なりは前の軌道の終わりを切る（S45）。打った後のシャトルの軌道は打球のすぐ後に始まり、前の軌道の終わりが打球を越えて
+    # 続くのは、振ったラケットなどに乗り移った所。False なら前のように、らしくない方を切る（前の軌道の方がらしいと、
+    # 後の軌道の初めが切られて打球の向きの変化が消える。雑音を足した合成の横 60 fps・乱数 0〜3・40 で、見落とし 107 → 87 本）
+    cut_tail: bool = True
 
 
 def _slope(t: np.ndarray, x: np.ndarray, deg: int) -> np.ndarray:
@@ -300,8 +304,8 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
         ok = (over <= allow) & (t1[:j] < t1[j])
         if not ok.any():
             continue
-        # 切り詰める方（らしくない方）の、重なった時間の分の点数を引く
-        weak = np.where(gain[:j] < gain[j], gain[:j] * rate[:j], gain[j] * rate[j])
+        # 切り詰める方の、重なった時間の分の点数を引く
+        weak = np.where(o.cut_tail | (gain[:j] < gain[j]), gain[:j] * rate[:j], gain[j] * rate[j])
         trim = over > o.free_overlap_s
         g = np.maximum(gap, 0.0)
         dist = np.minimum(np.linalg.norm(p1[:j] - p0[j], axis=1),
@@ -320,7 +324,7 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
     while prev[j] >= 0:
         i = prev[j]
         if t1[i] - t0[j] > o.free_overlap_s:
-            if gain[i] < gain[j]:
+            if o.cut_tail or gain[i] < gain[j]:
                 b[i] = np.nextafter(t0[j], -np.inf)
             else:
                 a[j] = np.nextafter(t1[i], np.inf)
