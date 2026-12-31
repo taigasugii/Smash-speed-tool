@@ -94,6 +94,18 @@ def test_low_lobs_and_nets_before_the_short_service_line():
     assert classify_features(ShotFeatures(12.0, 5.0, 1.6, 1.5, 1.7, 1.6, 2.1)) == "push"
 
 
+def test_high_lifts_from_just_below_the_head_are_clears():
+    """頭のすぐ下（1.7〜1.95 m）から高く深く上げる球はクリア、それより低い打点ならロブのまま（S50）。"""
+    # あいまいな範囲の合成でロブになっていたクリア（打点 1.80〜1.94 m）
+    assert classify_features(ShotFeatures(37.1, 34.1, 1.87, 4.99, 5.37, 4.33, 5.74)) == "clear"
+    assert classify_features(ShotFeatures(36.9, 16.1, 1.82, 4.70, 3.11, 2.72, 6.06)) == "clear"
+    # 実動画の仮のラベルのロブ（打点 1.55 m）・合成のロブ（打点 1.5 m 以下）はロブのまま
+    assert classify_features(ShotFeatures(33.9, 39.8, 1.55, 4.0, 5.50, 4.5, 7.31)) == "lob"
+    assert classify_features(ShotFeatures(18.1, 27.0, 1.23, 1.17, 2.64, 1.64, 6.14)) == "lob"
+    # 同じ打点でも、浅く落ちる・上がらない球はクリアにしない
+    assert classify_features(ShotFeatures(26.7, 22.7, 1.85, 4.74, 2.65, 1.8, 3.2)) != "clear"
+
+
 def test_drill_feeds_are_not_serves_and_impossible_flights_stay_unknown():
     """前の打球からすぐ始まったラリーの最初はサーブにしない。相手が打ち返したのにネットを越えない軌道は unknown。"""
     v = np.array([15.0, 0.0, 15.0]) * 1.4
