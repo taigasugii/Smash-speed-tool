@@ -177,6 +177,33 @@ def test_flight_away_puts_a_neighbor_court_flight_outside(cam):
             assert a <= 0.3
 
 
+def test_flight_away_takes_the_nearest_of_equally_good_fits(monkeypatch):
+    """ほぼ視線に沿って飛ぶ短い軌道は、どの奥行きでも同じくらい合う。いちばん合う当てはめとのずれの差が ``tie_px`` 以内なら、
+    いちばん近い距離をとる（S46。合成ラリー 角 120・240 fps 乱数 2 のサーブは、ずれ 0.54〜0.60 px の 4 つの当てはめのうち
+    わずかに合う 26 m の方をとって 5 m の外に出され、選ばれなかった）。"""
+    import smash_speed.track_pick as tp
+    from smash_speed.physics import simulate
+    from smash_speed.synth_rally import corner_rally_camera, make_rally
+
+    rms = np.array([[0.54, 0.55, 0.58, 0.60], [0.50, 3.0, 3.0, 3.0], [5.0, 5.0, 5.0, 5.0], [np.nan] * 4])
+    away = np.array([[5.0, 5.0, 0.0, 0.0], [5.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [np.nan] * 4])
+    tracks = [(np.zeros(1), np.zeros((1, 2)))] * 4
+    with monkeypatch.context() as m:
+        m.setattr(tp, "flight_fits", lambda *a, **k: (rms, away))
+        np.testing.assert_array_equal(tp.flight_away(tracks, CAM, CFG), [0.0, 5.0, 0.0, 0.0])
+        np.testing.assert_array_equal(tp.flight_away(tracks, CAM, CFG, tp.AwayOptions(tie_px=0.0)), [5.0, 5.0, 0.0, 0.0])
+    # 角のカメラから見たショートサーブ（画面の上で横に 5 px・縦に 70 px）に、検出の雑音を足しても、コートの中に出る
+    phys = PhysicsParams.from_config(CFG)
+    camera = corner_rally_camera()
+    s = make_rally(np.random.default_rng(2), phys, n_shots=10).to_shots(0.0, phys=phys)[0]
+    t = np.arange(49) / 240.0
+    P, _ = simulate(np.array([s.hit_x_m, s.hit_y_m, s.hit_z_m]), np.array([s.v0_x_mps, s.v0_y_mps, s.v0_z_mps]), 0.0, t, phys)
+    tracks = [(t, camera.project(P) + np.random.default_rng(k).normal(0, 1.0, (len(t), 2))) for k in range(12)]
+    assert s.shot_type == "serve"
+    assert (tp.flight_away(tracks, camera, CFG) <= 0.3).all()
+    assert (tp.flight_away(tracks, camera, CFG, tp.AwayOptions(tie_px=0.0)) > 1.0).any()
+
+
 def test_neighbor_court_tracks_are_picked_less(monkeypatch):
     """コートの外にいる距離をらしさに入れると、隣のコートの軌道を選ぶ点が減り、このコートのシャトルの点は減らない（S43）。"""
     import smash_speed.track_pick as tp
