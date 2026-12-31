@@ -47,7 +47,7 @@ from smash_speed.geometry import FlightPlane
 from smash_speed.physics import (MAX_FIT_SPEED_MPS, MPS_TO_KMH, FitOptions, FitResult, Observations, PhysicsParams, fit_trajectory,
                                  simulate, simulate_until_ground)
 from smash_speed.shots import Shot, side_of
-from smash_speed.speed_range import shot_ranges
+from smash_speed.speed_range import UNRELIABLE, shot_ranges
 
 # 平面の当たりをつける格子（ネットを横切る位置 [m] と、コートの x 軸からの向き [deg]）
 GRID_Y_M = (-2.0, 0.0, 2.0)
@@ -1207,6 +1207,12 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         sf = fits[i]
         if sf.fit is not None and np.hypot(*(sf.fit.p0[:2] - feet[i])) > net_reach_m:
             sf.fit, sf.message = None, "ネットに当たったショットの初速を決められませんでした"
+    if opts.ci_method != "none":
+        # 範囲つきで当てはめ直さなかった（コマが少ない・ずれが大きい）・直せなかったものは、範囲の出ない当てはめにする。
+        # 空のままだと、一覧で打球の見つけ方の確かさが初速の確かさになる
+        for sf in fits:
+            if sf.fit is not None and sf.fit.ci_method in (None, "none"):
+                sf.fit.ci_method = UNRELIABLE
     if joint is not None:
         from smash_speed.rally_fit import fit_rallies
 
