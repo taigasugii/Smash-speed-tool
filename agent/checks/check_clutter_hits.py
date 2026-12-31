@@ -25,7 +25,8 @@ N_SESSIONS, N_RALLIES = 3, 5
 SEED = 0
 # N5 で軌道の選び方を直した時点の値（再現率 0.781・適合率 0.637・打った側 0.890。3 本の動画・15 ラリー。前は 0.594・0.463・0.868）から、たまたまの数本の違いでは
 # 落ちないように余裕をとった基準
-MIN = {"recall": 0.69, "precision": 0.55, "side_accuracy": 0.80}
+# S43 で隣のコートの軌道を選ばなくなり、適合率 0.669 → 0.757 になったので、適合率の基準だけ同じくらいの余裕で上げた
+MIN = {"recall": 0.69, "precision": 0.67, "side_accuracy": 0.80}
 
 
 def run(ctx: dict[str, Any] | None = None) -> dict[str, Any]:
