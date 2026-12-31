@@ -297,6 +297,48 @@ def test_side_low_hits_without_sound_with_fast_tracks(monkeypatch):
     kw = dict(camera_name="side_low", n_sessions=1, n_rallies=5, fps=30.0, seed=0, use_audio=False)
     new = hits_benchmark(**kw)
     table = sl.track_table
-    monkeypatch.setattr(sl, "track_table", lambda *a, **k: table(*a, **k).assign(keep_if_fast=False))
+    monkeypatch.setattr(sl, "track_table", lambda *a, **k: table(*a, **k).assign(keep_if_fast=False,
+                                                                                    keep_if_short_fast=False))
+    old = hits_benchmark(**kw)
+    assert new["tp"] > old["tp"] and new["fp"] <= old["fp"]
+
+
+def test_a_short_fast_track_is_picked_only_right_after_another():
+    """30 fps で 4〜5 点しか写らない速いスマッシュは、選んだ軌道のすぐ後に近くで始まるときだけ選ぶ（S52）。
+    1 本だけで置かれた短い軌道（実動画では多くがシャトルでない）は選ばない。"""
+    camera = clutter_camera("side_low", CFG)
+    o = ClutterOptions()
+    scene = make_scene(np.random.default_rng([0, 7, 0]), PhysicsParams.from_config(CFG), 5, (1.0, 4.0), o)
+    det, _, _ = observe_cluttered(scene, camera, 30.0, np.random.default_rng([0, 8, 0]), o)
+    d = det.drop(columns=["source"])
+    tab = track_table(d, camera, CFG)
+    src = det[det.visible > 0].groupby("track_id").source.first()
+    short = tab[tab.keep_if_short_fast]
+    assert len(short) >= 2 and (src[short.track_id] == "shuttle").all()
+    assert not (short.keep | short.keep_if_fast).any() and (short.n < 6).all()
+    out = pick_tracks(d, tab, camera, CFG)
+    sel = out[out.selected]
+    picked = sel[sel.keep_if_short_fast]
+    assert len(picked) >= 1     # 乱数 0 で 24.19 秒のスマッシュ（前の軌道の終わりから 0.1 秒）
+    long_sel = sel[~sel.keep_if_short_fast]
+    for r in picked.itertuples():
+        gap = r.t_start - long_sel.t_end
+        assert ((gap >= -0.07) & (gap <= 0.15)).any()
+    # 同じ短い軌道だけを残すと、前に続く軌道がないので選ばない
+    alone = d[d.track_id.isin(picked.track_id)]
+    t1 = track_table(alone, camera, CFG)
+    assert t1.keep_if_short_fast.any()
+    assert not pick_tracks(alone, t1, camera, CFG).selected.any()
+
+
+def test_side_low_hits_without_sound_with_short_fast_tracks(monkeypatch):
+    """雑音を足した合成の横の近く 30 fps・音なし（乱数 0 の 1 場面）で、前に続く短い速い軌道を選ぶと、
+    打球を多く見つけ、見つけすぎは増えない（S52）。"""
+    import smash_speed.shot_list as sl
+
+    kw = dict(camera_name="side_low", n_sessions=1, n_rallies=5, fps=30.0, seed=0, use_audio=False)
+    new = hits_benchmark(**kw)
+    table = sl.track_table
+    monkeypatch.setattr(sl, "track_table", lambda *a, **k: table(*a, **k).assign(keep_if_short_fast=False))
     old = hits_benchmark(**kw)
     assert new["tp"] > old["tp"] and new["fp"] <= old["fp"]

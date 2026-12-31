@@ -53,6 +53,11 @@ class PickOptions:
     # 続くのは、振ったラケットなどに乗り移った所。False なら前のように、らしくない方を切る（前の軌道の方がらしいと、
     # 後の軌道の初めが切られて打球の向きの変化が消える。雑音を足した合成の横 60 fps・乱数 0〜3・40 で、見落とし 107 → 87 本）
     cut_tail: bool = True
+    # 点の少ない速い軌道（``keep_if_short_fast``）は、ほかの軌道の終わりから ``short_gap_s`` 以内に、``short_dist`` 以内の
+    # 所で始まるときだけ、その後に続けて選ぶ（打った直後のスマッシュ。S52）。合成の横の近く 30 fps のシャトルは、
+    # 前の軌道の終わりから 0.03〜0.13 秒・0.04〜0.3 で始まる。実動画の打球のない所の短い軌道は、多くが前の軌道から 0.3 秒以上離れる
+    short_gap_s: float = 0.15
+    short_dist: float = 0.3
 
 
 def _slope(t: np.ndarray, x: np.ndarray, deg: int) -> np.ndarray:
@@ -102,6 +107,8 @@ def track_features(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: di
         cand = cand | (tab.keep_if_sound.to_numpy(bool) & (feat.sound0.to_numpy(float) > 0))
     if "keep_if_fast" in tab:
         cand = cand | tab.keep_if_fast.to_numpy(bool)
+    if "keep_if_short_fast" in tab:
+        cand = cand | tab.keep_if_short_fast.to_numpy(bool)
     feat["away"] = 0.0
     ids = tab.track_id.to_numpy()[cand]
     if len(ids):
@@ -292,6 +299,11 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
     if "keep_if_fast" in out:
         # 近くから撮ると画面の上で速すぎるだけで落ちた、なめらかな軌道も候補にする（横の近くのカメラのスマッシュ。S48）
         out["keep"] = out.keep | out.keep_if_fast
+    short = pd.Series(False, index=out.index)
+    if "keep_if_short_fast" in out:
+        # 点の少ない速い軌道は、前の軌道に続くときだけ選べる（S52）
+        short = out.keep_if_short_fast & ~out.keep
+        out["keep"] = out.keep | short
     k = out[out.keep].sort_values(["t_start", "t_end"], kind="stable")
     if k.empty:
         return out
@@ -301,7 +313,8 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
     e = feat.loc[k.index]
     p0, p1, v1 = (e[c].to_numpy(float) for c in (["x0", "y0"], ["x1", "y1"], ["vx1", "vy1"]))
     rate = n30 / np.maximum(t1 - t0, 1e-6)                  # 1 秒あたりの点の数
-    best, prev = gain * n30, np.full(len(k), -1)
+    sh = short.loc[k.index].to_numpy(bool)
+    best, prev = np.where(sh, -np.inf, gain * n30), np.full(len(k), -1)
     for j in range(1, len(k)):
         gap = t0[j] - t1[:j]
         over = np.maximum(-gap, 0.0)
@@ -317,9 +330,14 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
                           np.linalg.norm(p1[:j] + v1[:j] * g[:, None] - p0[j], axis=1))
         s = best[:j] - np.where(trim, over * np.maximum(weak, 0.0) + o.trim_cost, 0.0)
         s = s + np.where(~trim & (g < o.link_gap_s), o.link * np.exp(-dist / o.link_scale), 0.0)
+        if sh[j]:
+            # 点の少ない速い軌道は、点の多い軌道のすぐ後に、近くで始まるときだけ続ける
+            ok &= ~sh[:j] & (gap <= o.short_gap_s) & ~trim & (dist <= o.short_dist)
         s[~ok] = -np.inf
         i = int(np.argmax(s))
-        if s[i] > 0:
+        if sh[j] and np.isfinite(s[i]):
+            best[j], prev[j] = s[i] + gain[j] * n30[j], i
+        elif s[i] > 0:
             best[j], prev[j] = best[j] + s[i], i
     j = int(np.argmax(best))
     if best[j] <= 0:
