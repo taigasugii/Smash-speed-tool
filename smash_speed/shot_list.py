@@ -449,6 +449,15 @@ def rally_groups(hits: list[Hit], gap_s: float) -> list[list[int]]:
     return groups
 
 
+def _same_groups(hits: list[Hit], owner: dict[int, int], n: int) -> list[list[int]]:
+    """打球を足した・外した後の ``hits`` の、今のラリー（``owner``：打球の id → ラリーの番号、``n`` 個）のままの番号の組。
+    間隔から分け直すと、間の打球を外して間が空いた所でラリーが割れ、当てはめ済みの番号とずれる。"""
+    groups: list[list[int]] = [[] for _ in range(n)]
+    for i, h in enumerate(hits):
+        groups[owner[id(h)]].append(i)
+    return groups
+
+
 def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: PhysicsParams, cfg: dict[str, Any],
                  rally_gap_s: float = 3.0, tail_s: float = 4.0, ci: bool = True, max_kmh: float = 600.0,
                  max_rms_frac: float = 0.01, workers: int = 1, progress: Callable[[str], None] = print,
@@ -548,8 +557,9 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
             add = _hidden_hits(fitted, hits, groups, hidden, det, camera, phys, opts, rally_gap_s, max_kmh,
                                max_rms_frac * camera.width, workers)
             if add:
+                owner = {id(hits[i]): g for g, idx in enumerate(groups) for i in idx} | {id(h): g for g, h in add}
                 hits[:] = sorted(hits + [h for _, h in add], key=lambda h: h.t)
-                groups = rally_groups(hits, rally_gap_s)   # 打球の間に足すので、ラリーの分け方は変わらない
+                groups = _same_groups(hits, owner, len(groups))
                 for g in sorted({g for g, _ in add}):
                     fitted[g] = _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh,
                                            max_rms_frac, workers, players, "cpu", priors)
@@ -563,8 +573,9 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                 for _, i, side in drop:   # 前の打球の当てはめがなかったときは、つないだ飛行の打点の側にする
                     if side:
                         hits[i - 1] = replace(hits[i - 1], side=side)
+                owner = {id(hits[i]): g for g, idx in enumerate(groups) for i in idx}
                 hits[:] = [h for i, h in enumerate(hits) if i not in gone]
-                groups = rally_groups(hits, rally_gap_s)   # 打球の間を外すだけなので、ラリーの分け方は変わらない
+                groups = _same_groups(hits, owner, len(groups))
                 for g in sorted({g for g, _, _ in drop}):
                     fitted[g] = _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh,
                                            max_rms_frac, workers, players, "cpu", priors)
