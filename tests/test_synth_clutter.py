@@ -87,7 +87,9 @@ def test_hits_benchmark_clean_vs_cluttered():
     assert clean["recall"] >= 0.9 and clean["precision"] >= 0.9
     assert clean["shuttle_kept"] > 0.99 and set(clean["selected"]) == {"shuttle"}
     full = hits_benchmark("side", n_sessions=1, n_rallies=2)
-    assert full["recall"] < clean["recall"]
+    # 雑音を足すと悪くなる。S45 の後、この小さな場面では見落としがなくなった（15/15）ので、見つけすぎで見る（0 → 3 本）
+    assert full["recall"] <= clean["recall"] and full["precision"] < clean["precision"]
+    assert full["fp"] > clean["fp"] and full["shuttle_kept"] < clean["shuttle_kept"]
 
 
 def test_clutter_benchmark_runs_the_whole_flow():
