@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from smash_speed import video_queue as vq
+from smash_speed.drill import HITS_VERSION
 
 
 def _videos(d: Path, n: int = 3) -> list[Path]:
@@ -443,7 +444,7 @@ def test_done_drills_can_be_analysed_again_together(client, tmp_path, monkeypatc
 def test_analysing_again_keeps_the_kind_of_practice(tmp_path):
     """解析し直しても、画面で選んだ練習の種類のまま（前は「決めていない」に戻った）。"""
     v = _videos(tmp_path / "videos", 1)[0]
-    _done_drill(tmp_path, v.stem, "clear", 4)
+    _done_drill(tmp_path, v.stem, "clear", HITS_VERSION)
     it = vq.item_for(v, tmp_path)
     assert it.done and not it.drill_old
     cmd = vq.commands(vq.again(it), tmp_path, lambda *a: list(a))[0]

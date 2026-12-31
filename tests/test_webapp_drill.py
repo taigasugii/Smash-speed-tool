@@ -430,9 +430,11 @@ def test_compares_with_the_previous_practice_of_the_same_kind(web):
     assert client.get("/api/drill/previous").get_json()["previous"] is None           # 種類を決めていない
 
 
-def test_old_drills_are_recounted_when_opened(web):
+def test_old_drills_are_recounted_when_opened(web, monkeypatch):
     """数え方だけが古い結果は、画面を開くとまとめ直す（解析し直さなくても、前の練習と比べられる）。途中で止まった結果には触らない。"""
     client, dd = web
+    monkeypatch.setattr(drill, "SEGMENTS_ONLY_SINCE", 2)
+
     def put(name, version):
         d = dd.parent / name
         _fake_drill(d)

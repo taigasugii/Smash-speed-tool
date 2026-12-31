@@ -254,3 +254,25 @@ def test_more_frames_do_not_shrink_the_free_sigma_forever():
         speed_range.FREE_MAX_FPS = old
     assert sigma(30) == no_cap[30] and sigma(60) == no_cap[60]
     assert sigma(240) > 1.2 * no_cap[240]
+
+
+def test_shots_that_skip_the_final_fit_do_not_look_reliable():
+    """範囲つきで当てはめ直さなかったショットの確かさを、空にしない（一覧で、打球の見つけ方の確かさが入ってしまう）。"""
+    from smash_speed import shot_fit
+    from smash_speed.physics import FitOptions
+    from smash_speed.speed_range import UNRELIABLE, is_reliable
+    from smash_speed.synth_rally import make_rally, observe_rally, rally_camera
+
+    cfg = load_config()
+    phys, cam = PhysicsParams.from_config(cfg), rally_camera(cfg)
+    s = make_rally(np.random.default_rng(5), phys, n_shots=3)
+    det, s = observe_rally(s, cam, 60.0, phys, np.random.default_rng(6)), s.segments
+
+    def fits(**kw):
+        return shot_fit.fit_shots(det, [x.t_hit for x in s], cam, phys, [x.side for x in s], FitOptions.from_config(cfg, **kw),
+                                  max_rms_px=0.01, backend="batch")      # ずれが必ず上限を超えるので、当てはめ直さない
+
+    got = fits()
+    assert any(f.fit is not None for f in got) and all(f.fit.ci_method == UNRELIABLE for f in got if f.fit is not None)
+    assert not any(is_reliable(x) for x in shot_fit.shot_fits_to_shots(got, phys))
+    assert all(f.fit.ci_method is None for f in fits(ci_method="none") if f.fit is not None)     # 範囲を頼まないときは空のまま

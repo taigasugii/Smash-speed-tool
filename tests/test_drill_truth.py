@@ -67,6 +67,9 @@ def test_drill_hits_check_compares_with_baseline_and_skips(tmp_path, monkeypatch
     counts = {"n_true": 100, "n_found": 125, "tp": 98, "off_true": 0, "off_tp": 0}
     monkeypatch.setattr(mod, "analyze_video", lambda *a: dict(counts))
     assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert "音色を使わずに測った：IMG_5286" in mod.run(ctx)["summary"]
+    (d / "audio.wav").write_bytes(b"")
+    assert "音色" not in mod.run(ctx)["summary"]
     counts.update(tp=96)                                   # 0.02 下がっても通る
     assert mod.run(ctx)["ok"]
     counts.update(tp=90)
@@ -91,6 +94,9 @@ def test_drill_sides_check_compares_with_baseline_and_skips(tmp_path, monkeypatc
     counts = {"n_true": 100, "side_n": 98, "side_correct": 95}
     monkeypatch.setattr(mod, "analyze_video", lambda *a: dict(counts))
     assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert "音色を使わずに測った：IMG_5286" in mod.run(ctx)["summary"]
+    (d / "audio.wav").write_bytes(b"")
+    assert "音色" not in mod.run(ctx)["summary"]
     counts.update(side_correct=93)                         # 少し下がっても通る
     assert mod.run(ctx)["ok"]
     counts.update(side_correct=88)
@@ -140,3 +146,20 @@ def test_print_scores_reads_hits_files(tmp_path, capsys):
     print_scores(tmp_path)
     out = capsys.readouterr().out
     assert "合計：再現率 1.000" in out and "適合率 1.000" in out and "飛ばしました" in out
+
+
+def test_break_check_matches_blind_labels_and_is_well_formed():
+    d = Path(__file__).resolve().parents[1] / "agent" / "truth"
+    blind = pd.read_csv(d / "drill_breaks_blind.csv").set_index("番号")
+    check = pd.read_csv(d / "drill_breaks_check.csv")
+    assert sorted(check.blind_no) == list(blind.index) == list(range(66))
+    assert check.groupby("group").size().to_dict() == {"short_missed": 20, "short_found": 20, "long": 6, "in_rally": 20}
+    # 固定した印を、前の印と並べるときに書きかえていない
+    names = {"break": "とぎれた", "rally": "続いている"}
+    assert list(check.again.map(names)) == list(blind.判定.loc[check.blind_no])
+    assert list(check.certainty.map({"sure": "確か", "likely": "たぶん"})) == list(blind.確かさ.loc[check.blind_no])
+    assert ((check.group == "in_rally") == (check.label == "rally")).all()
+    gap = check.t_next - check.t_prev
+    assert (gap[check.group.str.startswith("short")] < 3).all() and (gap[check.group == "long"] >= 3).all()
+    # README に書いた食いちがいは 1 か所
+    assert list(check.t_prev[check.label != check.again]) == [683.72]

@@ -292,3 +292,12 @@ def test_drills_that_cannot_be_compared_lead_to_the_queue():
     d, q = _js("drill.js"), _js("queue.js")
     assert "このままでは比べられません" in d and 'go("queue", { again: ' in d
     assert "済んだ基礎打ちも選ぶ" in q and "again: again.checked" in q and "このフォルダにない動画" in q
+
+
+def test_low_confidence_speeds_are_marked_on_phones():
+    """スマホの幅では確かさの列が隠れるので、「低い」初速だけ、初速の下に印を出す（パソコンの幅では出さない）。"""
+    js, css = _js("shots.js"), (STATIC / "style.css").read_text(encoding="utf-8")
+    assert re.search(r'const lowSm = c != null && c < LOW_CONF \? \'<div class="only-sm">.*確かさ低い', js)
+    assert "${fmt(s.speed_kmh, 0)}</b>${lowSm}`" in js and '<td class="not-sm">${conf}</td>' in js
+    wide, phone = css.split(".only-sm { display: none; }", 1)
+    assert "only-sm" not in wide and ".only-sm { display: block; }" in phone.split("@media (max-width: 700px) {", 1)[1].split("\n}", 1)[0]

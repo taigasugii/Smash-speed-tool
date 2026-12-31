@@ -1,0 +1,78 @@
+{
+ "IMG_5286": {
+  "files": "82dddac190fffdd20c12556998e4f8de0a9e7764",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "found/segments": {
+    "tp": 4,
+    "fp": 11,
+    "fn": 12
+   },
+   "found/breaks": {
+    "tp": 8,
+    "fp": 3,
+    "fn": 4
+   }
+  }
+ },
+ "IMG_5287": {
+  "files": "437648a415368e8d75aeb6fe2926996846570102",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "found/segments": {
+    "tp": 8,
+    "fp": 15,
+    "fn": 16
+   },
+   "found/breaks": {
+    "tp": 13,
+    "fp": 6,
+    "fn": 7
+   }
+  }
+ },
+ "IMG_5288": {
+  "files": "03d5be26ed9e9b39964057c1831b19c06ff06f6a",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "found/segments": {
+    "tp": 2,
+    "fp": 7,
+    "fn": 11
+   },
+   "found/breaks": {
+    "tp": 4,
+    "fp": 1,
+    "fn": 5
+   }
+  }
+ },
+ "IMG_5289": {
+  "files": "55024299ac67925c551c94724daf7993af2375dc",
+  "frame_size": [
+   3840,
+   2160
+  ],
+  "expected": {
+   "found/segments": {
+    "tp": 4,
+    "fp": 26,
+    "fn": 38
+   },
+   "found/breaks": {
+    "tp": 13,
+    "fp": 9,
+    "fn": 21
+   }
+  }
+ }
+}

@@ -6,11 +6,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from smash_speed.camera import look_at
 from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
-from smash_speed.slow_motion import (APEX_MIN_N_COURT, GRAVITY_NORMAL, GRAVITY_SLOW, GRAVITY_SLOW_MPS, SLOW_MPS, SLOW_P90,
-                                     apex_accels, apex_gravity, camera_px_per_m, camera_px_per_m_up,
-                                     person_height_px, shuttle_speeds, slow_motion_warning,
+from smash_speed.slow_motion import (APEX_MIN_N_COURT, CENTER_M, GRAVITY_NORMAL, GRAVITY_SLOW, GRAVITY_SLOW_MPS, SLOW_MPS,
+                                     SLOW_P90, apex_accels, apex_gravity, camera_px_per_m, camera_px_per_m_up,
+                                     person_height_px, seen_center, shuttle_speeds, slow_motion_warning,
                                      warn_if_slow)
 from smash_speed.synth_drill import DrillOptions, make_drill_scene, observe_drill
 from smash_speed.synth_rally import named_rally_camera
@@ -134,6 +135,28 @@ def test_court_gravity_notices_a_slowed_fast_drill(oblique):
     meta = SimpleNamespace(time_scale=1.0, width=oblique.width, warnings=[])
     warn_if_slow(slow, meta, said.append, s, up)
     assert len(meta.warnings) == 1
+
+
+def test_camera_beside_the_net_does_not_call_normal_play_slow():
+    # ネットのすぐ横から片側のコートを撮ると、コートの中央は画面の端のとても近い所になる。そこの縮尺で割ると、
+    # 遠い所のふつうのシャトルが遅く見えて、スローモーションと言っていた
+    cfg = load_config()
+    cam = look_at((0.5, -4.25, 0.95), (-3.5, 0.0, 1.4), f=2600.0, width=3840, height=2160)
+    seen = seen_center(cam)
+    assert seen[0] < -2.0 and seen[2] == CENTER_M[2]
+    for n in ("side", "corner"):                                                   # 全部写っていればコートの中央のまま
+        assert np.allclose(seen_center(named_rally_camera(n, cfg)), CENTER_M)
+    # コートの奥で、幅の向きに 9 m/s で行き来する球（上下は重さだけ、1 本 0.5 秒）
+    fps, rows = 30.0, []
+    for i in range(24):
+        t = np.arange(15) / fps
+        y = (1 if i % 2 else -1) * (9.0 * t - 2.1)
+        uv = cam.project(np.column_stack([np.full(15, -4.5), y, 1.5 + 2.4 * t - 4.905 * t ** 2]))
+        rows += [(i * 20 + k, (i * 20 + k) / fps, u, v, 1) for k, (u, v) in enumerate(uv)]
+    det = pd.DataFrame(rows, columns=["frame", "timestamp", "x_px", "y_px", "visible"])
+    s, up = camera_px_per_m(cam), camera_px_per_m_up(cam)
+    assert slow_motion_warning(det, cam.width, px_per_m=s, px_per_m_up=up) is None
+    assert slow_motion_warning(_slowed(det, 4), cam.width, px_per_m=s, px_per_m_up=up) is not None
 
 
 def test_apex_accels_measure_gravity_of_a_lob():

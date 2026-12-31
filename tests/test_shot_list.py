@@ -219,6 +219,63 @@ def test_quiet_break_inside_one_flight_is_merged_back():
     assert any(abs(h.t - seg[k].t_hit) < 0.05 for h in hits)
 
 
+def test_joint_fit_with_one_long_flight_reports_the_terminal_velocity(monkeypatch):
+    """終端速度を求められたショットが 1 本だけで不確かさが出なくても、つないだ当てはめの途中で止まらない。"""
+    from smash_speed.rally_fit import JointOptions, VtEstimate, combine_vt
+
+    vt = combine_vt([VtEstimate(6.6, 0.1)], PHYS.terminal_velocity)[1]
+    assert vt["value_mps"] == 6.6 and vt["sigma_mps"] is None and not vt["used"]
+    real = shot_list.fit_rallies
+    monkeypatch.setattr(shot_list, "fit_rallies", lambda *a, **kw: (real(*a, **kw)[0], vt))
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    msgs: list[str] = []
+    shots = analyze_hits(det, [Hit(s.t_hit, s.side) for s in rally.segments], CAM, PHYS, CFG, ci=False,
+                         progress=msgs.append, joint=JointOptions(estimate_vt=False))
+    assert len(shots) == 3 and any("終端速度：6.60 m/s" in m for m in msgs)
+
+
+def test_removing_a_quiet_break_keeps_the_rally_together(monkeypatch):
+    """音のない向きの変化を外して、前後の打球の間が ``rally_gap_s`` より空いても、ラリーは割れず最後まで解析できる
+    （前は、当てはめ済みのラリーの番号とずれて KeyError で止まった）。"""
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    t_mid = 0.5 * (seg[1].t_hit + seg[2].t_hit)
+    gap = 0.9 * (seg[2].t_hit - seg[1].t_hit)      # 間の打球があるうちは 1 つのラリー、外すと間が空く
+    if seg[1].t_hit - seg[0].t_hit > gap:
+        seg = seg[1:]
+    hits = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg]
+                  + [Hit(t_mid, "o", "track", score=1.5)], key=lambda h: h.t)
+    k = next(i for i, h in enumerate(hits) if h.t == t_mid)
+    assert len(shot_list.rally_groups(hits, gap)) == 1
+    monkeypatch.setattr(shot_list, "_quiet_breaks", lambda *a, **kw: [(0, k, None)])
+    shots = analyze_hits(det, hits, CAM, PHYS, CFG, gap, ci=False, progress=lambda m: None, merge_quiet=True)
+    assert len(hits) == len(shots) == len(seg) and all(s.speed_kmh is not None for s in shots)
+
+
+def test_checks_after_the_fit_use_the_same_backend(monkeypatch):
+    """当てはめの後の確かめ（``hidden``・``merge_quiet``）も、指定した計算の仕方で当てはめる（前は 1 つずつ解く "cpu" に
+    決まっていて、IMG_5109 の一覧の当てはめが 10 → 85 秒以上になっていた）。"""
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    t_mid = 0.5 * (seg[1].t_hit + seg[2].t_hit)
+    used: list[str] = []
+    real = shot_list.fit_shots
+
+    def spy(*a, **kw):
+        used.append(kw.get("backend", "cpu"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(shot_list, "fit_shots", spy)
+    hits = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg]
+                  + [Hit(t_mid, seg[1].side, "track", score=1.5)], key=lambda h: h.t)
+    analyze_hits(det, hits, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")
+    assert len(hits) == len(seg)                      # 確かめて外し、当てはめ直した
+    assert len(used) >= 3 and set(used) == {"batch"}
+
+
 def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
     """打球音のすぐ後の音のない向きの変化を打球にして、サーブに 5 コマ未満しか残らず当てはめられなかったときも、前後を 1 本で
     当てはめ直して外し、サーブの初速と打った側を戻す（合成の角 30 fps 乱数 0 の形。S40）。"""

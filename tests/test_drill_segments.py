@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from smash_speed.config import load_config
+from smash_speed import drill
 from smash_speed.drill import (DETECT_INFO_FILE, HITS_VERSION, END_IN_VIEW, END_OUT_OF_VIEW, HITS_FILE, SEGMENT_COLUMNS,
                                SEGMENTS_FILE, SegmentOptions, clip_streaks, drop_floor_bounces, hits_table,
                                match_breaks, match_segments, score_drill_segments, segments_for_dir, split_streaks,
@@ -140,6 +141,22 @@ def test_sounds_without_a_moving_shuttle_are_left_out_of_streak_ends():
     assert split_streaks(inside, det, W, H, SegmentOptions(silent_span=0.01)).n_hits.tolist() == [6]
 
 
+def test_offscreen_hits_at_the_ends_stay_in_the_rally():
+    # 5.0〜8.0 の 6 本の前と後に、シャトルが写らない打球音。打った側が入れ替わり、間もふだんどおりなら画面の外の打球として残す
+    rally = _hits(5.0 + 0.6 * np.arange(6))
+    det = _det(20.0, [(4.95, 8.05)])
+    det.loc[det.visible > 0, "x_px"] += 400 * (np.arange(int((det.visible > 0).sum())) % 20) / 20.0
+    first, last = Hit(4.3, side="o", method="audio"), Hit(8.7, side="h", method="audio")
+    assert (rally[0].side, rally[-1].side) == ("h", "o")
+    seg = split_streaks([first, *rally, last], det, W, H)
+    assert seg.n_hits.tolist() == [8] and seg.t_start.iloc[0] == 4.3 and seg.t_end.iloc[0] == 8.7
+    assert split_streaks([first, *rally, last], det, W, H, SegmentOptions(silent_keep_factor=0.0)).n_hits.tolist() == [6]
+    # 同じ側・打った側が分からない・間が長い・ほかに打球がない音は、今までどおり外す
+    for h in (Hit(8.7, side="o", method="audio"), Hit(8.7, method="audio"), Hit(9.1, side="h", method="audio"),
+              Hit(15.0, side="h", method="audio")):
+        assert split_streaks([*rally, h], det, W, H).n_hits.tolist() == [6]
+
+
 def test_floor_bounce_sounds_are_dropped():
     # 打球は y 500 で打球音が強い。床（y 950）で跳ねる音は弱い打球だけ外し、強い音の低い打球（下からの球出し）は残す
     t = 1.0 + 0.6 * np.arange(14)
@@ -199,10 +216,64 @@ def test_drill_segments_check_compares_with_baseline_and_skips(tmp_path, monkeyp
     counts = {k: {"tp": 8, "fp": 2, "fn": 2} for k in mod.KEYS}
     monkeypatch.setattr(mod, "analyze_video", lambda *a: counts)
     assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert "音色を使わずに測った：IMG_5286" in mod.run(ctx)["summary"]
+    (d / "audio.wav").write_bytes(b"")
+    assert "音色" not in mod.run(ctx)["summary"]
     monkeypatch.setattr(mod, "analyze_video", lambda *a: {**counts, "found/breaks": {"tp": 7, "fp": 2, "fn": 3}})
     assert not mod.run(ctx)["ok"]
     (d / "people.csv").write_text("changed", encoding="utf-8")
     assert mod.run(ctx)["skipped"]
+
+
+def test_normal_segments_check_notices_a_drop_the_model_check_cannot_see(tmp_path, monkeypatch):
+    """ふつうの見つけ方の区切りだけが悪くなったら失敗にする。保存した検出がなければ飛ばす。"""
+    path = Path(__file__).resolve().parents[1] / "agent" / "checks" / "check_drill_segments_normal.py"
+    spec = importlib.util.spec_from_file_location("check_drill_segments_normal", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "BASELINE", tmp_path / "baseline.json")
+    ctx = {"root": tmp_path, "config": {}}
+    d, n = tmp_path / "outputs" / "drills" / "IMG_5286", tmp_path / "outputs" / "drills_normal" / "IMG_5286"
+    for folder, names in ((d, ("detections.csv", "onsets.csv", "people.csv")), (n, ("detections.csv",))):
+        assert mod.run(ctx)["skipped"]      # 片方だけでは比べられない
+        folder.mkdir(parents=True)
+        for name in names:
+            (folder / name).write_text(name, encoding="utf-8")
+    assert "IMG_5286（音がない）" in mod.run(ctx)["summary"]     # 音色を使わない数字を基準と比べない
+    assert mod.run(ctx, make_baseline=True)["skipped"]
+    (d / "audio.wav").write_bytes(b"")
+    counts = {k: {"tp": 8, "fp": 2, "fn": 2} for k in mod.KEYS}
+    used = []
+
+    class Check:
+        _sides_check = staticmethod(mod._model_check()._sides_check)
+
+        @staticmethod
+        def analyze_video(folder, truth, windows, size, detections):
+            used.append((folder, detections, windows))
+            return counts
+
+    monkeypatch.setattr(mod, "_model_check", lambda: Check)
+    assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert used[0][0] == d and used[0][1] == n / "detections.csv"
+    assert len(used[0][2]) == 4             # 2 + 1 + 1 区間
+    counts = {**counts, "found/segments": {"tp": 7, "fp": 2, "fn": 3}}
+    assert not mod.run(ctx)["ok"]
+    (n / "detections.csv").write_text("changed", encoding="utf-8")
+    assert mod.run(ctx)["skipped"]
+
+
+def test_normal_segments_check_keeps_the_rallies_of_each_truth_file_apart():
+    path = Path(__file__).resolve().parents[1] / "agent" / "checks" / "check_drill_segments_normal.py"
+    spec = importlib.util.spec_from_file_location("check_drill_segments_normal", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    truth = mod.load_truth()
+    assert sum(len(w) for _, w in truth.values()) == 20
+    for t, windows in truth.values():
+        t = t.dropna(subset=["rally"])
+        where = [next(i for i, (a, b) in enumerate(windows) if a <= x <= b) for x in t.t_s]
+        assert (t.assign(where=where).groupby("rally")["where"].nunique() == 1).all()
 
 
 def test_match_segments_and_breaks():
@@ -226,8 +297,9 @@ def test_segments_for_dir_writes_csv(tmp_path):
 
 
 @pytest.mark.parametrize("before, after", [(None, None), (1, 1), (2, HITS_VERSION), (HITS_VERSION, HITS_VERSION)])
-def test_remaking_segments_updates_the_version_only_when_hits_are_the_same(tmp_path, before, after):
-    # 版 2 から変わったのは区切りのつなぎ方だけなので、区切りを作り直せば今の版になる。打球の見つけ方が違う版 1 はそのまま
+def test_remaking_segments_updates_the_version_only_when_hits_are_the_same(tmp_path, monkeypatch, before, after):
+    # 版 2 から変わったのは区切りのつなぎ方だけ、とすると、区切りを作り直せば今の版になる。打球の見つけ方が違う版 1 はそのまま
+    monkeypatch.setattr(drill, "SEGMENTS_ONLY_SINCE", 2)
     t = 1.0 + 0.6 * np.arange(6)
     _det(t[-1] + 2, [(t[0], t[-1] + 0.5)]).to_csv(tmp_path / DETECTIONS_FILE, index=False)
     hits_table(_hits(t)).to_csv(tmp_path / HITS_FILE, index=False)
