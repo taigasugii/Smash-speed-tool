@@ -85,9 +85,11 @@ def test_low_lobs_and_nets_before_the_short_service_line():
     """26° から上げて深く飛ぶ低いロブはロブ、ショートサービスライン（1.98 m）の手前に落ちる球はネット（S49）。"""
     assert classify_features(ShotFeatures(18.1, 27.0, 1.23, 1.17, 2.64, 1.64, 6.14)) == "lob"
     assert classify_features(ShotFeatures(29.6, 26.3, 0.69, 2.72, 2.81, 1.9, 6.86)) == "lob"
-    # 実動画の仮のラベルのドライブ（22〜25° で上げて、4 m あまりに落ちる）はドライブのまま
+    # 実動画の仮のラベルのドライブ（22.7° で上げて、4 m あまりに落ちる）はドライブのまま
     assert classify_features(ShotFeatures(26.7, 22.7, 0.56, 4.74, 2.15, 1.8, 4.21)) == "drive"
-    assert classify_features(ShotFeatures(21.5, 25.1, 0.91, 3.73, 2.42, 1.9, 4.14)) == "drive"
+    # 仮のラベルでドライブの 25.1° の球（IMG_5287 56.5 秒）は、S55 で 23° からロブにしたのでロブになる
+    # （同じ範囲の仮のラベルのロブ 3 本が直るのと引きかえ）
+    assert classify_features(ShotFeatures(21.5, 25.1, 0.91, 3.73, 2.42, 1.9, 4.14)) == "lob"
     assert classify_features(ShotFeatures(7.5, 26.4, 1.35, 1.99, 1.78, 1.66, 1.88)) == "net"
     assert classify_features(ShotFeatures(9.9, 51.2, 0.78, 2.17, 2.44, 2.31, 1.79)) == "net"
     # ショートサービスラインを越えて落ちる平らな球はプッシュのまま
@@ -104,6 +106,24 @@ def test_high_lifts_from_just_below_the_head_are_clears():
     assert classify_features(ShotFeatures(18.1, 27.0, 1.23, 1.17, 2.64, 1.64, 6.14)) == "lob"
     # 同じ打点でも、浅く落ちる・上がらない球はクリアにしない
     assert classify_features(ShotFeatures(26.7, 22.7, 1.85, 4.74, 2.65, 1.8, 3.2)) != "clear"
+
+
+def test_low_lobs_from_23_deg_and_drops_from_just_below_the_head():
+    """23° 以上で上げて深く落ちる低い打点の球はロブ、頭のすぐ下から浅く落とす球はドロップ（S55）。"""
+    # あいまいな範囲の合成でドライブになっていたロブ（23.8°・25.2°）
+    assert classify_features(ShotFeatures(15.42, 23.76, 1.37, 1.72, 2.35, 1.85, 4.86)) == "lob"
+    assert classify_features(ShotFeatures(15.70, 25.18, 1.42, 0.95, 2.51, 1.71, 5.83)) == "lob"
+    # 合成のドライブ（22° 未満）はドライブのまま
+    assert classify_features(ShotFeatures(20.25, 20.87, 0.89, 2.58, 1.98, 1.56, 5.08)) == "drive"
+    # あいまいな範囲の合成でドライブ・ネットになっていたドロップ（打点 1.82〜1.94 m、ネットから 3.6〜6.3 m）
+    assert classify_features(ShotFeatures(34.84, 6.70, 1.82, 6.32, 2.11, 1.96, 3.47)) == "drop"
+    assert classify_features(ShotFeatures(14.71, 14.21, 1.82, 3.62, 2.19, 1.95, 2.29)) == "drop"
+    assert classify_features(ShotFeatures(10.0, 5.0, 1.90, 4.0, 1.95, 1.7, 1.2)) == "drop"
+    # ネットの近く（3.1 m 以内）から打つ高い打点の球（プッシュ）・深く飛ぶ球・低い打点の短い球はドロップにしない
+    assert classify_features(ShotFeatures(15.0, 0.0, 1.9, 1.5, 1.9, 1.7, 3.0)) == "push"
+    assert classify_features(ShotFeatures(15.0, 0.0, 1.9, 2.9, 1.9, 1.7, 3.0)) == "push"
+    assert classify_features(ShotFeatures(30.0, 5.0, 1.85, 4.0, 2.1, 1.9, 5.0)) == "drive"
+    assert classify_features(ShotFeatures(8.0, 30.0, 1.2, 3.5, 2.0, 1.8, 1.0)) == "net"
 
 
 def test_slow_smashes_from_32_or_deep_from_30_mps():
