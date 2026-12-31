@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 
 from smash_speed.config import load_config
-from smash_speed.physics import MPS_TO_KMH, FitOptions, PhysicsParams
-from smash_speed.shot_fit import (ShotFit, choose_hit_points, hit_point_options, initial_fit, joint_hit_points,
+from smash_speed.physics import MPS_TO_KMH, FitOptions, PhysicsParams, simulate_until_ground
+from smash_speed.shot_fit import (LINK_MAX_DEPTH_M, ShotFit, choose_hit_points, hit_point_options, initial_fit, joint_hit_points,
                                   plausible_start, split_observations)
 from smash_speed.synth_rally import (RALLY_CAMERAS, SyntheticRally, _segment, corner_rally_camera,
                                      named_rally_camera, observe_rally)
@@ -163,6 +163,36 @@ def test_partial_serve_reaches_the_next_hit_point():
     assert abs(got[0.5].speed_kmh / true_kmh - 1) < 0.4             # つなぐと 41.6 → 54.7 km/h（ノイズ 1.5 px で奥行きはまだあいまい）
     assert got[0.5].fit.p0[0] < 0                                   # 打った側（h は x < 0）から
     assert abs(got[0.5].fit.p0[0] - serve.p0[0]) < abs(got[None].fit.p0[0] - serve.p0[0])
+
+
+def test_a_partial_flight_is_not_linked_to_a_start_behind_the_court():
+    """次のショットの始まりがコートの後ろの線の外なら、見えている区間が短くてもつながない。奥行きがずれた当てはめで、前の飛行の
+    終わりという歯止めを外さない（実動画で 334 → 589 km/h になっていた）。コートの中から始まるスマッシュへはつなぎ、正解に近づく。"""
+    from smash_speed.config import load_config
+    from smash_speed.shot_fit import fit_shots
+
+    cfg = load_config()
+    cam = named_rally_camera("corner", cfg)
+    got = {}
+    for vx, vz, seed in ((-16.0, 14.0, 0), (-34.0, 20.0, 1)):
+        lift = _segment("lob", np.array([2.0, 0.5, 0.8]), np.array([vx, 0.5, vz]), 0.0, PHYS)
+        tr = simulate_until_ground(lift.p0, lift.v0, 0.0, PHYS, t_max=8.0, n_dense=2000)
+        k = int(np.flatnonzero((tr["vel"][:, 2] < 0) & (tr["pos"][:, 2] < 2.6))[0])
+        smash = _segment("smash", tr["pos"][k], np.array([68.0, -4.0, -9.0]), float(tr["t"][k]), PHYS)
+        det = observe_rally(SyntheticRally([lift, smash]), cam, 30.0, PHYS, np.random.default_rng(seed))
+        hide = (det.shot_index == 0) & (det.timestamp > 0.5)
+        det.loc[hide, ["x_px", "y_px"]] = np.nan
+        det.loc[hide, "visible"] = 0
+        got[vx] = [np.array([smash.p0[0], lift.speed0 * MPS_TO_KMH, smash.speed0 * MPS_TO_KMH])]
+        for sigma in (None, 0.5):
+            fits = fit_shots(det, [lift.t_hit, smash.t_hit], cam, PHYS, [lift.side, smash.side],
+                             FitOptions.from_config(cfg), link_end_sigma_m=sigma, workers=4)
+            got[vx].append(np.array([fits[1].fit.p0[0], fits[0].speed_kmh, fits[1].speed_kmh]))
+    true, off, on = got[-16.0]
+    assert (abs(on - true) < abs(off - true))[1:].all()     # 初速 57・276 → 73・253 km/h（正解 77・247）
+    true, off, on = got[-34.0]
+    assert true[0] < -LINK_MAX_DEPTH_M and off[0] < -LINK_MAX_DEPTH_M
+    assert on == pytest.approx(off)
 
 
 def test_a_flight_that_lands_is_not_linked_to_the_next_rally():

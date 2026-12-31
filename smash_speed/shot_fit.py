@@ -59,6 +59,9 @@ SERVE_MAX_HEIGHT_M = 1.15
 # 次の打点へつなぐショット（``fit_shots`` の ``link_end_sigma_m``）でも、当てはめが次の打った時刻よりこれ以上前に
 # 床に着くなら、ラリーが終わったとみなしてつながない [s]
 LINK_LAND_MARGIN_S = 0.3
+# 次のショットの始まりがネットからこれより奥（コートの後ろの線の外）なら、つながない [m]。奥行きが深すぎる方へずれた当てはめで、
+# 前の飛行の終わりという歯止めを外すと、もっと奥・もっと速い解へ進む（IMG_4397 の 22 秒のスマッシュが 334 → 589 km/h になっていた）
+LINK_MAX_DEPTH_M = 6.7
 
 
 @dataclass
@@ -1062,7 +1065,8 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         for i, sf in enumerate(fits[:-1]):
             nxt = fits[i + 1]
             if (sf.t_cut is not None or sf.fit is None or nxt.fit is None or len(sf.obs.t) == 0
-                    or not nxt.fit.rms_px <= max_rms_px or nxt.n_obs < 2 * min_obs):
+                    or not nxt.fit.rms_px <= max_rms_px or nxt.n_obs < 2 * min_obs
+                    or abs(float(nxt.fit.p0[0])) > LINK_MAX_DEPTH_M):
                 continue
             dur = sf.t_end - sf.t_hit
             if dur <= 0 or (float(np.max(sf.obs.t)) - sf.t_hit) / dur > link_end_max_cover:
