@@ -256,7 +256,7 @@ def test_removing_a_quiet_break_keeps_the_rally_together(monkeypatch):
 
 def test_checks_after_the_fit_use_the_same_backend(monkeypatch):
     """当てはめの後の確かめ（``hidden``・``merge_quiet``）も、指定した計算の仕方で当てはめる（前は 1 つずつ解く "cpu" に
-    決まっていて、12 秒の動画の一覧の当てはめが 8 倍の時間になっていた）。"""
+    決まっていて、IMG_5109 の一覧の当てはめが 10 → 85 秒以上になっていた）。"""
     rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
     det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
     seg = rally.segments
