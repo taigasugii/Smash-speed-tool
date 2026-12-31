@@ -7,6 +7,8 @@
 - らしさ：コートの空間を通る割合・そこにあるとしたときの速さ・点の数・打球音との組（始まり・終わりの近くの音の強さ）・画像の上の
   曲がり方などの重み付きの和（``COEF``）。重みは、雑音を足した合成ラリー（``synth_clutter``。3 つのカメラ × 乱数 10〜13）の
   軌道 2030 本で決め、乱数 0〜3 で確かめた（JOURNAL 2026-12-25 N5）
+- コートの外にいる距離：軌道を 3 次元の飛行として当てはめた位置がコートの外にどれだけ出るか（``flight_away``）。隣のコートの
+  シャトルは視線の上でこのコートの空間も通るので、ほかの手がかりではほとんど見分けられない（S43）
 - 重なり：軌道の終わりが別の物に乗り移ると、次の軌道と重なる。短い方の半分までの重なりは、らしくない方を切り詰めて両方使う
 
 学習したモデルの検出はほかの物をほとんど拾わないので、今までの ``select_tracks`` のままにする（``shot_list.shuttle_tracks`` の ``pick``）。
@@ -29,6 +31,9 @@ COEF = {True: ((62.905, 27.591, 2.1708, 4.3006, -3.6864, 4.577, 0.95342, 0.58621
                 0.52472), -110.26),
         False: ((60.694, 27.467, 2.3388, 4.2561, -2.9073, 4.5126, 0.62114, 0.25802, 0.0, 0.0, -0.98883, -1.0575,
                  0.53172), -107.59)}
+# コートの外にいる距離 [m]（``flight_away``）の重み（S43）。``COEF`` はそのままで、この重みだけを同じ合成（乱数 10〜13）の
+# 軌道 3554 本で決めた（切片も決め直すと、ほかの物の軌道のらしさまで上がり、実動画で見つけすぎが 2 本増えた）
+AWAY_COEF = {True: -1.3174, False: -1.3009}
 BASE_FPS = 30.0         # 重みを決めた fps。点の数はこの fps での数に直して使う
 
 
@@ -85,7 +90,157 @@ def track_features(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: di
             "curve_y": float(acc[1]), "curve_x": float(abs(acc[0])),
             "depth": float(np.mean((hi - lo)[ok])) if ok.any() else 0.0,
             "x0": xy[0, 0], "y0": xy[0, 1], "x1": xy[-1, 0], "y1": xy[-1, 1], "vx1": v1[0], "vy1": v1[1]})
-    return pd.DataFrame(rows, index=tab.index, columns=[*FEATURES, "x0", "y0", "x1", "y1", "vx1", "vy1"])
+    feat = pd.DataFrame(rows, index=tab.index, columns=[*FEATURES, "x0", "y0", "x1", "y1", "vx1", "vy1"])
+    # コートの外にいる距離は当てはめに時間がかかるので、絞り込みで残る（残りうる）軌道だけ（ほかは 0）
+    cand = np.ones(len(tab), bool) if "keep" not in tab else tab.keep.to_numpy(bool)
+    if "keep_if_sound" in tab:
+        cand = cand | (tab.keep_if_sound.to_numpy(bool) & (feat.sound0.to_numpy(float) > 0))
+    feat["away"] = 0.0
+    ids = tab.track_id.to_numpy()[cand]
+    if len(ids):
+        feat.loc[feat.index[cand], "away"] = flight_away(
+            [(tracks[i].timestamp.to_numpy(float), tracks[i][["x_px", "y_px"]].to_numpy(float)) for i in ids], camera, cfg)
+    return feat
+
+
+@dataclass(frozen=True)
+class AwayOptions:
+    """軌道を 3 次元の飛行として当てはめ、コートの外にいる距離を出す条件（``flight_away``。S43）。"""
+
+    min_points: int = 8             # これより点の少ない軌道は当てはめない（距離 0）
+    max_s: float = 1.0              # 軌道の始まりからこの長さだけ使う [s]
+    max_points: int = 30            # 使う点の数の上限（多ければ等間隔に間引く。速いコマの動画）
+    depths_m: tuple[float, ...] = (6.0, 10.0, 16.0, 26.0)   # 初期値にするカメラからの距離（始まりの点の視線の上）
+    iters: int = 20                 # Levenberg–Marquardt の回数
+    step_s: float = 1 / 120         # 積分の刻み [s]（RK4）
+    huber_px: float = 2.0           # ずれの外れ値に強い損失の切り替え点 [px]（幅 1920 の画像のとき）
+    max_rms_px: float = 4.0         # これよりずれる当てはめ（シャトルの飛び方でない物）は、距離 0（幅 1920 の画像のとき）
+    cap_m: float = 5.0              # 距離の上限 [m]
+    chunk: int = 150                # 一度に解く軌道の数（長い動画で配列が大きくなりすぎないように）
+
+
+@np.errstate(all="ignore")       # 試す途中の極端な速さで積分があふれても、その試しを捨てるだけ
+def flight_away(tracks: list[tuple[np.ndarray, np.ndarray]], camera: Camera, cfg: dict[str, Any],
+                o: AwayOptions | None = None) -> np.ndarray:
+    """軌道（時刻 [s]、画像の位置 [px]）ごとに、空気の抵抗のある飛行をカメラ 1 台の観測に当てはめ、いちばん合う飛行の
+    平均の位置がコートの外にいる距離 [m]（横・縦の線からはみ出した分の和）を返す。
+
+    1 台のカメラでも、重さと抵抗で決まる飛び方（落ち方の速さ・曲がり方）が画面の上でどれだけの大きさに見えるかで、
+    奥行きがおおよそ決まる。隣のコート（7.5 m 横）のシャトルは、視線の上ではこのコートの空間も通るが、当てはめると
+    隣のコートの所（合成で y の中央値 7.2 m）に出る（このコートのシャトルは −3.6〜2.1 m）。
+    すべての軌道 × 初期値を 1 回の積分でまとめて解く（数値微分の分も同じ積分に入れる）。
+    """
+    o = o or AwayOptions()
+    out = np.zeros(len(tracks))
+    use = [j for j, (t, _) in enumerate(tracks) if len(t) >= o.min_points]
+    if not use:
+        return out
+    if len(use) > o.chunk:
+        for a in range(0, len(use), o.chunk):
+            part = use[a:a + o.chunk]
+            out[part] = flight_away([tracks[j] for j in part], camera, cfg, o)
+        return out
+    from smash_speed.physics import PhysicsParams
+
+    phys = PhysicsParams.from_config(cfg)
+    scale = camera.width / 1920.0
+    nd = len(o.depths_m)
+    S, U, th = [], [], []
+    for j in use:
+        t, uv = tracks[j]
+        m = t - t[0] <= o.max_s
+        t, uv = t[m], uv[m]
+        if len(t) > o.max_points:
+            k = np.unique(np.round(np.linspace(0, len(t) - 1, o.max_points)).astype(int))
+            t, uv = t[k], uv[k]
+        s = t - t[0]
+        org, d = camera.rays(uv)
+        k = min(len(t), 5)
+        for z in o.depths_m:
+            X = org + d * z
+            th.append(np.concatenate([X[0], np.polyfit(s[:k], X[:k], 1)[0]]))
+            S.append(s)
+            U.append(uv)
+    B, M = len(th), max(len(s) for s in S)
+    th = np.array(th)
+    s_pad, uv_pad, mask = np.zeros((B, M)), np.zeros((B, M, 2)), np.zeros((B, M), bool)
+    for i, (s, uv) in enumerate(zip(S, U)):
+        s_pad[i, :len(s)], uv_pad[i, :len(s)], mask[i, :len(s)] = s, uv, True
+    h = o.step_s
+    n = int(np.ceil(s_pad.max() / h)) + 1
+    idx = np.clip(np.floor(s_pad / h).astype(int), 0, n - 1)
+    w = s_pad / h - idx
+    k_drag, gv = phys.g / phys.terminal_velocity ** 2, np.array([0.0, 0.0, -phys.g])
+
+    def acc(v: np.ndarray) -> np.ndarray:
+        return gv - k_drag * np.linalg.norm(v, axis=1, keepdims=True) * v
+
+    def positions(T: np.ndarray) -> np.ndarray:
+        """行ごとの観測の時刻の位置 (行, M, 3)。行は ``th`` の行を ``len(T) // B`` 回ずつくり返した並び。"""
+        p, v = T[:, :3].copy(), T[:, 3:].copy()
+        P = np.empty((n + 1, len(T), 3))
+        P[0] = p
+        for i in range(n):
+            a1 = acc(v)
+            v2 = v + 0.5 * h * a1
+            a2 = acc(v2)
+            v3 = v + 0.5 * h * a2
+            a3 = acc(v3)
+            v4 = v + h * a3
+            a4 = acc(v4)
+            p = p + h * (v + 2 * v2 + 2 * v3 + v4) / 6.0
+            v = v + h * (a1 + 2 * a2 + 2 * a3 + a4) / 6.0
+            P[i + 1] = p
+        rows = np.arange(len(T))
+        b = rows // (len(T) // B)
+        W = w[b][..., None]
+        return P[idx[b], rows[:, None]] * (1 - W) + P[idx[b] + 1, rows[:, None]] * W
+
+    def resid(T: np.ndarray) -> np.ndarray:
+        b = np.arange(len(T)) // (len(T) // B)
+        q = camera.project(positions(T).reshape(-1, 3)).reshape(len(T), M, 2)
+        e = np.where(np.isfinite(q), q - uv_pad[b], 1e3)
+        e[~mask[b]] = 0.0
+        return e.reshape(len(T), -1)
+
+    f = o.huber_px * scale
+
+    def cost(r: np.ndarray) -> np.ndarray:
+        a = np.abs(r)
+        return np.where(a <= f, 0.5 * r ** 2, f * (a - 0.5 * f)).sum(axis=1)
+
+    eps, eye = 1e-3, np.eye(6)
+    r = resid(th)
+    c, lam = cost(r), np.full(B, 1e-2)
+    for _ in range(o.iters):
+        J = ((resid((th[:, None, :] + eye[None] * eps).reshape(-1, 6)).reshape(B, 6, -1) - r[:, None, :]) / eps
+             ).transpose(0, 2, 1)
+        a = np.abs(r)
+        wt = np.where(a <= f, 1.0, f / np.maximum(a, 1e-9))
+        JTJ = np.einsum("bmi,bm,bmj->bij", J, wt, J)
+        JTr = np.einsum("bmi,bm,bm->bi", J, wt, r)
+        dg = np.maximum(np.diagonal(JTJ, axis1=1, axis2=2), 1e-9)
+        A = JTJ + lam[:, None, None] * eye[None] * dg[:, :, None] + 1e-9 * eye[None]
+        try:
+            tn = th - np.linalg.solve(A, JTr[..., None])[..., 0]
+        except np.linalg.LinAlgError:
+            break
+        rn = resid(tn)
+        cn = cost(rn)
+        ok = np.isfinite(cn) & (cn < c)
+        th[ok], r[ok], c[ok] = tn[ok], rn[ok], cn[ok]
+        lam = np.where(ok, lam * 0.3, lam * 10.0)
+    cnt = mask.sum(axis=1)
+    rms = np.sqrt((r ** 2).sum(axis=1) / (2 * cnt)) / scale
+    pm = (positions(th) * mask[..., None]).sum(axis=1) / cnt[:, None]
+    c_ = cfg.get("court", {})
+    half = np.array([c_.get("half_length_m", 6.7), c_.get("half_width_doubles_m", 3.05)])
+    for a, j in enumerate(use):
+        sl = slice(a * nd, (a + 1) * nd)
+        i = int(np.argmin(rms[sl]))
+        if rms[sl][i] <= o.max_rms_px:
+            out[j] = min(float(np.maximum(np.abs(pm[sl][i][:2]) - half, 0.0).sum()), o.cap_m)
+    return out
 
 
 def _fps(det: pd.DataFrame) -> float:
@@ -97,6 +252,8 @@ def shuttle_prob(feat: pd.DataFrame, use_sound: bool) -> np.ndarray:
     """軌道ごとの、このコートのシャトルらしさ（0〜1）。"""
     w, b = COEF[use_sound]
     z = feat[list(FEATURES)].to_numpy(float) @ np.array(w) + b
+    if "away" in feat:
+        z = z + AWAY_COEF[use_sound] * feat.away.to_numpy(float)
     return 1.0 / (1.0 + np.exp(-np.clip(z, -50.0, 50.0)))
 
 
