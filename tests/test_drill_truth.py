@@ -146,3 +146,20 @@ def test_print_scores_reads_hits_files(tmp_path, capsys):
     print_scores(tmp_path)
     out = capsys.readouterr().out
     assert "合計：再現率 1.000" in out and "適合率 1.000" in out and "飛ばしました" in out
+
+
+def test_break_check_matches_blind_labels_and_is_well_formed():
+    d = Path(__file__).resolve().parents[1] / "agent" / "truth"
+    blind = pd.read_csv(d / "drill_breaks_blind.csv").set_index("番号")
+    check = pd.read_csv(d / "drill_breaks_check.csv")
+    assert sorted(check.blind_no) == list(blind.index) == list(range(66))
+    assert check.groupby("group").size().to_dict() == {"short_missed": 20, "short_found": 20, "long": 6, "in_rally": 20}
+    # 固定した印を、前の印と並べるときに書きかえていない
+    names = {"break": "とぎれた", "rally": "続いている"}
+    assert list(check.again.map(names)) == list(blind.判定.loc[check.blind_no])
+    assert list(check.certainty.map({"sure": "確か", "likely": "たぶん"})) == list(blind.確かさ.loc[check.blind_no])
+    assert ((check.group == "in_rally") == (check.label == "rally")).all()
+    gap = check.t_next - check.t_prev
+    assert (gap[check.group.str.startswith("short")] < 3).all() and (gap[check.group == "long"] >= 3).all()
+    # README に書いた食いちがいは 1 か所
+    assert list(check.t_prev[check.label != check.again]) == [683.72]
