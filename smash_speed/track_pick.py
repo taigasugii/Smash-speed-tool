@@ -8,7 +8,8 @@
   曲がり方などの重み付きの和（``COEF``）。重みは、雑音を足した合成ラリー（``synth_clutter``。3 つのカメラ × 乱数 10〜13）の
   軌道 2030 本で決め、乱数 0〜3 で確かめた（JOURNAL 2026-12-25 N5）
 - コートの外にいる距離：軌道を 3 次元の飛行として当てはめた位置がコートの外にどれだけ出るか（``flight_away``）。隣のコートの
-  シャトルは視線の上でこのコートの空間も通るので、ほかの手がかりではほとんど見分けられない（S43）
+  シャトルは視線の上でこのコートの空間も通るので、ほかの手がかりではほとんど見分けられない（S43）。奥行きの決まらない軌道は、
+  同じくらい合う当てはめのうちいちばん近いものをとる（S46）
 - 重なり：軌道の終わりが別の物に乗り移ると、次の軌道と重なる。短い方の半分までの重なりは、らしくない方を切り詰めて両方使う
 
 学習したモデルの検出はほかの物をほとんど拾わないので、今までの ``select_tracks`` のままにする（``shot_list.shuttle_tracks`` の ``pick``）。
@@ -115,11 +116,11 @@ class AwayOptions:
     step_s: float = 1 / 120         # 積分の刻み [s]（RK4）
     huber_px: float = 2.0           # ずれの外れ値に強い損失の切り替え点 [px]（幅 1920 の画像のとき）
     max_rms_px: float = 4.0         # これよりずれる当てはめ（シャトルの飛び方でない物）は、距離 0（幅 1920 の画像のとき）
+    tie_px: float = 0.05            # いちばん合う当てはめとのずれの差がこれ以内なら、同じくらい合うとみなす [px]（幅 1920 の画像のとき）
     cap_m: float = 5.0              # 距離の上限 [m]
     chunk: int = 150                # 一度に解く軌道の数（長い動画で配列が大きくなりすぎないように）
 
 
-@np.errstate(all="ignore")       # 試す途中の極端な速さで積分があふれても、その試しを捨てるだけ
 def flight_away(tracks: list[tuple[np.ndarray, np.ndarray]], camera: Camera, cfg: dict[str, Any],
                 o: AwayOptions | None = None) -> np.ndarray:
     """軌道（時刻 [s]、画像の位置 [px]）ごとに、空気の抵抗のある飛行をカメラ 1 台の観測に当てはめ、いちばん合う飛行の
@@ -128,23 +129,38 @@ def flight_away(tracks: list[tuple[np.ndarray, np.ndarray]], camera: Camera, cfg
     1 台のカメラでも、重さと抵抗で決まる飛び方（落ち方の速さ・曲がり方）が画面の上でどれだけの大きさに見えるかで、
     奥行きがおおよそ決まる。隣のコート（7.5 m 横）のシャトルは、視線の上ではこのコートの空間も通るが、当てはめると
     隣のコートの所（合成で y の中央値 7.2 m）に出る（このコートのシャトルは −3.6〜2.1 m）。
+    ただし、ほぼ視線に沿って飛ぶ短い軌道（角のカメラから見たショートサーブなど）は、どの奥行きでも同じくらい合う。
+    いちばん合う当てはめとのずれの差が ``tie_px`` 以内の当てはめのうち、いちばん近い距離をとる（S46）。
+    """
+    o = o or AwayOptions()
+    rms, away = flight_fits(tracks, camera, cfg, o)
+    best = np.nanmin(np.where(np.isfinite(rms), rms, np.inf), axis=1, initial=np.inf)
+    near = (rms <= best[:, None] + o.tie_px) & (rms <= o.max_rms_px)
+    return np.where(near.any(axis=1), np.min(np.where(near, away, np.inf), axis=1, initial=np.inf), 0.0)
+
+
+@np.errstate(all="ignore")       # 試す途中の極端な速さで積分があふれても、その試しを捨てるだけ
+def flight_fits(tracks: list[tuple[np.ndarray, np.ndarray]], camera: Camera, cfg: dict[str, Any],
+                o: AwayOptions | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """``flight_away`` の当てはめ。軌道 × 初期値（``depths_m``）ごとの、ずれ [px]（幅 1920 の画像のとき）と
+    コートの外にいる距離 [m] の 2 つの配列（軌道の数, 初期値の数）。点の少ない軌道は NaN。
     すべての軌道 × 初期値を 1 回の積分でまとめて解く（数値微分の分も同じ積分に入れる）。
     """
     o = o or AwayOptions()
-    out = np.zeros(len(tracks))
+    nd = len(o.depths_m)
+    out_rms, out_away = np.full((len(tracks), nd), np.nan), np.full((len(tracks), nd), np.nan)
     use = [j for j, (t, _) in enumerate(tracks) if len(t) >= o.min_points]
     if not use:
-        return out
+        return out_rms, out_away
     if len(use) > o.chunk:
         for a in range(0, len(use), o.chunk):
             part = use[a:a + o.chunk]
-            out[part] = flight_away([tracks[j] for j in part], camera, cfg, o)
-        return out
+            out_rms[part], out_away[part] = flight_fits([tracks[j] for j in part], camera, cfg, o)
+        return out_rms, out_away
     from smash_speed.physics import PhysicsParams
 
     phys = PhysicsParams.from_config(cfg)
     scale = camera.width / 1920.0
-    nd = len(o.depths_m)
     S, U, th = [], [], []
     for j in use:
         t, uv = tracks[j]
@@ -235,12 +251,9 @@ def flight_away(tracks: list[tuple[np.ndarray, np.ndarray]], camera: Camera, cfg
     pm = (positions(th) * mask[..., None]).sum(axis=1) / cnt[:, None]
     c_ = cfg.get("court", {})
     half = np.array([c_.get("half_length_m", 6.7), c_.get("half_width_doubles_m", 3.05)])
-    for a, j in enumerate(use):
-        sl = slice(a * nd, (a + 1) * nd)
-        i = int(np.argmin(rms[sl]))
-        if rms[sl][i] <= o.max_rms_px:
-            out[j] = min(float(np.maximum(np.abs(pm[sl][i][:2]) - half, 0.0).sum()), o.cap_m)
-    return out
+    away = np.minimum(np.maximum(np.abs(pm[:, :2]) - half, 0.0).sum(axis=1), o.cap_m)
+    out_rms[use], out_away[use] = rms.reshape(len(use), nd), away.reshape(len(use), nd)
+    return out_rms, out_away
 
 
 def _fps(det: pd.DataFrame) -> float:
