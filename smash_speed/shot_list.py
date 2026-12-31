@@ -292,6 +292,12 @@ class TrackFilter:
     max_jerk: float = 0.5
     max_fast_speed_mps: float = 60.0
     min_fast_points: int = 6
+    min_fast_duration_s: float = 0.13  # 速い軌道の長さの下限 [s]
+    # 30 fps で 0.13 秒未満しか写らない速いスマッシュ（4〜5 点）も、選んだ軌道のすぐ後に続くときだけ使う
+    # （``keep_if_short_fast``。``track_pick.pick_tracks`` で前の軌道とのつながりを見る。S52）。
+    # 実動画の 4〜5 点の速い軌道はほとんどがシャトルでなく、1 本ずつ候補にすると見つけすぎが増えた（適合率 0.928 → 0.767）
+    min_short_fast_points: int = 4
+    max_short_jerk: float = 0.3
     min_inside: float = 0.8           # 視線がコートの空間を通る点の割合
     min_speed_mps: float = 3.0        # コートの空間のいちばん奥にあるとしたときの速さの上限 [m/s] がこれより遅い
                                       # 軌道を落とす（人の歩き・手足の動き。飛んでいるシャトルは頂点の近くでも 3 m/s 以上）
@@ -350,15 +356,19 @@ def track_table(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: Tra
                      "speed_max_mps": v_max, "edge_start": bool(min(u0, 1.0 - u0) < flt.edge_margin), "jerk": jerk})
     tab = pd.DataFrame(rows, columns=["track_id", "n", "t_start", "t_end", "duration_s", "image_speed", "extent",
                                       "inside", "speed_max_mps", "edge_start", "jerk"])
-    base = ((tab.n >= flt.min_points) & (tab.duration_s >= flt.min_duration_s) & (tab.extent >= flt.min_extent)
-            & (tab.inside >= flt.min_inside) & (tab.speed_max_mps >= flt.min_speed_mps))
+    space = (tab.extent >= flt.min_extent) & (tab.inside >= flt.min_inside) & (tab.speed_max_mps >= flt.min_speed_mps)
+    base = (tab.n >= flt.min_points) & (tab.duration_s >= flt.min_duration_s) & space
     other = base & (tab.image_speed <= flt.max_image_speed)
     tab["keep"] = other & (tab.image_speed >= flt.min_image_speed)
     # 遅いだけで落ちた軌道のうち、打球音の後に始まれば残してよいもの（``track_pick.pick_tracks`` で音を見て決める）
     tab["keep_if_sound"] = other & ~tab.keep & (tab.image_speed >= flt.min_image_speed_sound)
     # 画面の上で速いだけで落ちた軌道のうち、なめらかで、シャトルの出せる速さのもの（``track_pick.pick_tracks`` の候補）
-    tab["keep_if_fast"] = (base & (tab.image_speed > flt.max_image_speed) & (tab.jerk <= flt.max_jerk)
-                           & (tab.speed_max_mps <= flt.max_fast_speed_mps) & (tab.n >= flt.min_fast_points))
+    fast = (space & (tab.image_speed > flt.max_image_speed) & (tab.jerk <= flt.max_jerk)
+            & (tab.speed_max_mps <= flt.max_fast_speed_mps))
+    tab["keep_if_fast"] = fast & (tab.n >= flt.min_fast_points) & (tab.duration_s >= flt.min_fast_duration_s)
+    # 点の少ない速い軌道（前の軌道のすぐ後に続くときだけ ``track_pick.pick_tracks`` の候補にする）
+    tab["keep_if_short_fast"] = (fast & ~tab.keep_if_fast & (tab.n >= flt.min_short_fast_points)
+                                 & (tab.jerk <= flt.max_short_jerk))
     return tab
 
 
