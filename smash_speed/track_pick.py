@@ -100,6 +100,8 @@ def track_features(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: di
     cand = np.ones(len(tab), bool) if "keep" not in tab else tab.keep.to_numpy(bool)
     if "keep_if_sound" in tab:
         cand = cand | (tab.keep_if_sound.to_numpy(bool) & (feat.sound0.to_numpy(float) > 0))
+    if "keep_if_fast" in tab:
+        cand = cand | tab.keep_if_fast.to_numpy(bool)
     feat["away"] = 0.0
     ids = tab.track_id.to_numpy()[cand]
     if len(ids):
@@ -287,6 +289,9 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
     if "keep_if_sound" in out:
         # 画面の上で遅いだけで落ちた軌道も、打球音のすぐ後に始まれば残す（遠くから横に撮ったネット前のショット。S35）
         out["keep"] = out.keep | (out.keep_if_sound & (feat.sound0 > 0))
+    if "keep_if_fast" in out:
+        # 近くから撮ると画面の上で速すぎるだけで落ちた、なめらかな軌道も候補にする（横の近くのカメラのスマッシュ。S48）
+        out["keep"] = out.keep | out.keep_if_fast
     k = out[out.keep].sort_values(["t_start", "t_end"], kind="stable")
     if k.empty:
         return out
