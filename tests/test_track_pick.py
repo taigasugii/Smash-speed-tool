@@ -140,3 +140,53 @@ def test_slow_fragments_are_joined_into_one_track():
     straight = np.column_stack([900 - 2.0 * k, np.full(400, 400.0)]) + rng.normal(0, 0.1, (400, 2))
     det3 = _frag_det(fps, [(1, 0, 59, straight), (2, 61, 120, straight)])
     assert sorted(set(join_fragments(det3, tab2).track_id)) == [1]
+
+
+@pytest.mark.parametrize("cam", ["corner_low", "side"])
+def test_flight_away_puts_a_neighbor_court_flight_outside(cam):
+    """1 台のカメラでも、重さと空気の抵抗の飛び方で奥行きが決まり、隣のコート（7.5 m 横）の同じ飛行はコートの外に出る（S43）。
+    このコートの飛行・シャトルの飛び方でない動き（等速の直線）は 0。"""
+    from smash_speed.physics import simulate
+    from smash_speed.track_pick import AwayOptions, flight_away
+
+    camera = clutter_camera(cam, CFG)
+    phys = PhysicsParams.from_config(CFG)
+    rng = np.random.default_rng(1)
+    t = np.arange(25) / 30.0
+    tracks, want = [], []
+    for p0, v0 in (([-5.0, -1.0, 1.0], [14.0, 2.0, 12.0]), ([4.5, 1.0, 2.5], [-25.0, -3.0, -6.0]),
+                   ([-2.0, 0.5, 1.2], [6.0, 0.5, 7.0])):
+        for dy in (0.0, 7.5):
+            P, _ = simulate(np.array(p0) + [0.0, dy, 0.0], np.array(v0, float), 0.0, t, phys)
+            tracks.append((t, camera.project(P) + rng.normal(0, 1.5, (len(t), 2))))
+            want.append(dy > 0)
+    line = np.column_stack([900 + 20.0 * np.arange(25), np.full(25, 500.0)]) + rng.normal(0, 1.5, (25, 2))
+    tracks.append((t, line))
+    want.append(None)
+    tracks.append((t[:5], tracks[0][1][:5]))          # 点が少なすぎる
+    want.append(None)
+    away = flight_away(tracks, camera, CFG)
+    # 少しずつ解いても同じ（長い動画）
+    np.testing.assert_allclose(flight_away(tracks, camera, CFG, AwayOptions(chunk=2)), away, atol=1e-6)
+    for a, w in zip(away, want):
+        if w is None:
+            assert a == 0.0
+        elif w:
+            assert a >= 2.0
+        else:
+            assert a <= 0.3
+
+
+def test_neighbor_court_tracks_are_picked_less(monkeypatch):
+    """コートの外にいる距離をらしさに入れると、隣のコートの軌道を選ぶ点が減り、このコートのシャトルの点は減らない（S43）。"""
+    import smash_speed.track_pick as tp
+
+    det, onsets = _scene(35)
+    d = det.drop(columns=["source"])
+    tab = track_table(d, CAM, CFG)
+    used = used_points(d, pick_tracks(d, tab, CAM, CFG, onsets))
+    monkeypatch.setattr(tp, "AWAY_COEF", {True: 0.0, False: 0.0})
+    used0 = used_points(d, pick_tracks(d, tab, CAM, CFG, onsets))
+    nb, sh = det.source == "neighbor", det.source == "shuttle"
+    assert (used & nb).sum() < 0.5 * (used0 & nb).sum()
+    assert (used & sh).sum() >= (used0 & sh).sum()
