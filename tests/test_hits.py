@@ -448,3 +448,18 @@ def test_closed_form_fit_matches_polyfit():
     with pytest.warns(np.exceptions.RankWarning):
         c = _fit(t2, uv2, 0.0)
         assert np.allclose(c, [np.polyfit(t2, uv2[:, j], 2) for j in range(2)])
+
+
+def test_weak_wobble_pairs_only_with_a_click_as_loud_as_the_hits(monkeypatch):
+    """軌道の変化と組にならなかった打球音の近くの小さな向きの変化は、音の強さが組になった打球音の中央値の 0.9 倍以上のときだけ
+    打球にする（S54）。雑音を足した合成の角の低いカメラ（乱数 0 の 1 場面）で、隣のコートの音・足音と飛んでいる途中の揺れが
+    組になった見つけすぎが減り、見つけた打球は減らない。0 にすると前と同じ。"""
+    import smash_speed.hits as H
+    from smash_speed.synth_clutter import hits_benchmark
+
+    kw = dict(camera_name="corner_low", n_sessions=1, n_rallies=5, fps=30.0, seed=0, use_audio=True)
+    new = hits_benchmark(**kw)
+    f = H.find_hits
+    monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(weak_min_ratio=0.0), **k)))
+    old = hits_benchmark(**kw)
+    assert new["fp"] < old["fp"] and new["tp"] >= old["tp"]

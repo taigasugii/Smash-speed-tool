@@ -106,6 +106,19 @@ def test_high_lifts_from_just_below_the_head_are_clears():
     assert classify_features(ShotFeatures(26.7, 22.7, 1.85, 4.74, 2.65, 1.8, 3.2)) != "clear"
 
 
+def test_slow_smashes_from_32_or_deep_from_30_mps():
+    """頭より上から下向きに 32 m/s 以上はスマッシュ、3.8 m より深く飛ぶ球は 30 m/s からスマッシュ（S53）。"""
+    # あいまいな範囲の合成でドロップになっていた遅いスマッシュ（33 m/s・着地 2.9 m）
+    assert classify_features(ShotFeatures(33.33, -5.87, 2.84, 5.76, 2.84, 1.75, 2.91)) == "smash"
+    # 実動画の仮のラベルのスマッシュ（ほぼ水平・34 m/s で深く飛ぶ）で、前はドライブになっていたもの
+    assert classify_features(ShotFeatures(33.76, 1.9, 2.20, 4.37, 2.25, 2.0, 4.97)) == "smash"
+    # 深く飛ぶ 31 m/s はスマッシュ、浅く落ちる 31 m/s はドロップのまま
+    assert classify_features(ShotFeatures(31.0, -4.0, 2.6, 5.0, 2.6, 1.8, 4.2)) == "smash"
+    assert classify_features(ShotFeatures(31.0, -4.0, 2.6, 5.0, 2.6, 1.8, 2.4)) == "drop"
+    # 深く飛ぶ球でも 28 m/s はスマッシュにしない
+    assert classify_features(ShotFeatures(28.0, -1.0, 2.4, 5.0, 2.4, 1.9, 4.5)) != "smash"
+
+
 def test_drill_feeds_are_not_serves_and_impossible_flights_stay_unknown():
     """前の打球からすぐ始まったラリーの最初はサーブにしない。相手が打ち返したのにネットを越えない軌道は unknown。"""
     v = np.array([15.0, 0.0, 15.0]) * 1.4
