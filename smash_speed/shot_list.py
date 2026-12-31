@@ -570,19 +570,19 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                 _rally_progress(progress, g, len(groups), by_group[g], g + 1)
         if hidden:
             add = _hidden_hits(fitted, hits, groups, hidden, det, camera, phys, opts, rally_gap_s, max_kmh,
-                               max_rms_frac * camera.width, workers)
+                               max_rms_frac * camera.width, workers, backend=backend)
             if add:
                 owner = {id(hits[i]): g for g, idx in enumerate(groups) for i in idx} | {id(h): g for g, h in add}
                 hits[:] = sorted(hits + [h for _, h in add], key=lambda h: h.t)
                 groups = _same_groups(hits, owner, len(groups))
                 for g in sorted({g for g, _ in add}):
                     fitted[g] = _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh,
-                                           max_rms_frac, workers, players, "cpu", priors)
+                                           max_rms_frac, workers, players, backend, priors)
                     by_group[g] = to_shots(g, fitted[g][0])
                 progress(f"[進行] 打球音の所で軌道が別の飛行に変わっていたので、打球を {len(add)} 本足しました")
         if merge_quiet:
             drop = _quiet_breaks(fitted, hits, groups, det, camera, phys, opts, max_kmh, max_rms_frac * camera.width,
-                                 workers, cfg.get("events", {}).get("speed_of_sound_mps", 343.0))
+                                 workers, cfg.get("events", {}).get("speed_of_sound_mps", 343.0), backend=backend)
             if drop:
                 gone = {i for _, i, _ in drop}
                 for _, i, side in drop:   # 前の打球の当てはめがなかったときは、つないだ飛行の打点の側にする
@@ -593,7 +593,7 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                 groups = _same_groups(hits, owner, len(groups))
                 for g in sorted({g for g, _, _ in drop}):
                     fitted[g] = _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh,
-                                           max_rms_frac, workers, players, "cpu", priors)
+                                           max_rms_frac, workers, players, backend, priors)
                     by_group[g] = to_shots(g, fitted[g][0])
                 progress(f"[進行] 打球音のない向きの変化が 1 本の飛行の中だったので、打球を {len(drop)} 本外しました")
         if joint is not None and groups:
@@ -751,7 +751,8 @@ def _fit_rally(det: pd.DataFrame, hits: list[Hit], groups: list[list[int]], g: i
 def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: list[Hit], groups: list[list[int]],
                  hidden: list[Hit], det: pd.DataFrame, camera: Camera, phys: PhysicsParams, opts: FitOptions,
                  rally_gap_s: float, max_kmh: float, max_rms_px: float, workers: int = 1, ratio: float = 1.5,
-                 jump: float = 4.0, min_px: float = 1.0, min_sep_s: float = 0.2) -> list[tuple[int, Hit]]:
+                 jump: float = 4.0, min_px: float = 1.0, min_sep_s: float = 0.2, backend: str = "cpu"
+                 ) -> list[tuple[int, Hit]]:
     """当てはめが合わないショットの中にある、打球にしなかった打球音 ``hidden`` を、打球として足すか決める
     （``analyze_hits`` の ``hidden``。足す打球と、そのラリーの番号の組）。
 
@@ -782,7 +783,7 @@ def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: 
             for h in sorted(cands, key=lambda h: -h.audio_strength):
                 # 足す打球の側は決めずに当てはめ、打点の側にする（前の打球の側が間違っていることもある）
                 two = fit_shots(part, [sf.t_hit, h.t], camera, phys, [sf.side, ""], opts, workers=workers,
-                                max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=sf.t_end)
+                                max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=sf.t_end, backend=backend)
                 if any(s.fit is None or s.speed_kmh > max_kmh for s in two):
                     continue
                 n = np.array([s.n_obs for s in two], float)
@@ -799,7 +800,7 @@ def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: 
 def _quiet_breaks(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: list[Hit], groups: list[list[int]],
                   det: pd.DataFrame, camera: Camera, phys: PhysicsParams, opts: FitOptions, max_kmh: float,
                   max_rms_px: float, workers: int = 1, speed_of_sound_mps: float = 343.0, ratio: float = 1.3,
-                  min_px: float = 0.5, min_kept: float = 0.9, min_obs: int = 5
+                  min_px: float = 0.5, min_kept: float = 0.9, min_obs: int = 5, backend: str = "cpu"
                   ) -> list[tuple[int, int, str | None]]:
     """音のある動画で、打球音のない向きの変化（``method`` が "track"）だけで決めた打球のうち、前後の 2 本のショットを
     1 本の飛行として当てはめ直しても、ずれ（RMS）が 2 本のまとめたずれの ``ratio`` 倍（``min_px`` 以上）以下で、
@@ -832,7 +833,7 @@ def _quiet_breaks(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits:
             part = det[(vis_t >= a.t_hit - 0.5) & (vis_t <= b.t_end)]
             one = fit_shots(part, [a.t_hit], camera, phys, ["" if unseen else a.side], opts, workers=workers,
                             max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=b.t_end, t_audio=[hits[idx[k - 1]].t_audio],
-                            speed_of_sound_mps=speed_of_sound_mps)[0]
+                            speed_of_sound_mps=speed_of_sound_mps, backend=backend)[0]
             if unseen:
                 n = np.array([a.n_obs + b.n_obs], float)
                 r2 = b.fit.rms_px

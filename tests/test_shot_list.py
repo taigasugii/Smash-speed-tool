@@ -254,6 +254,28 @@ def test_removing_a_quiet_break_keeps_the_rally_together(monkeypatch):
     assert len(hits) == len(shots) == len(seg) and all(s.speed_kmh is not None for s in shots)
 
 
+def test_checks_after_the_fit_use_the_same_backend(monkeypatch):
+    """当てはめの後の確かめ（``hidden``・``merge_quiet``）も、指定した計算の仕方で当てはめる（前は 1 つずつ解く "cpu" に
+    決まっていて、12 秒の動画の一覧の当てはめが 8 倍の時間になっていた）。"""
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    t_mid = 0.5 * (seg[1].t_hit + seg[2].t_hit)
+    used: list[str] = []
+    real = shot_list.fit_shots
+
+    def spy(*a, **kw):
+        used.append(kw.get("backend", "cpu"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(shot_list, "fit_shots", spy)
+    hits = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg]
+                  + [Hit(t_mid, seg[1].side, "track", score=1.5)], key=lambda h: h.t)
+    analyze_hits(det, hits, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")
+    assert len(hits) == len(seg)                      # 確かめて外し、当てはめ直した
+    assert len(used) >= 3 and set(used) == {"batch"}
+
+
 def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
     """打球音のすぐ後の音のない向きの変化を打球にして、サーブに 5 コマ未満しか残らず当てはめられなかったときも、前後を 1 本で
     当てはめ直して外し、サーブの初速と打った側を戻す（合成の角 30 fps 乱数 0 の形。S40）。"""
