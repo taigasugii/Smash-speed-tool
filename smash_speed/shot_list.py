@@ -939,8 +939,9 @@ def drill_shot_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
                     sound: tuple[np.ndarray, int] | None = None) -> list[Hit] | None:
     """基礎打ちの見つけ方（``drill.drill_hits``。続いた打ち合いの並びごと選ぶ）で見つけた打球に、コートの上の打った側を付ける。
 
-    ``find_hits`` は 1 本ずつ決めるので、テンポの速い基礎打ちでは見落とし・見つけすぎが多い。打球音がない・並びを選ぶ手がかりが
-    足りないときは None（``find_hits`` の打球を使う）。
+    ``find_hits`` は 1 本ずつ決めるので、テンポの速い基礎打ちでは見落とし・見つけすぎが多い。並びを選ぶ手がかりが足りないとき
+    （短い範囲・手前の人が写らない動画）は、基礎打ちのページと同じく決まりの打球（``drill.drill_rule_hits``）を使う。
+    打球音がない・決まりの打球もないときは None（``find_hits`` の打球を使う）。
     """
     from smash_speed.drill import drill_rule_hits
     from smash_speed.drill_pick import pick_drill_hits
@@ -948,7 +949,8 @@ def drill_shot_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
     if not onsets:
         return None
     size = (camera.width, camera.height)
-    hits = pick_drill_hits(det, fps, onsets, size, drill_rule_hits(det, fps, onsets, size), sound=sound)
+    rule = drill_rule_hits(det, fps, onsets, size)
+    hits = pick_drill_hits(det, fps, onsets, size, rule, sound=sound) or rule
     if not hits:
         return None
     reach = None
