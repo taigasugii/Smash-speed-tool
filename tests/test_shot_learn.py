@@ -26,8 +26,9 @@ def _random_features(rng, n):
     return out
 
 
-# 実動画で打点が低く・初速が遅く出るときに、正解に合うしきい値（決まりの既定値とずれている）
-SHIFTED = RuleThresholds(overhead_z_m=1.6, smash_speed_mps=30.0, clear_land_m=3.2, net_land_m=2.2,
+# 実動画で打点が低く・初速が遅く出るときに、正解に合うしきい値（決まりの既定値とずれている。
+# ネットの深さは既定 1.98 m から 0.5 m ほどずらす。S49 で既定を 1.75 → 1.98 m にしたとき 2.2 → 2.5 にした）
+SHIFTED = RuleThresholds(overhead_z_m=1.6, smash_speed_mps=30.0, clear_land_m=3.2, net_land_m=2.5,
                          drive_speed_mps=16.0)
 
 
