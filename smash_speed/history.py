@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 
 from smash_speed.drill_sure import SHOOT_TIP, rough_share
+from smash_speed.rally_report import PHONE_CSS, _label
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
 from smash_speed.speed_range import is_reliable
 
@@ -482,7 +483,7 @@ tr.all td { font-weight: 600; }
 def _css() -> str:
     light = " ".join(f"--t-{k}: {c[0]};" for k, c in TYPE_COLORS.items())
     dark = " ".join(f"--t-{k}: {c[1]};" for k, c in TYPE_COLORS.items())
-    return CSS.replace("%LIGHT%", light).replace("%DARK%", dark)
+    return CSS.replace("%LIGHT%", light).replace("%DARK%", dark) + PHONE_CSS
 
 
 def speed_chart(rows: list[dict[str, Any]], width: int = 820, height: int = 280) -> str:
@@ -610,9 +611,9 @@ def drill_section(drows: list[dict[str, Any]], mrows: list[dict[str, Any]]) -> s
                  f'{_f(m["streak_median"], "{:.1f}")} 本{"（目安）" if m.get("streak_rough") else ""}{_diff(m["d_streak_median"], " 本", "{:+.1f}")}',
                  f'{_f(m["tempo_cv"], "{:.2f}")}{_diff(m["d_tempo_cv"], "")}'])]
         cls = ' class="all"' if m["kind"] == "all" else ""
-        body.append(f"<tr{cls}>" + "".join(f"<td{' class=n' if j >= 2 else ''}>{c}</td>" for j, c in enumerate(cells))
+        body.append(f"<tr{cls}>" + "".join(f"<td{' class=n' if j >= 2 else ''}{_label(head[j])}>{c}</td>" for j, c in enumerate(cells))
                     + "</tr>")
-    table = (f'<div class="scroll"><table class="monthly"><thead><tr>{"".join(f"<th>{h}</th>" for h in head)}</tr>'
+    table = (f'<div class="scroll"><table class="monthly cards"><thead><tr>{"".join(f"<th>{h}</th>" for h in head)}</tr>'
              f'</thead><tbody>{"".join(body)}</tbody></table></div>')
     parts = [f'<section><h2>基礎打ち：月ごとのまとめ</h2>{table}'
              '<p class="note">（ ）は、同じ種類の練習をした前の月との差です。時間は動画の長さ、打ち合いは打ち合っていた時間、'
@@ -706,12 +707,12 @@ def build_history_page(rows: list[dict[str, Any]], title: str = "記録の推移
     head = ["日付", "動画", "ショット", "ラリー", f"{SHOT_TYPE_LABELS[SPEED_TYPE]}", "平均 km/h", "最高 km/h",
             "全体の最高", "ラリーの平均"]
     body = "".join(
-        "<tr>" + "".join(f"<td{' class=n' if j >= 1 else ''}>{escape(c)}</td>" for j, c in enumerate([
+        "<tr>" + "".join(f"<td{' class=n' if j >= 1 else ''}{_label(head[j])}>{escape(c)}</td>" for j, c in enumerate([
             r["date"], str(r["n_videos"]), str(r["n_shots"]), str(r["n_rallies"]), str(r[f"{SPEED_TYPE}_n"]),
             _f(r[f"{SPEED_TYPE}_mean_kmh"]), _f(r[f"{SPEED_TYPE}_max_kmh"]),
             (_f(r["max_kmh"]) + (f"（{SHOT_TYPE_LABELS[r['max_type']]}）" if r["max_type"] else "")),
             _f(r["rally_mean_shots"], "{:.1f} 本")])) + "</tr>" for r in reversed(rows))
-    table = (f'<div class="scroll"><table><thead><tr>{"".join(f"<th>{h}</th>" for h in head)}</tr></thead>'
+    table = (f'<div class="scroll"><table class="cards"><thead><tr>{"".join(f"<th>{h}</th>" for h in head)}</tr></thead>'
              f'<tbody>{body}</tbody></table></div>')
     legend = ('<div class="legend"><span><i style="background:var(--s1)"></i>最高</span>'
               '<span><i style="background:var(--s2)"></i>平均</span></div>')
