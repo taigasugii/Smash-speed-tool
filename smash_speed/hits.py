@@ -392,6 +392,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     hits: list[Hit] = []
     starts: set[int] = set()  # 検出の始まりと組になった打球（id）
     gaps: dict[int, tuple[float, float]] = {}  # 途切れた所と組になった打球（id）の、見えなかった間
+    lone_gaps: dict[int, tuple[float, float]] = {}  # 打球音と組にならなかった、頂点に見える途切れた所の打球（id）の、見えなかった間
+    gap_audio: set[int] = set()  # 途切れた所の打球で、見えない間の打球音の時刻にしたもの（id）
     for b in breaks:
         near = [i for i, (ta, _) in enumerate(audio) if i not in used and abs(ta - b.t) <= match_s]
         if near:
@@ -419,6 +421,27 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         if b.kind == "track_gap" or b.score >= min_track_score:
             conf = float(np.clip(0.5 + 0.1 * b.score, 0.5, 0.85)) if b.kind == "track" else 0.5
             hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=conf, t_track=b.t))
+            if b.kind == "track_gap" and b.apex and b.gap is not None:
+                lone_gaps[id(hits[-1])] = b.gap
+    # 前後が上がって下りる 1 本の軌道に乗る途切れた所（``TrackBreak.apex``）では、前後の式を延ばして交わる時刻に意味がなく、
+    # 見えない間の打球音と組にならず、音だけの打球と 2 本になる（角 240 fps：ネット前の打ち合いの 7.25〜8.0 秒の途切れで、
+    # 交わる時刻 7.32 秒と打球音 7.61 秒。S44）。見えない間（音の遅れの分だけ後まで）の強い打球音（見えない所の音だけでも
+    # 打球にする強さ）のうち軌道の時刻にいちばん近いものと組にして、音の時刻にする。頂点に見えない途切れは、向きの変化が
+    # 音のない別の打球のことがあるので前のまま（実動画 IMG_4521 で、当てはめの合うクリアが消え、ありえない速さが増えた）
+    for h in hits:
+        g = lone_gaps.get(id(h))
+        if g is None:
+            continue
+        near = [i for i, (ta, s) in enumerate(audio) if i not in used and s >= min_audio_strength
+                and g[0] <= ta <= g[1] + match_s and not any(abs(o.t - ta) <= match_s for o in hits if o is not h)]
+        if not near:
+            continue
+        i = min(near, key=lambda i: abs(audio[i][0] - h.t))
+        used.add(i)
+        ta, s = audio[i]
+        h.t, h.method, h.audio_strength, h.t_audio, h.confidence = ta, "audio+track", s, ta, 0.8
+        gaps[id(h)] = g
+        gap_audio.add(id(h))
     # 振ったラケットの点がシャトルの軌道につながると（打つ前後にシャトルが隠れ、近くのラケットの点が続きになる）、
     # 向きの変化は打球から 0.1〜0.2 秒ずれて打球音と組にならず、音は「前後にシャトルが見えていて向きが変わっていない」で捨てられる。
     # 組にならなかった強い打球音の ``wide_match_s`` 以内に、音のない向きの変化の打球があれば、同じ打球として音の時刻にする
@@ -472,7 +495,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     # 時刻の差の中央値を遅れとして、音から決めた時刻から引く
     start = {id(h) for h in hits if audio_before_start and id(h) in starts}
     pairs = [h.t - h.t_track for h in hits if h.method == "audio+track" and h.t_track is not None
-             and h.score >= 1.0 and abs(h.t - h.t_track) <= match_s and id(h) not in start]
+             and h.score >= 1.0 and abs(h.t - h.t_track) <= match_s and id(h) not in start
+             and id(h) not in gap_audio]
     if len(pairs) >= min_lag_pairs:
         lag = float(np.median(pairs))
         for h in hits:
@@ -488,7 +512,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             in_gap = (g is not None and h.audio_strength >= min_audio_strength
                       and g[0] - lag_tol_s <= h.t <= g[1] + lag_tol_s)
             if (h.method == "audio+track" and h.score >= 1.0 and abs(h.t - h.t_track) > lag_tol_s
-                    and not (id(h) in start and h.t < h.t_track) and not in_gap and id(h) not in wide):
+                    and not (id(h) in start and h.t < h.t_track) and not in_gap and id(h) not in wide
+                    and id(h) not in gap_audio):
                 h.t, h.method, h.t_audio = h.t_track, "track", None
     hits.sort(key=lambda h: h.t)
     reach = None
