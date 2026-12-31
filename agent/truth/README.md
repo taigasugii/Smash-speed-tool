@@ -77,6 +77,20 @@ IMG_5288 スマッシュ・IMG_5289 スマッシュレシーブ）。
 はっきり `sure`・たぶん `likely`・迷う `unsure`。残りの列はショットの一覧の値（`smash_speed/shot_labels.py` の `ShotLabel` と同じ名前）。
 人が画面で付けるラベル（出力の場所の `shot_labels.csv`）とは混ぜない。比べ方は `compare_shot_types.py`。
 
+## S41 で動く打球の仮の印（`hits_s41_by_model.csv`）
+
+**人の正解ではない。** S41（`hits.find_hits` の `wide_match_s`）で打球の時刻が変わる所と変わらない所に、AI のモデルが
+2 つの版の答えを見ないで、コマと音の波形の図から付けた仮の印。**品質チェックの基準には使わない。** ほかの正解のファイルとは混ぜない。
+
+- 列：`video`・`from_s`〜`to_s`（見た範囲）・`round`（1：最初の印 62 か所、2：そのうち 31 か所の付け直し）・`sheet`（図の番号）・
+  `kind`（`hit` 打球・`no_hit` 打球なし・`cant_tell` 分からない）・`t_s`・`side`（`h` 手前・`o` 奥）・`sure`（`sure`・`likely`・`unsure`。`cant_tell` と、付け直しの `no_hit` は空）・
+  `frame`（図のコマの番号）・`note`（迷った理由など）。1 つの範囲に打球が 2 本あれば 2 行になる。
+- 信用できる度合い：時刻は、付け直した打球 15 組のずれが中央値 6 ms・最大 33 ms。今ある正解と範囲が重なる打球 9 本とのずれは最大 30 ms で、側はすべて同じ。
+  打球かどうかは 31 か所のうち 27 か所で同じ（違う 4 か所はどれも動く所で、片方が `cant_tell`）。
+- 弱い所：IMG_4521 は左のコート側しか写らない。`no_hit` は「写っている人は打っていない」という意味で、画面の外の相手の打球は数えていない。側は空。
+  床から拾い上げる・軽くつく動きは `no_hit` か `cant_tell`（上の「つなぎ」にあたる）。
+- 場所の選び方・採点の決まり・結果は `agent/JOURNAL.md` の 2026-12-31 08:46。
+
 ## スマッシュの正しい初速（`smash_points.json` → `agent/checks/real_videos_truth.json`）
 
 品質チェックの実動画の基準（`agent/checks/real_videos_baseline.json`）のスマッシュのうち 11 本について、コマを見て
