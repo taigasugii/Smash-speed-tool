@@ -599,7 +599,9 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
             progress(f"[進行] ラリーの中のショットをつないで当てはめ直しました：{rec['n_joint']} 本"
                      f"（{rec['elapsed_s']:.0f} 秒）")
             if vt["value_mps"] is not None:
-                progress(f"[進行] シャトルの終端速度：{vt['value_mps']:.2f} ± {vt['sigma_mps']:.2f} m/s"
+                # 長く飛んだショットが 1 本だけだと、不確かさは出ない（None）
+                pm = "" if vt["sigma_mps"] is None else f" ± {vt['sigma_mps']:.2f}"
+                progress(f"[進行] シャトルの終端速度：{vt['value_mps']:.2f}{pm} m/s"
                          + ("（この値で計算しました）" if vt["used"]
                             else f"（{vt['reason']}ので、設定の {vt['default_mps']} m/s のまま）"))
     sound = cfg.get("events", {}).get("speed_of_sound_mps", 343.0)

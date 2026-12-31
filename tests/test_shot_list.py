@@ -219,6 +219,22 @@ def test_quiet_break_inside_one_flight_is_merged_back():
     assert any(abs(h.t - seg[k].t_hit) < 0.05 for h in hits)
 
 
+def test_joint_fit_with_one_long_flight_reports_the_terminal_velocity(monkeypatch):
+    """終端速度を求められたショットが 1 本だけで不確かさが出なくても、つないだ当てはめの途中で止まらない。"""
+    from smash_speed.rally_fit import JointOptions, VtEstimate, combine_vt
+
+    vt = combine_vt([VtEstimate(6.6, 0.1)], PHYS.terminal_velocity)[1]
+    assert vt["value_mps"] == 6.6 and vt["sigma_mps"] is None and not vt["used"]
+    real = shot_list.fit_rallies
+    monkeypatch.setattr(shot_list, "fit_rallies", lambda *a, **kw: (real(*a, **kw)[0], vt))
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    msgs: list[str] = []
+    shots = analyze_hits(det, [Hit(s.t_hit, s.side) for s in rally.segments], CAM, PHYS, CFG, ci=False,
+                         progress=msgs.append, joint=JointOptions(estimate_vt=False))
+    assert len(shots) == 3 and any("終端速度：6.60 m/s" in m for m in msgs)
+
+
 def test_removing_a_quiet_break_keeps_the_rally_together(monkeypatch):
     """音のない向きの変化を外して、前後の打球の間が ``rally_gap_s`` より空いても、ラリーは割れず最後まで解析できる
     （前は、当てはめ済みのラリーの番号とずれて KeyError で止まった）。"""
