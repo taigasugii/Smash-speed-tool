@@ -284,6 +284,14 @@ class TrackFilter:
                                       # 飛んでいるシャトルは、ゆっくり落ちる軌道でも 0.15 ほど以上（練習の動画 3 本と IMG_4397）
     min_image_speed_sound: float = 0.085  # 打球音のすぐ後に始まる軌道の下限（``track_pick.pick_tracks`` だけで使う）。
                                       # 遠くから横に撮ったネット前のショットは 0.093〜0.098（合成の横のカメラ。S35）
+    # ``max_image_speed`` を超えても、なめらかに動き（1 コマごとの速度の変わり方の中央値が速さの中央値の ``max_jerk`` 倍以下）、
+    # コートの空間のいちばん奥にあるとしたときの速さが ``max_fast_speed_mps`` 以下の軌道は、``track_pick.pick_tracks`` の候補にする（S48）。
+    # 近くから横に撮るとスマッシュ・その返球は 1.2〜2.3 になる（合成の横の近く 30 fps。なめらかさ 0.1〜0.4、速さ 25〜53 m/s）。
+    # 実動画で飛び移った軌道（IMG_4397）もなめらかなことがあるが、速さは 100〜230 m/s。点が ``min_fast_points`` より少ないと
+    # なめらかさがあてにならない（実動画の 5 点の軌道 2 本が打球のない所で選ばれ、見つけすぎが増えた）
+    max_jerk: float = 0.5
+    max_fast_speed_mps: float = 60.0
+    min_fast_points: int = 6
     min_inside: float = 0.8           # 視線がコートの空間を通る点の割合
     min_speed_mps: float = 3.0        # コートの空間のいちばん奥にあるとしたときの速さの上限 [m/s] がこれより遅い
                                       # 軌道を落とす（人の歩き・手足の動き。飛んでいるシャトルは頂点の近くでも 3 m/s 以上）
@@ -324,9 +332,13 @@ def track_table(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: Tra
         lo, hi = court_depth_range(camera, uv, cfg, flt)
         inside = hi > lo
         speed = v_max = 0.0
+        jerk = np.inf
         if len(t) >= 2:
-            step = np.linalg.norm(np.diff(uv, axis=0), axis=1) / np.maximum(np.diff(t), 1e-9)
+            vel = np.diff(uv, axis=0) / np.maximum(np.diff(t), 1e-9)[:, None]
+            step = np.linalg.norm(vel, axis=1)
             speed = float(np.median(step)) / W
+            if len(t) >= 3 and speed > 0:
+                jerk = float(np.median(np.linalg.norm(np.diff(vel, axis=0), axis=1)) / np.median(step))
             far = np.where(inside, hi, np.nan)
             if inside.any():
                 # 隣り合う 2 点のどちらかがコートの空間にあれば、その奥の端までの距離で角速度を速さにする
@@ -335,15 +347,18 @@ def track_table(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: Tra
         rows.append({"track_id": int(tid), "n": len(t), "t_start": float(t[0]), "t_end": float(t[-1]),
                      "duration_s": float(t[-1] - t[0]), "image_speed": speed,
                      "extent": float(np.linalg.norm(uv.max(0) - uv.min(0))) / W, "inside": float(inside.mean()),
-                     "speed_max_mps": v_max, "edge_start": bool(min(u0, 1.0 - u0) < flt.edge_margin)})
+                     "speed_max_mps": v_max, "edge_start": bool(min(u0, 1.0 - u0) < flt.edge_margin), "jerk": jerk})
     tab = pd.DataFrame(rows, columns=["track_id", "n", "t_start", "t_end", "duration_s", "image_speed", "extent",
-                                      "inside", "speed_max_mps", "edge_start"])
-    other = ((tab.n >= flt.min_points) & (tab.duration_s >= flt.min_duration_s)
-             & (tab.image_speed <= flt.max_image_speed) & (tab.extent >= flt.min_extent)
-             & (tab.inside >= flt.min_inside) & (tab.speed_max_mps >= flt.min_speed_mps))
+                                      "inside", "speed_max_mps", "edge_start", "jerk"])
+    base = ((tab.n >= flt.min_points) & (tab.duration_s >= flt.min_duration_s) & (tab.extent >= flt.min_extent)
+            & (tab.inside >= flt.min_inside) & (tab.speed_max_mps >= flt.min_speed_mps))
+    other = base & (tab.image_speed <= flt.max_image_speed)
     tab["keep"] = other & (tab.image_speed >= flt.min_image_speed)
     # 遅いだけで落ちた軌道のうち、打球音の後に始まれば残してよいもの（``track_pick.pick_tracks`` で音を見て決める）
     tab["keep_if_sound"] = other & ~tab.keep & (tab.image_speed >= flt.min_image_speed_sound)
+    # 画面の上で速いだけで落ちた軌道のうち、なめらかで、シャトルの出せる速さのもの（``track_pick.pick_tracks`` の候補）
+    tab["keep_if_fast"] = (base & (tab.image_speed > flt.max_image_speed) & (tab.jerk <= flt.max_jerk)
+                           & (tab.speed_max_mps <= flt.max_fast_speed_mps) & (tab.n >= flt.min_fast_points))
     return tab
 
 

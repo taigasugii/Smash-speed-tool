@@ -258,3 +258,45 @@ def test_neighbor_court_tracks_are_picked_less(monkeypatch):
     nb, sh = det.source == "neighbor", det.source == "shuttle"
     assert (used & nb).sum() < 0.5 * (used0 & nb).sum()
     assert (used & sh).sum() >= (used0 & sh).sum()
+
+
+def test_a_fast_smooth_track_becomes_a_candidate():
+    """近くから横に撮ると、スマッシュ・その返球は画面の上で速すぎる（画像の幅 1.2/秒 を超える）だけで落ちていた。
+    なめらかで、コートのいちばん奥にあるとしたときの速さがシャトルの出せる速さの軌道は、選ぶ候補にする（S48）。
+    1 コマおきに別の物へ飛び移る（ジグザグ）・速すぎる軌道は前のまま落とす。"""
+    camera = clutter_camera("side_low", CFG)
+    o = ClutterOptions()
+    scene = make_scene(np.random.default_rng([0, 7, 0]), PhysicsParams.from_config(CFG), 5, (1.0, 4.0), o)
+    det, _, _ = observe_cluttered(scene, camera, 30.0, np.random.default_rng([0, 8, 0]), o)
+    d = det.drop(columns=["source"])
+    tab = track_table(d, camera, CFG).set_index("track_id")
+    src = det[det.visible > 0].groupby("track_id").source.first()
+    fast = tab[tab.keep_if_fast]
+    assert not (tab.keep & tab.keep_if_fast).any()
+    assert len(fast) >= 3 and (src[fast.index] == "shuttle").all()
+    out = pick_tracks(d, tab.reset_index(), camera, CFG).set_index("track_id")
+    assert out.selected[fast.index].sum() >= 2     # 乱数 0 で 3 本中 2 本（残りは画面の上で大きく曲がり、らしさが低い）
+    # 同じ軌道を 1 コマおきに 40 px ずらす（飛び移り）・3 倍の速さにする と候補にならない
+    tid = int(fast.n.idxmax())
+    g = (d.track_id == tid) & (d.visible > 0)
+    pts = d.loc[g, ["x_px", "y_px"]].to_numpy(float)
+    zig = d.copy()
+    zig.loc[g, "y_px"] = pts[:, 1] + 40.0 * (np.arange(len(pts)) % 2)
+    far = d.copy()
+    far.loc[g, ["x_px", "y_px"]] = pts[0] + (pts - pts[0]) * 3.0
+    for bad in (zig, far):
+        t = track_table(bad, camera, CFG).set_index("track_id")
+        assert not t.keep[tid] and not t.keep_if_fast[tid]
+
+
+def test_side_low_hits_without_sound_with_fast_tracks(monkeypatch):
+    """雑音を足した合成の横の近く 30 fps・音なし（乱数 0 の 1 場面）で、速いだけで落ちていた軌道を候補にすると、
+    打球を多く見つけ、見つけすぎは増えない（S48）。"""
+    import smash_speed.shot_list as sl
+
+    kw = dict(camera_name="side_low", n_sessions=1, n_rallies=5, fps=30.0, seed=0, use_audio=False)
+    new = hits_benchmark(**kw)
+    table = sl.track_table
+    monkeypatch.setattr(sl, "track_table", lambda *a, **k: table(*a, **k).assign(keep_if_fast=False))
+    old = hits_benchmark(**kw)
+    assert new["tp"] > old["tp"] and new["fp"] <= old["fp"]
