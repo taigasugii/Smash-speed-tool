@@ -53,11 +53,13 @@ def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: t
     import pandas as pd
 
     from smash_speed.drill import drill_hits, score_drill_hits
+    from smash_speed.video_io import load_wav
 
     det = pd.read_csv(d / "detections.csv")
     on = pd.read_csv(d / "onsets.csv")
     fps = 1.0 / float(np.median(np.diff(np.unique(det.timestamp.to_numpy(float)))))
-    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size)
+    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size,
+                      sound=load_wav(d / "audio.wav") if (d / "audio.wav").exists() else None)     # 音が残っていれば音色も使う
     total = dict.fromkeys(COUNTS, 0)
     for w in windows:
         r = score_drill_hits(hits, truth, [w])
@@ -81,6 +83,7 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
     base = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
     cur: dict[str, dict[str, Any]] = {}
     skipped: list[str] = []
+    silent: list[str] = []
     for name, (truth, windows) in load_drill_truth().items():
         d = find_drill_dir(name, ctx.get("config", {}), root)
         if d is None:
@@ -90,6 +93,8 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
         if not make_baseline and name in base and base[name]["detections"] != digest:
             skipped.append(f"{name}（検出が基準を作ったときと違う）")
             continue
+        if not (d / "audio.wav").exists():
+            silent.append(name)
         size = base.get(name, {}).get("frame_size", [3840, 2160])    # 練習の動画は 4K
         cur[name] = {"detections": digest, "frame_size": size,
                      "expected": analyze_video(d, truth, windows, tuple(size))}
@@ -102,9 +107,11 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
     now = rates([cur[n]["expected"] for n in names])
     ref = rates([(cur if make_baseline else base)[n]["expected"] for n in names])
     ok = all(now[k] >= ref[k] - MARGIN for k in ref)
+    silent = [n for n in silent if n in names]
     labels = {"recall": "再現率", "recall_all": "画面の外も含む再現率", "precision": "適合率"}
     summary = (f"基礎打ちの打球（{len(names)} 本）：" + "・".join(f"{v} {now[k]:.3f}（基準 {ref[k]:.3f}）" for k, v in labels.items())
-               + ("、飛ばした：" + "、".join(skipped) if skipped else ""))
+               + ("、飛ばした：" + "、".join(skipped) if skipped else "")
+               + ("、音がないので音色を使わずに測った：" + "、".join(silent) if silent else ""))
     return {"ok": ok, "summary": summary, "metrics": {**now, "videos": {n: cur[n]["expected"] for n in names}}}
 
 

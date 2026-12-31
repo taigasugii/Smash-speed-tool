@@ -276,10 +276,12 @@ App.views.shots = {
       const c = s.speed_kmh == null ? null : s.confidence;  // 初速が出なかったショットの確かさは出さない
       const conf = c == null ? '<span class="badge">—</span>' : c >= 0.7 ? '<span class="badge ok">高い</span>' : c >= 0.4 ? '<span class="badge warn">ふつう</span>' 
         : c >= LOW_CONF ? '<span class="badge warn">やや低い</span>' : '<span class="badge bad" title="平均と最高には入れていません">低い</span>';
+      // スマホでは確かさの列を出さないので、低いものだけ初速の下に印を出す
+      const lowSm = c != null && c < LOW_CONF ? '<div class="only-sm"><span class="badge bad">確かさ低い</span></div>' : "";
       const rally = s.rally_id != null ? `${s.rally_id}${s.index_in_rally != null ? `<span class="muted small">（${s.index_in_rally} 本目）</span>` : ""}` : "—";
       const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td class="not-sm">${rally}</td><td class="not-sm">${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
         <td>${s.shot_type === "unknown" ? `<span class="muted">${esc(s.label)}</span>` : `<span class="badge info">${esc(s.label)}</span>`}</td>
-        <td class="r">${s.speed_kmh != null ? `<b>${fmt(s.speed_kmh, 0)}</b>` : `<span class="muted" title="${esc(s.note)}">出せず</span>`}</td><td class="r not-sm">${ci}</td><td class="not-sm">${conf}</td>
+        <td class="r">${s.speed_kmh != null ? `<b>${fmt(s.speed_kmh, 0)}</b>${lowSm}` : `<span class="muted" title="${esc(s.note)}">出せず</span>`}</td><td class="r not-sm">${ci}</td><td class="not-sm">${conf}</td>
         ${fwOn ? this.footworkCells(s.footwork) : ""}
         <td><select class="input truth" style="height:30px;font-size:13px"><option value="">—</option>
           ${this.truthTypes().map((k) => `<option value="${k}">${esc(this.choiceLabel(k))}</option>`).join("")}</select></td></tr>`));

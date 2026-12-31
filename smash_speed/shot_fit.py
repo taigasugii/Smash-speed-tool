@@ -47,7 +47,7 @@ from smash_speed.geometry import FlightPlane
 from smash_speed.physics import (MAX_FIT_SPEED_MPS, MPS_TO_KMH, FitOptions, FitResult, Observations, PhysicsParams, fit_trajectory,
                                  simulate, simulate_until_ground)
 from smash_speed.shots import Shot, side_of
-from smash_speed.speed_range import shot_ranges
+from smash_speed.speed_range import UNRELIABLE, shot_ranges
 
 # 平面の当たりをつける格子（ネットを横切る位置 [m] と、コートの x 軸からの向き [deg]）
 GRID_Y_M = (-2.0, 0.0, 2.0)
@@ -59,6 +59,9 @@ SERVE_MAX_HEIGHT_M = 1.15
 # 次の打点へつなぐショット（``fit_shots`` の ``link_end_sigma_m``）でも、当てはめが次の打った時刻よりこれ以上前に
 # 床に着くなら、ラリーが終わったとみなしてつながない [s]
 LINK_LAND_MARGIN_S = 0.3
+# 次のショットの始まりがネットからこれより奥（コートの後ろの線の外）なら、つながない [m]。奥行きが深すぎる方へずれた当てはめで、
+# 前の飛行の終わりという歯止めを外すと、もっと奥・もっと速い解へ進む（IMG_4397 の 22 秒のスマッシュが 334 → 589 km/h になっていた）
+LINK_MAX_DEPTH_M = 6.7
 
 
 @dataclass
@@ -628,6 +631,9 @@ def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, m
     足元からの時刻 ``foot_hit_times`` と押し合うので含めない）の中なら、切れ目の中で
     ``gap_shift_s`` まで動かす（切れ目からの打球の時刻は、前後の 2 次式が近づく所なので数十 ms ずれる。
     ±``max_shift_s`` では届く所で 2 つの軌道がまだ離れていて直さず、スマッシュが 143 → 133 km/h になっていた。S30）。
+    ただし ±``max_shift_s`` より遠くへは、交わる所の距離が ``max_gap_px`` 以内のときだけ動かす（当てはめのずれでは緩めない）。
+    見えない間に延ばした軌道は、当てはめが悪いほど遠くまで外れるので、離れたまま近づいただけの所
+    （実動画の 30 fps で 9〜18 px）へ動かすと、打った時刻が 50 ms ほど遅れていた。
     """
     out = [sf.t_hit for sf in fits]
     for i in range(1, len(fits)):
@@ -647,6 +653,10 @@ def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, m
         if sf.obs is not None and len(sf.obs.t):
             hi = min(hi, float(sf.obs.t[0]) + 0.02)
         c = crossing_time(prev.fit, sf.fit, camera, phys, lo, hi)
+        if c is not None and abs(c[0] - sf.t_hit) > max_shift_s + 1e-9 and c[1] > max_gap_px:
+            # 遠くで本当に交わっているのではない。いつもの幅の中だけで見る
+            c = crossing_time(prev.fit, sf.fit, camera, phys, max(lo, sf.t_hit - max_shift_s),
+                              min(hi, sf.t_hit + max_shift_s))
         if c is not None and c[1] <= max(max_gap_px, 3 * (prev.fit.rms_px + sf.fit.rms_px)):
             out[i] = c[0]
     return out
@@ -1055,7 +1065,8 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         for i, sf in enumerate(fits[:-1]):
             nxt = fits[i + 1]
             if (sf.t_cut is not None or sf.fit is None or nxt.fit is None or len(sf.obs.t) == 0
-                    or not nxt.fit.rms_px <= max_rms_px or nxt.n_obs < 2 * min_obs):
+                    or not nxt.fit.rms_px <= max_rms_px or nxt.n_obs < 2 * min_obs
+                    or abs(float(nxt.fit.p0[0])) > LINK_MAX_DEPTH_M):
                 continue
             dur = sf.t_end - sf.t_hit
             if dur <= 0 or (float(np.max(sf.obs.t)) - sf.t_hit) / dur > link_end_max_cover:
@@ -1250,6 +1261,12 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         sf = fits[i]
         if sf.fit is not None and np.hypot(*(sf.fit.p0[:2] - feet[i])) > net_reach_m:
             sf.fit, sf.message = None, "ネットに当たったショットの初速を決められませんでした"
+    if opts.ci_method != "none":
+        # 範囲つきで当てはめ直さなかった（コマが少ない・ずれが大きい）・直せなかったものは、範囲の出ない当てはめにする。
+        # 空のままだと、一覧で打球の見つけ方の確かさが初速の確かさになる
+        for sf in fits:
+            if sf.fit is not None and sf.fit.ci_method in (None, "none"):
+                sf.fit.ci_method = UNRELIABLE
     if joint is not None:
         from smash_speed.rally_fit import fit_rallies
 

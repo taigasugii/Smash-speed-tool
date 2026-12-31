@@ -132,3 +132,21 @@ def test_unreliable_speeds_are_marked():
     one.speed_ci_low_kmh, one.speed_ci_high_kmh = 210.0, 298.0
     assert "95% の範囲 210〜298" in build_report([one], []) and "95% の範囲" not in html            # 1 本だけの値には範囲を添える
     assert "？" not in build_report([shot(1, "smash", 250.0, 0.7)], []).split("種類ごとの初速")[1].split("</section>")[0]
+
+
+def test_wide_tables_stack_on_phones():
+    """列の多い表は、スマホの幅で縦に並べる（右の列が画面の外に隠れない）。値の前に列の名前を付ける。少ない表は前と同じ形。"""
+    import re
+
+    from smash_speed.history import build_history_page
+    from smash_speed.rally_report import CSS, STACK_COLS, _table
+
+    head = [f"列{k}" for k in range(STACK_COLS)]
+    html = _table(head, [[str(k) for k in range(STACK_COLS)]], {1})
+    assert "<table class=cards>" in html and '<td class=n data-l="列1">1</td>' in html and html.count("data-l=") == STACK_COLS
+    assert "cards" not in _table(head[:-1], [["1"] * (STACK_COLS - 1)]) and "attr(data-l)" in CSS
+    assert "<table class=cards>" in _table(head[:2], [["1", "長い値"]], long=True)
+    row = {"date": "2026-12-01", "n_videos": 1, "n_shots": 9, "n_rallies": 2, "smash_n": 3, "smash_mean_kmh": 200.0, "smash_max_kmh": 250.0,
+           "max_kmh": 250.0, "max_type": "smash", "rally_mean_shots": 4.5}
+    page = build_history_page([row])
+    assert "attr(data-l)" in page and re.search(r'<table class="cards">.*data-l="最高 km/h">250</td>', page, re.S)

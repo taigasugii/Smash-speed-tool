@@ -38,18 +38,19 @@ def _sides_check():
     return mod
 
 
-def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: tuple[int, int]
-                  ) -> dict[str, dict[str, int]]:
-    """打球を見つけて打った側を決め、区切って、正解のある区間の数を返す。"""
+def analyze_video(d: Path, truth: Any, windows: list[list[float]], frame_size: tuple[int, int],
+                  detections: Path | None = None) -> dict[str, dict[str, int]]:
+    """打球を見つけて打った側を決め、区切って、正解のある区間の数を返す。``detections`` は別のシャトルの検出を使うとき。"""
     import numpy as np
     import pandas as pd
 
     from smash_speed.drill import assign_drill_sides, drill_hits, score_drill_segments
 
-    det = pd.read_csv(d / "detections.csv")
+    det = pd.read_csv(detections or d / "detections.csv")
     on = pd.read_csv(d / "onsets.csv")
     fps = 1.0 / float(np.median(np.diff(np.unique(det.timestamp.to_numpy(float)))))
-    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size)
+    hits = drill_hits(det, fps, list(zip(on.t.astype(float), on.strength.astype(float))), frame_size,
+                      sound=_sides_check().saved_sound(d))
     assign_drill_sides(hits, det, pd.read_csv(d / "people.csv"), *frame_size)
     return score_drill_segments(hits, det, truth, windows, *frame_size)
 
@@ -73,6 +74,7 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
     base = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
     cur: dict[str, dict[str, Any]] = {}
     skipped: list[str] = []
+    silent: list[str] = []
     for name, (truth, windows) in load_drill_truth().items():
         d = files.find_drill_dir(name, ctx.get("config", {}), root)
         if d is None:
@@ -82,6 +84,8 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
         if not make_baseline and name in base and base[name]["files"] != digest:
             skipped.append(f"{name}（検出が基準を作ったときと違う）")
             continue
+        if files.sound_path(d) is None:
+            silent.append(name)
         size = base.get(name, {}).get("frame_size", [3840, 2160])    # 練習の動画は 4K
         cur[name] = {"files": digest, "frame_size": size,
                      "expected": analyze_video(d, truth, windows, tuple(size))}
@@ -97,7 +101,8 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
     summary = (f"基礎打ちの区切り（{len(names)} 本。再現率 / 適合率）："
                + "・".join(f"{LABELS[k]} {now[k + '/recall']:.3f} / {now[k + '/precision']:.3f}"
                           f"（基準 {ref[k + '/recall']:.3f} / {ref[k + '/precision']:.3f}）" for k in KEYS)
-               + ("、飛ばした：" + "、".join(skipped) if skipped else ""))
+               + ("、飛ばした：" + "、".join(skipped) if skipped else "")
+               + files.silent_note([n for n in silent if n in names]))
     return {"ok": ok, "summary": summary, "metrics": {**now, "videos": {n: cur[n]["expected"] for n in names}}}
 
 

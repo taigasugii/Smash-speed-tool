@@ -28,6 +28,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from smash_speed.drill_tone import sound_shapes, tone_scores
 from smash_speed.hits import Hit, TrackBreak, _visible_points, track_breaks
 
 MODEL_FILE = Path(__file__).with_name("drill_pick_model.json")
@@ -59,6 +60,8 @@ class PickOptions:
     min_gap_s: float = 0.25    # これより近い 2 本は選ばない
     link_s: float = 8.0        # これより離れた打球はつながない
     n_iter: int = 3
+    tone_weight: float = 1.5   # 打球音の音色の点（``drill_tone``）を足す倍（0 なら使わない）
+    tone_cap: float = 4.0      # 音色の点の上限（大きさ）
 
 
 # =============================================================================
@@ -318,9 +321,12 @@ def pick_sequence(t: np.ndarray, z: np.ndarray, e: np.ndarray, o: PickOptions | 
 
 
 def pick_drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]], frame_size: tuple[int, int],
-                    rule: list[Hit], model: PickModel | None = None, o: PickOptions | None = None) -> list[Hit] | None:
+                    rule: list[Hit], model: PickModel | None = None, o: PickOptions | None = None,
+                    sound: tuple[np.ndarray, int] | None = None) -> list[Hit] | None:
     """候補から並びごと選んだ打球（打った側は空欄）。``rule`` は今までの決まりで見つけた打球。
 
+    ``sound``（波形、サンプリング周波数。時刻 0 は ``onsets`` と同じ）があれば、一度選んだ並びからこの動画の打球音の音色を覚え、
+    音色の点を足して選び直す（``drill_tone``）。
     音と軌道のそろった打球が ``MIN_RULE_HITS`` 本に満たない（短い動画・音のない動画）か、係数がなければ None。
     """
     model = model or load_pick_model()
@@ -333,7 +339,19 @@ def pick_drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
     f = features(cands, det, fps, frame_size, rule)
     raw = model.score(f)
     z = raw + o.rule_bonus * f["rule"].to_numpy(float)
-    path, _ = pick_sequence(np.array([c.t for c in cands]), z, model.side(f), o)
+    tc, side = np.array([c.t for c in cands]), model.side(f)
+    path, _ = pick_sequence(tc, z, side, o)
+    if sound is not None and o.tone_weight > 0:
+        heard = np.array([c.strength > 0 for c in cands])
+        picked = np.zeros(len(cands), bool)
+        picked[[i for i, _ in path]] = True
+        tone = tone_scores(sound_shapes(*sound, np.where(heard, tc + lag, np.nan)), raw, picked)
+        if tone is not None:
+            tone = o.tone_weight * np.clip(tone, -o.tone_cap, o.tone_cap)
+            # 音が別の物の音でも、軌道の変化は打球かもしれないので、下げるのは音だけの候補にする
+            tone = np.where(np.array([c.brk is not None for c in cands]), np.maximum(tone, 0.0), tone)
+            raw, z = raw + tone, z + tone
+            path, _ = pick_sequence(tc, z, side, o)
     # とぎれかもしれない間：決まりの打球でとぎれとみた間と、ふだんの間の long_gap 倍より長い間
     tr = np.sort([h.t for h in rule])
     gaps = np.diff(tr)
