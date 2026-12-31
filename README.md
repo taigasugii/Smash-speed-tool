@@ -1032,6 +1032,8 @@ python -m smash_speed.drill --bench                              # 合成の基�
 
 書き出すもの：`hits.csv`（打球の時刻と打った側）、`drill_segments.csv`（続いた打ち合い）、`drill_stats.json`（打った数・テンポ・続いた本数・
 ばらつき・時間の中の変化）、`report.html`（1 枚のレポート）、`detections.csv`・`people.csv`（シャトルと人の検出）。
+続いた打ち合いは、打球の間が長く空いた所・シャトルが床の近くまで落ちた所・同じ人が続けて打った所で区切る。同じ人が、球を拾った弱い音の
+すぐ後に強い音で球を出し直した所も区切り、拾った音は打ち合いに入れない。
 練習の種類は `--kind` で渡す（`drive` `push_receive` `smash` `smash_receive` `clear` `other`）。見どころの動画は `docs/overlay.md`。
 
 ### 1 枚の練習まとめ（`smash_speed/practice_summary.py`）

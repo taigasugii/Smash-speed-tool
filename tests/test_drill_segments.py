@@ -67,6 +67,27 @@ def test_same_side_twice_after_a_pause_splits():
     assert seg.n_hits.tolist() == [3, 3] and seg.reason.iloc[0] == "same_side"
 
 
+def test_a_loud_serve_right_after_a_pickup_sound_splits():
+    # 打ち合いの後、同じ人が球を拾った弱い音のすぐ後に強い音で球を出し直す（S51）：区切り、拾った音は打ち合いに入れない
+    def hits(spec):
+        return [Hit(float(t), side=s, audio_strength=float(a)) for t, s, a in spec]
+
+    rally = [(1.0 + 0.5 * k, "ho"[k % 2], 50.0) for k in range(9)]           # 1.0〜5.0 秒、最後は手前
+    again = [(5.6, "o", 15.0), (6.1, "o", 150.0)] + [(6.6 + 0.5 * k, "ho"[k % 2], 50.0) for k in range(6)]
+    det = _det(10.0, [(0.9, 9.5)])
+    seg = split_streaks(hits(rally + again), det, W, H)
+    assert seg.n_hits.tolist() == [9, 7] and seg.reason.iloc[0] == "serve"
+    assert seg.t_end.iloc[0] == 5.0 and seg.t_start.iloc[1] == 6.1
+    assert split_streaks(hits(rally + again), det, W, H, SegmentOptions(serve_louder=0.0)).n_hits.tolist() == [17]
+    # 後が強くなければ（向きの取り違えのことが多い）区切らない
+    same = [(5.6, "o", 50.0), (6.1, "o", 60.0)] + again[2:]
+    assert split_streaks(hits(rally + same), det, W, H).n_hits.tolist() == [17]
+    # 球出しの前の 1 本だけ（拾ってすくい上げる動き）も入れない
+    lift = [(0.4, "h", 20.0), (1.0, "o", 15.0), (1.5, "o", 150.0)] + [(2.0 + 0.5 * k, "ho"[k % 2], 50.0) for k in range(8)]
+    seg = split_streaks(hits(lift), _det(7.0, [(0.3, 6.5)]), W, H)
+    assert seg.n_hits.tolist() == [9] and seg.t_start.iloc[0] == 1.5
+
+
 def test_one_missed_hit_of_the_partner_does_not_split():
     # 相手の打球を 1 本見落として同じ人が続いて見えても、間が 2 本分ほどでシャトルが高いままなら続いている。床の近くまで落ちれば区切る
     t = np.r_[1.0 + 0.7 * np.arange(7), 5.2 + 1.4 + 0.7 * np.arange(6)]
