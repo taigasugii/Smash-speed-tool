@@ -843,6 +843,13 @@ class SegmentOptions:
     # この倍より短く、シャトルが床の近く（``floor`` の高さより画像の高さのこの割合だけ上）まで落ちていなければ、区切らずに見落としとみなす
     same_miss_factor: float = 2.5   # 0 なら、いつも区切る
     same_low_margin: float = 0.1
+    # 球を拾った音・打ち損ねの後の球出し（S51）：同じ人が続けて打ったと出て、間が ``tempo`` の ``serve_gap_factor`` 倍以下と短くても、
+    # 後の打球音が前のこの倍以上強く、動画の中の打球音の中央値の ``serve_audio`` 倍以上なら、後の打球を新しい球出しとして区切る
+    # （練習の動画 4 本の同じ側が続いた 18 か所のうち、これに当たる 5 か所はどれも前が拾った音などの偽の打球か、本当のとぎれ。0 なら使わない）
+    serve_louder: float = 2.5
+    serve_audio: float = 1.5
+    serve_gap_factor: float = 1.2
+    serve_span: float = 0.15        # ただし 2 本の間にシャトルが打ち合いのように大きく飛んで写っていれば（横 + 縦。画像の幅が単位）区切らない
     edge_frac: float = 0.03         # 画面の端とみなす幅（画像の幅・高さに対する割合）
     # シャトルが床の近くまで落ちた所で区切る：打球の間の中でいちばん下に写った高さが、短い間（``tempo`` 以下。ほぼ打ち合いの中）の
     # この割合の位置より下で、間が ``tempo`` の ``floor_gap_factor`` 倍より長いとき（0 なら使わない）
@@ -879,6 +886,12 @@ def _lowest_between(vis_t: np.ndarray, vis_y: np.ndarray, t0: float, t1: float, 
     """``t0``〜``t1`` の打球の間で、シャトルが画像のいちばん下に写った y [px]（打った瞬間の前後 ``pad_s`` は除く。見えなければ None）。"""
     i, j = np.searchsorted(vis_t, [t0 + pad_s, t1 - pad_s])
     return float(vis_y[i:j].max()) if j > i else None
+
+
+def _span_between(vis_t: np.ndarray, vis_uv: np.ndarray, t0: float, t1: float, pad_s: float = 0.05) -> float:
+    """``t0``〜``t1`` の間（前後 ``pad_s`` は除く）にシャトルの写った広がり（横 + 縦）[px]。写っていなければ 0。"""
+    i, j = np.searchsorted(vis_t, [t0 + pad_s, t1 - pad_s])
+    return float(np.sum(np.ptp(vis_uv[i:j], axis=0))) if j - i >= 2 else 0.0
 
 
 def _silent_sound(h: Hit, vis_t: np.ndarray, vis_uv: np.ndarray, width: int, o: SegmentOptions) -> bool:
@@ -937,6 +950,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     max_gap = max(o.max_gap_s, o.gap_factor * tempo)
     blank = max(o.blank_s, o.blank_factor * tempo)
     same_gap = max(o.same_side_gap_s, o.same_side_factor * tempo)
+    sounds = [h.audio_strength for h in hs if h.audio_strength > 0]
+    loud_med = float(np.median(sounds)) if sounds else np.inf
     lows: list[float | None] = [None] * (len(hs) - 1)
     floor_y = np.inf
     if det is not None:
@@ -979,8 +994,17 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
                   and low < floor_y - o.same_low_margin * height)
         if not reason and a.side and a.side == b.side and gap > same_gap and not missed:
             reason = "same_side"
+        if (not reason and a.side and a.side == b.side and o.serve_louder > 0 and gap <= o.serve_gap_factor * tempo
+                and a.audio_strength > 0 and b.audio_strength >= o.serve_louder * a.audio_strength
+                and b.audio_strength >= o.serve_audio * loud_med and det is not None
+                and _span_between(t_v, uv_v, a.t, b.t) < o.serve_span * width):
+            reason = "serve"
         if not reason and low is not None and low > floor_y and gap > o.floor_gap_factor * tempo:
             reason = "floor"
+        if reason == "serve":
+            groups[-1].pop()        # 球出しの直前の弱い音は、拾った音などで打ち合いの打球ではない
+            if len(groups[-1]) == 1:
+                groups[-1].pop()    # その前の 1 本だけも、球出しの前の拾う動き（正解の 1 本だけの打ち合いは、後が長く空く）
         if reason:
             reasons.append(reason)
             joins.append(reason == "same_side" and _maybe_miss(a, b, low))
@@ -998,6 +1022,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
                 del g[0]
             while g and not _in_rally(g[-1], g[-2:-1]) and _silent_sound(g[-1], t_v, uv_v, width, o):
                 del g[-1]
+    if not all(groups):
         reasons = [r for g, r in zip(groups, reasons) if g]
         joins = [j for g, j in zip(groups, joins) if g]
         groups = [g for g in groups if g]
