@@ -67,6 +67,9 @@ def test_drill_hits_check_compares_with_baseline_and_skips(tmp_path, monkeypatch
     counts = {"n_true": 100, "n_found": 125, "tp": 98, "off_true": 0, "off_tp": 0}
     monkeypatch.setattr(mod, "analyze_video", lambda *a: dict(counts))
     assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert "音色を使わずに測った：IMG_5286" in mod.run(ctx)["summary"]
+    (d / "audio.wav").write_bytes(b"")
+    assert "音色" not in mod.run(ctx)["summary"]
     counts.update(tp=96)                                   # 0.02 下がっても通る
     assert mod.run(ctx)["ok"]
     counts.update(tp=90)
@@ -91,6 +94,9 @@ def test_drill_sides_check_compares_with_baseline_and_skips(tmp_path, monkeypatc
     counts = {"n_true": 100, "side_n": 98, "side_correct": 95}
     monkeypatch.setattr(mod, "analyze_video", lambda *a: dict(counts))
     assert mod.run(ctx, make_baseline=True)["ok"] and mod.run(ctx)["ok"]
+    assert "音色を使わずに測った：IMG_5286" in mod.run(ctx)["summary"]
+    (d / "audio.wav").write_bytes(b"")
+    assert "音色" not in mod.run(ctx)["summary"]
     counts.update(side_correct=93)                         # 少し下がっても通る
     assert mod.run(ctx)["ok"]
     counts.update(side_correct=88)

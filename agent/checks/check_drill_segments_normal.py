@@ -6,7 +6,7 @@
 
 正しく区切れる数が少ないので、正解のある 20 区間（``drill_windows.json``・``drill_fresh_windows.json``・``drill_ends_windows.json``）を全部使う。
 基準（``drill_segments_normal_baseline.json``）より、打ち合いかとぎれの再現率か適合率が 0.03 より下がったら失敗にする。
-保存したファイルがない動画・基準を作ったときと違う動画は飛ばす。1 分ほどで終わる。
+保存したファイルがない動画・打球音の波形（``audio.wav``）がない動画・基準を作ったときと違う動画は飛ばす。1 分ほどで終わる。
 
 保存した検出がないときは、動画ごとに次のように作り、``detections.csv`` を置く::
 
@@ -100,6 +100,9 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
         d, det = files.find_drill_dir(name, cfg, root), find_detections(name, cfg, root)
         if d is None or det is None:
             skipped.append(f"{name}（保存した検出か人の枠がない）")
+            continue
+        if files.sound_path(d) is None:      # 音色を使わない数字は、基準と条件が違うので比べない
+            skipped.append(f"{name}（音がない）")
             continue
         digest = files_hash(det, files.files_hash(d))
         if not make_baseline and name in base and base[name]["files"] != digest:

@@ -42,15 +42,26 @@ def find_drill_dir(name: str, cfg: dict[str, Any], root: Path = ROOT) -> Path | 
     return None
 
 
-def saved_sound(d: Path) -> Any:
-    """保存してある打球音の波形（音色に使う）。``drills_g3`` には音がないので、同じ動画の ``drills`` も探す。なければ None。"""
-    from smash_speed.video_io import load_wav
-
+def sound_path(d: Path) -> Path | None:
+    """保存してある打球音の波形のファイル。``drills_g3`` には音がないので、同じ動画の ``drills`` も探す。なければ None。"""
     for out in ("", *OUT_DIRS):
         p = (d.parent.parent / out / d.name if out else d) / "audio.wav"
         if p.exists():
-            return load_wav(p)
+            return p
     return None
+
+
+def saved_sound(d: Path) -> Any:
+    """保存してある打球音の波形（音色に使う）。なければ None。"""
+    from smash_speed.video_io import load_wav
+
+    p = sound_path(d)
+    return load_wav(p) if p else None
+
+
+def silent_note(silent: list[str]) -> str:
+    """音色を使わずに測った動画があるときの、結果の行の断り書き（基準は音色を使った数字なので、条件が違う）。"""
+    return "、音がないので音色を使わずに測った：" + "、".join(silent) if silent else ""
 
 
 def files_hash(d: Path) -> str:
@@ -96,6 +107,7 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
     base = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
     cur: dict[str, dict[str, Any]] = {}
     skipped: list[str] = []
+    silent: list[str] = []
     for name, (truth, windows) in load_drill_truth().items():
         d = find_drill_dir(name, ctx.get("config", {}), root)
         if d is None:
@@ -105,6 +117,8 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
         if not make_baseline and name in base and base[name]["files"] != digest:
             skipped.append(f"{name}（検出が基準を作ったときと違う）")
             continue
+        if sound_path(d) is None:
+            silent.append(name)
         size = base.get(name, {}).get("frame_size", [3840, 2160])    # 練習の動画は 4K
         cur[name] = {"files": digest, "frame_size": size,
                      "expected": analyze_video(d, truth, windows, tuple(size))}
@@ -119,7 +133,8 @@ def run(ctx: dict[str, Any], make_baseline: bool = False) -> dict[str, Any]:
     ok = all(now[k] >= ref[k] - MARGIN for k in ref)
     labels = {"correct": "正しさ", "covered": "側が付いた打球の割合"}
     summary = (f"基礎打ちの打った側（{len(names)} 本）：" + "・".join(f"{v} {now[k]:.3f}（基準 {ref[k]:.3f}）" for k, v in labels.items())
-               + ("、飛ばした：" + "、".join(skipped) if skipped else ""))
+               + ("、飛ばした：" + "、".join(skipped) if skipped else "")
+               + silent_note([n for n in silent if n in names]))
     return {"ok": ok, "summary": summary, "metrics": {**now, "videos": {n: cur[n]["expected"] for n in names}}}
 
 
