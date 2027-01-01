@@ -438,6 +438,26 @@ def test_failed_fits_are_dropped(kw, why):
     assert all(s.shot_type == "unknown" and why in s.note for s in shots)
 
 
+def test_speed_from_an_impossible_hit_point_is_hidden(monkeypatch):
+    """人が打てない所が打点になったショットは、初速だけを「出せず」にし、種類は残す。ほかのショットは変えない。"""
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+
+    def run():
+        hits = find_hits(det, 30.0, None, camera=CAM)
+        return analyze_hits(det, hits, CAM, PHYS, CFG, ci=False, progress=lambda m: None)
+
+    before = run()
+    assert all(s.speed_kmh is not None for s in before)
+    bad = before[1].hit_point
+    monkeypatch.setattr(shot_list, "possible_hit", lambda p: not np.allclose(p, bad))
+    after = run()
+    assert after[1].speed_kmh is None and after[1].speed_ci_low_kmh is None and after[1].v0 is None
+    assert after[1].shot_type == before[1].shot_type and "人の打てない所" in after[1].note
+    assert f"{before[1].speed_kmh:.0f} km/h" in after[1].note
+    assert [after[0], after[2]] == [before[0], before[2]]
+
+
 def test_simulate_skips_absurd_speeds_quickly():
     """最適化の途中の極端な初速（数十万 m/s）は積分せずに NaN を返す（以前は 1 回の当てはめが何十分もかかった）。"""
     import time

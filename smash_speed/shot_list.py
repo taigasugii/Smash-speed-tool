@@ -67,7 +67,7 @@ from smash_speed.fit_batch import fit_memo, gate_session
 from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_map, _state_at, abandon_pool, fit_shots,
                                   iter_done, joint_job, pool_active, pool_executor, resolve_backend, shot_fits_to_shots,
                                   worker_env, worker_pool)
-from smash_speed.speed_range import is_reliable, reliable
+from smash_speed.speed_range import is_reliable, possible_hit, reliable
 from smash_speed.shot_types import classify_shots
 from smash_speed.shots import (RALLIES_FILE, SHOT_TYPE_LABELS, SHOT_TYPES, SHOTS_FILE, Rally, Shot, write_rallies,
                                side_of, write_shots)
@@ -703,7 +703,7 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
     if n_bridged:
         progress(f"[進行] シャトルが見えなかったショット {n_bridged} 本の初速を、前後のショットから推定しました（確かさは低め）")
     split_rallies(shots, det, RallyOptions(max_gap_s=rally_gap_s), cfg.get("court"))
-    return classify_shots(shots, phys)
+    return _hide_impossible(classify_shots(shots, phys))
 
 
 def _balanced_chunks(sizes: list[int], n: int) -> list[list[int]]:
@@ -1151,6 +1151,22 @@ def _rally_shots(hs: list[Hit], fits: list[ShotFit], camera: Camera, phys: Physi
         if s.confidence is None:
             s.confidence = round(h.confidence, 3)  # 初速の信頼区間がなければ、打球の見つけ方の信頼度
     return rally_shots
+
+
+def _hide_impossible(shots: list[Shot]) -> list[Shot]:
+    """人が打てない所（``speed_range.possible_hit``。コートのはるか外・床の下など）が打点になったショットの初速を「出せず」にする。
+
+    カメラからの奥行きを取り違えた当てはめで、初速も同じだけずれる（合成のラリー 2405 本で、打てない所の 36 本は誤差の中央値 36%・
+    20% 以内は 17%、打てる所は 6%・86%。IMG_5109_1 の 6.91 秒は、打点がエンドラインの 2.4 m 後ろで 479 km/h）。
+    種類はどちらも 94% 合うので、決めた後に初速だけを消す。
+    """
+    for s in shots:
+        if s.speed_kmh is None or s.hit_point is None or possible_hit(s.hit_point):
+            continue
+        s.note = f"打点が人の打てない所（計算の速さ {s.speed_kmh:.0f} km/h）・{s.note}"
+        s.speed_kmh = s.speed_ci_low_kmh = s.speed_ci_high_kmh = None
+        s.v0_x_mps = s.v0_y_mps = s.v0_z_mps = None
+    return shots
 
 
 def _rally_progress(progress: Callable[[str], None], g: int, n_groups: int, shots: list[Shot], n_done: int) -> None:
