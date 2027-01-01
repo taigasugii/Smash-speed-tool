@@ -339,6 +339,28 @@ def test_foot_hit_times_move_a_late_hit_back_to_the_hitter(rally_fit):
 
 
 
+def test_cap_height_moves_along_the_camera_ray(cam):
+    """最初のショットの打点の候補の高さを直すときは、カメラからの線に沿って動かし、画像の上の位置を変えない（S60）。"""
+    from smash_speed.shot_fit import cap_height
+
+    a = np.array([-2.0, 0.4, 1.35])
+    up = cap_height(a, 1.15, cam, 3.0, 0.8)
+    assert up[2] == pytest.approx(1.15)
+    assert up[1] > a[1] + 0.3                        # 横のカメラ（y < 0 の側・高い所）から遠ざかる
+    np.testing.assert_allclose(cam.project(up[None])[0], cam.project(a[None])[0], atol=1e-6)
+    b = np.array([2.9, 2.6, 0.66])
+    low = cap_height(b, 1.15, cam, 3.0, 0.8)
+    assert low[2] == pytest.approx(0.8) and low[1] < b[1] - 0.2
+    np.testing.assert_allclose(cam.project(low[None])[0], cam.project(b[None])[0], atol=1e-6)
+    ok = np.array([2.0, 0.0, 1.0])
+    assert np.array_equal(cap_height(ok, 1.15, cam, 3.0, 0.8), ok)
+    # カメラがないとき・水平に動かしすぎるときは、上限は高さだけ、下限は使わない
+    np.testing.assert_allclose(cap_height(a, 1.15), [-2.0, 0.4, 1.15])
+    np.testing.assert_allclose(cap_height(a, 1.15, cam, 0.1, 0.8), [-2.0, 0.4, 1.15])
+    assert np.array_equal(cap_height(b, 1.15, cam, 0.1, 0.8), b)
+    assert np.array_equal(cap_height(b, 1.15), b)
+
+
 def test_first_shot_hit_height_ceiling(cam):
     """ラリーの最初のショットの打点の目安は、高さの上限（``first_max_height_m``）より高くならない（ROADMAP v2 の J1）。
 
