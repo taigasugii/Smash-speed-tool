@@ -100,9 +100,11 @@ def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] 
     練習は続けて打つので、``rally_gap_s`` は既定のまま。打った側をそろえる単位は G3 で決める。
     見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を、``drop_floor_bounces`` で床に落ちた音を、
     ``drop_weak_hits`` でシャトルの動きのない打球音と飛んでいる途中の弱い変化を外す。
+    ふつうの見つけ方の検出は、先に ``drop_weak_tracks`` で確からしさの低い軌道の点を外しておく（S64）。
     最後に、この決まりの打球を手がかりの 1 つにして、候補の並びごと選び直す（``drill_pick``。G2f）。打球音がないとき・打球が
     少ないとき・``pick`` が偽のときは、決まりの打球をそのまま返す。``sound``（打球音を探した波形とサンプリング周波数）があれば、音色も使う（N20）。
     """
+    det = drop_weak_tracks(det)
     rule = drill_rule_hits(det, fps, onsets, frame_size, **kw)
     if not (pick and onsets):
         return rule
@@ -110,6 +112,30 @@ def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] 
 
     picked = pick_drill_hits(det, fps, onsets, frame_size, rule, sound=sound)
     return rule if picked is None else picked
+
+
+# ふつうの見つけ方（``detection.baseline``）の軌道の確からしさ（軌道の点 s を s / (s + 1000) にした値）の下限（S64）。
+# 練習の動画 4 本の正解のある 20 区間で、とぎれの間の拾う・つく・手で持つ球の短く遅い軌道が打球になり、見つけすぎ 149 本の
+# ほとんどが打ち合いの外にあった（まわりの点の確からしさの中央値 0.74、正しい打球は 0.96）。0.8 で打球 0.924 / 0.741 → 0.909 / 0.897、
+# 区切りの打ち合い 0.232 / 0.259 → 0.389 / 0.446（0.85 では再現率が 0.890 に下がる）
+WEAK_TRACK_CONF = 0.8
+
+
+def drop_weak_tracks(det: pd.DataFrame, min_conf: float = WEAK_TRACK_CONF) -> pd.DataFrame:
+    """ふつうの見つけ方の検出（``length_px`` の列がある）から、確からしさが ``min_conf`` より低い点を外す（見えないコマにする）。
+
+    学習したモデル（TrackNet）の検出・合成の検出には ``length_px`` の列がないので、そのまま返す。外す点がなければ元の表を返す。
+    """
+    if min_conf <= 0 or "length_px" not in det.columns or "confidence" not in det.columns:
+        return det
+    low = (det.visible > 0) & (det.confidence.fillna(0.0) < min_conf)
+    if not low.any():
+        return det
+    det = det.copy()
+    det.loc[low, ["x_px", "y_px"]] = np.nan
+    det.loc[low, "visible"] = 0
+    det.loc[low, "track_id"] = -1
+    return det
 
 
 def drill_rule_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, frame_size: tuple[int, int],
@@ -517,6 +543,14 @@ class SideOptions:
     min_share: float = 0.2          # 人 2 の打った人らしさが、人 1 のこの割合に届かなければ、人 2 は画面の外とする
     min_together: float = 0.5       # 2 人が同じコマに写っている割合の下限（少ない方の人のコマに対して）
     edge_px: float = 4.0            # 画面の下の端に付いた枠（手前の人の足元が切れている）とみなす幅 [px]
+    # 1 人しか写っていないとき、ふつうの見つけ方の検出（``length_px`` の列がある）は、確からしさがこれより低い点を外してから
+    # 近さ・動きの票にする（S66。0 なら外さない）。写っている人の体・ラケットの上の弱い点が、打った瞬間のシャトルとして枠の中に入り、
+    # 写っていない手前の人の打球が「奥の人」になっていた（IMG_5289 の間違い 61 本の多くが枠までの距離 0。1 人だけの票は 2 倍に数え、
+    # 打ち消す相手の票もない）。練習の動画 4 本の正解のある 20 区間で、打った側の正しさ 0.823 → 0.881（IMG_5289 83 → 111 / 144 本）。
+    # 2 人写る動画にも使うと 0.924 まで上がるが、新しい打ち合いの始めの側の間違いがたまたま区切りになっていた所（IMG_5286 253 秒・
+    # IMG_5288 861 秒）が消え、``check_drill_segments_normal`` の打ち合いが 0.389 / 0.451 → 0.337 / 0.421 に下がるので使わない。
+    # 下限は 0.8 → 0.899、0.85 → 0.905、0.9 → 0.924、0.95 → 0.910（いずれも全部の動画に使ったとき。0.95 は側が付く打球が減る）
+    min_track_conf: float = 0.9
 
 
 def _box_features(people: pd.DataFrame, width: int, height: int) -> np.ndarray:
@@ -739,6 +773,8 @@ def assign_drill_sides(hits: list[Hit], det: pd.DataFrame, people: pd.DataFrame,
         for h in hits:
             h.side = ""
         return grouped, pd.DataFrame(), {**info, "n_hits": len(hits), "n_sided": 0}
+    if info["split"] in ("one_near", "one_far"):
+        det = drop_weak_tracks(det, o.min_track_conf)
     ev = side_evidence(hits, det, grouped, width, height, o)
     votes = ev.vote.tolist()
     start = 0

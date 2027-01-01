@@ -542,6 +542,46 @@ def test_click_at_a_smooth_apex_is_not_a_hit(monkeypatch):
     assert [round(h.t, 1) for h in find_hits(det, fps, onsets, smooth_noise=0.0)] == [0.5, 1.5]
 
 
+def test_quiet_turn_at_a_smooth_apex_is_not_a_hit(monkeypatch):
+    """音のない小さな向きの変化（しきい値の 2 倍未満）も、前後の点が 1 本の 2 次式に乗る（高く上げた球の頂点）なら打球にしない
+    （S65。IMG_5109_1 の 17.53 秒）。前後で向きが本当に折れる所は打球のまま。``quiet_smooth_score=0`` なら前と同じ。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+    rng = np.random.default_rng(3)
+    t = np.arange(60) / fps
+    u = np.where(t < 1.0, 300 + 600 * t, 900 + 600 * (t - 1.0))
+    v = np.where(t < 1.0, 700 - 800 * t + 800 * t ** 2, 500 + 300 * np.abs(t - 1.5))
+    det = _det(t, np.stack([u, v], axis=1) + rng.normal(0, 1.0, (60, 2)))
+    up, down = np.array([600.0, -400.0]), np.array([600.0, 400.0])
+    fake = [H.TrackBreak(0.5, 1.6, "track", up, down), H.TrackBreak(1.5, 1.6, "track", up, down)]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: list(fake))
+    assert [round(h.t, 1) for h in find_hits(det, fps)] == [1.5]
+    assert [round(h.t, 1) for h in find_hits(det, fps, quiet_smooth_score=0.0)] == [0.5, 1.5]
+    # はっきりした変化（2 倍以上）と、頂点の形でない変化（上がって下がる・横の向きが同じ、でない）は前と同じに打球
+    fake[0] = H.TrackBreak(0.5, 2.5, "track", up, down)
+    assert [round(h.t, 1) for h in find_hits(det, fps)] == [0.5, 1.5]
+    fake[0] = H.TrackBreak(0.5, 1.6, "track", down, up)
+    assert [round(h.t, 1) for h in find_hits(det, fps)] == [0.5, 1.5]
+
+
+def test_strong_click_a_little_before_a_serve_track_starts(monkeypatch):
+    """サーブで打った直後のシャトルが体に隠れ、検出の始まりが打球音より ``match_s`` 以上遅れても、強い打球音なら
+    ``start_match_s``（0.15 秒）まで前の音と組にして、音の時刻の打球にする（S65。IMG_5109_1 の 1.28 秒）。
+    弱い音は前と同じに組にしない（画面の上から落ちてきた球の始まりと、その前の別の音。IMG_5109 6.77 秒）。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+    t = np.arange(30, 60) / fps
+    det = _det(t, np.stack([1300 - 900 * (t - 1.0), 450 - 1200 * (t - 1.0) + 600 * (t - 1.0) ** 2], axis=1))
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: [H.TrackBreak(1.0, 1.0, "track_start")]
+                        if k.get("threshold_scale", 1.0) == 1.0 else [])
+    got = find_hits(det, fps, [(0.9, 55.0)])
+    assert len(got) == 1 and abs(got[0].t - 0.9) < 1e-6 and got[0].method == "audio+track"
+    assert find_hits(det, fps, [(0.9, 55.0)], start_match_s=0.08) == []
+    assert find_hits(det, fps, [(0.9, 12.0)]) == []
+
+
 def test_smooth_apex_rule_drops_clutter_false_hits(monkeypatch):
     """雑音を足した合成の角の低いカメラ（乱数 2 の 3 場面）で、頂点の近くで鳴った別の音と組になった見つけすぎが減り、見つけた打球は減らない（S57）。"""
     import smash_speed.hits as H
