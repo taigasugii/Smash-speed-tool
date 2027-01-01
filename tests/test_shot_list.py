@@ -315,6 +315,43 @@ def test_checks_after_the_fit_use_the_same_backend(monkeypatch):
     assert len(used) >= 3 and set(used) == {"batch"}
 
 
+def test_checks_after_the_fit_are_batched_without_changing_the_result(monkeypatch):
+    """当てはめの後の確かめを何か所もまとめて解いても、ラリーの当てはめ直しで前の答えを使い回しても、一覧は
+    1 か所ずつ全部解いたときと 1 ビットも違わず、解く当てはめの数は減る。"""
+    from contextlib import contextmanager
+
+    from smash_speed import fit_batch
+
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=6, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    quiet = [Hit(0.5 * (a.t_hit + b.t_hit), a.side, "track", score=1.5) for a, b in zip(seg[:-1], seg[1:])][::2]
+    first = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg] + quiet, key=lambda h: h.t)
+    solved: list[int] = []
+    real = fit_batch._solve_jobs
+    monkeypatch.setattr(fit_batch, "_solve_jobs", lambda js: solved.append(len(js)) or real(js))
+
+    def run() -> tuple[list, int, int]:
+        solved.clear()
+        hits = [replace(h) for h in first]
+        shots = analyze_hits(det, hits, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True,
+                             fit_backend="batch", workers=1)
+        assert len(hits) < len(first)                 # 外した打球があり、ラリーを当てはめ直した
+        return [repr(s) for s in shots], sum(solved), len(solved)
+
+    new, n_new, calls_new = run()
+
+    @contextmanager
+    def no_memo(known=None):
+        yield {}
+
+    monkeypatch.setattr(shot_list, "fit_memo", no_memo)
+    monkeypatch.setattr(shot_list, "_recheck_fits", lambda calls, backend: lambda i: shot_list.fit_shots(**calls[i]))
+    old, n_old, calls_old = run()
+    assert new == old
+    assert n_new < n_old and calls_new < calls_old
+
+
 def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
     """打球音のすぐ後の音のない向きの変化を打球にして、サーブに 5 コマ未満しか残らず当てはめられなかったときも、前後を 1 本で
     当てはめ直して外し、サーブの初速と打った側を戻す（合成の角 30 fps 乱数 0 の形。S40）。"""
