@@ -500,7 +500,8 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                  players: pd.DataFrame | None = None, rally_threads: int | None = None, joint: JointOptions | None = None,
                  joint_info: dict[str, Any] | None = None, fit_backend: str = "cpu",
                  batch_processes: int | None = None, priors: ShotPriors | None = None,
-                 hidden: list[Hit] | None = None, bridge: bool = True, merge_quiet: bool = False) -> list[Shot]:
+                 hidden: list[Hit] | None = None, bridge: bool = True, merge_quiet: bool = False,
+                 drop_landing: bool = False, landing_kmh: float = 12.0) -> list[Shot]:
     """打球ごとに軌道と初速を当てはめ、種類を決めた ``Shot`` の列（時刻の順。ラリーの番号つき）。
 
     Args:
@@ -530,6 +531,9 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
         bridge: シャトルが見えず初速の出ないショットに、前後のショットからつないだ初速を入れる（``bridge_unseen``）
         merge_quiet: 打球音のない向きの変化だけで決めた打球の前後を 1 本の飛行として当てはめ直し、ずれがほとんど増えなければ
             その打球を ``hits`` から外して、そのラリーを当てはめ直す（``_quiet_breaks``。音のある動画で使う）
+        drop_landing: 打球音のない向きの変化だけで決めた打球のうち、その後のショットの初速が ``landing_kmh`` より遅いもの
+            （シャトルが床に落ちて跳ねた・止まりかけた所）を ``hits`` から外し、その後の点を ``det`` の中で見えなかったことにして
+            （``det`` を書きかえる）、そのラリーを当てはめ直す（``_landing_breaks``。音のある動画で使う）
     """
     opts =FitOptions.from_config(cfg, **({} if ci else {"ci_method": "none"}))
     backend = resolve_backend(fit_backend)
@@ -617,6 +621,23 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                                            max_rms_frac, workers, players, backend, priors)
                     by_group[g] = to_shots(g, fitted[g][0])
                 progress(f"[進行] 打球音のない向きの変化が 1 本の飛行の中だったので、打球を {len(drop)} 本外しました")
+        if drop_landing:
+            gone = _landing_breaks(fitted, hits, groups, landing_kmh)
+            if gone:
+                # 落ちた後の点は飛んでいるシャトルではないので、見えなかったことにする（残すと前のショットの飛行が次のサーブまで
+                # 延び、次のラリーとつながった。合成の低いカメラ）
+                for _, _, t0, t1 in gone:
+                    m = (vis_t > t0) & (vis_t <= t1)
+                    det.loc[m, "visible"] = 0
+                    det.loc[m, ["x_px", "y_px"]] = np.nan
+                owner = {id(hits[i]): g for g, idx in enumerate(groups) for i in idx}
+                hits[:] = [h for i, h in enumerate(hits) if i not in {i for _, i, _, _ in gone}]
+                groups = _same_groups(hits, owner, len(groups))
+                for g in sorted({g for g, _, _, _ in gone}):
+                    fitted[g] = _fit_rally(det, hits, groups, g, vis_t, camera, phys, opts, cfg, tail_s, max_kmh,
+                                           max_rms_frac, workers, players, backend, priors)
+                    by_group[g] = to_shots(g, fitted[g][0])
+                progress(f"[進行] シャトルが床に落ちて跳ねた所を打球にしていたので、{len(gone)} 本外しました")
         if joint is not None and groups:
             t0 = time.time()
             n_before = sum(s.speed_kmh is not None for g in by_group for s in by_group[g])
@@ -868,6 +889,29 @@ def _quiet_breaks(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits:
                 k += 2      # 続けて外すと、2 本先までまたぐので 1 つおき
             else:
                 k += 1
+    return out
+
+
+def _landing_breaks(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: list[Hit], groups: list[list[int]],
+                    max_kmh: float = 12.0) -> list[tuple[int, int, float, float]]:
+    """シャトルが床に落ちて跳ねた・止まりかけた所の向きの変化を打球にしたものを選び、そのラリーの番号・``hits`` の番号・
+    落ちた後の点の時刻の範囲（打球の時刻から後のショットの終わりまで）の組を返す（``analyze_hits`` の ``drop_landing``）。
+
+    ラリーの 2 本目から後の、打球音がなく向きの変化だけで決めた打球（``method`` が "track"・音の強さ 0）で、後のショットが当てはめられ、
+    初速が ``max_kmh`` より遅いもの。実動画 IMG_5109_1 の 18.41 秒（正解は 18.5 秒に落ちてラリーの終わり）は、落ちてきたシャトルが
+    向きを変えた所が打球になり、後のショットは 4.6 km/h で、前のショットの飛行がそこで切られてラリーの終わり方が「ネット」と
+    出ていた。実動画 4 区間の正しい打球の後のショットは 16 km/h から。打点と選手の足元の距離は、合成では落ちた所が受け損ねた人の
+    近く（1.4〜1.8 m）になるので使わない（S58）。
+    """
+    out: list[tuple[int, int, float, float]] = []
+    for g, (fits, _) in sorted(fitted.items()):
+        idx = groups[g]
+        for k in range(1, min(len(idx), len(fits))):
+            h, b = hits[idx[k]], fits[k]
+            if (h.method != "track" or h.audio_strength > 0 or b.fit is None or b.speed_kmh is None
+                    or b.speed_kmh >= max_kmh):
+                continue
+            out.append((g, idx[k], h.t, b.t_end))
     return out
 
 
@@ -1142,7 +1186,8 @@ def analyze_video(o: ShotListOptions, cfg: dict[str, Any], progress: Callable[[s
                          players=players if o.hitter_prior else None,
                          joint=(o.joint_options or JointOptions()) if o.joint_fit else None, joint_info=joint_info,
                          fit_backend=o.fit_backend, priors=o.priors, hidden=hidden,
-                         merge_quiet=bool(onsets) and not used_drill_hits)
+                         merge_quiet=bool(onsets) and not used_drill_hits,
+                         drop_landing=bool(onsets) and not used_drill_hits)
     lap("fit")
     rallies = split_rallies(shots, det, RallyOptions(max_gap_s=o.rally_gap_s), cfg.get("court"))
     write_shots(out / SHOTS_FILE, shots)
