@@ -309,6 +309,32 @@ def test_sound_only_hit_keeps_its_side_after_swap_and_new_analysis(web):
     assert drill_user.apply(dd) and _sides(dd) == fixed
 
 
+@pytest.mark.parametrize("split_first", [False, True])
+def test_side_fixes_survive_when_a_streak_was_split_or_joined(web, split_first):
+    """入れかえた後に打球を消して打ち合いが分かれ（または戻してつながり）、もう一度入れかえても、解析し直しで直しが消えない。"""
+    from smash_speed import drill_user
+
+    client, dd = web
+    t = _fake_drill(dd)
+    client.get("/api/drill")
+    auto = pd.read_csv(dd / drill.HITS_FILE)
+    swap = lambda: client.post("/api/drill/swap_sides", json={"i": 0}).get_json()     # noqa: E731
+    mid = [float(x) for x in t[3:6]]
+    if split_first:                   # 2 つに分かれている間に前半だけ直し、つないでから全体を入れかえた
+        assert all(_edit(client, x, False)["ok"] for x in mid) and swap()["ok"]
+        assert all(_edit(client, x, True)["ok"] for x in mid) and swap()["ok"]
+    else:                             # 全体を直した後で 2 つに分かれ、前半だけ元に戻した
+        assert swap()["ok"] and all(_edit(client, x, False)["ok"] for x in mid) and swap()["ok"]
+    want = pd.read_csv(dd / drill.HITS_FILE)[["t", "side"]]
+    now = dict(zip(want.t.round(3), want.side))
+    was = dict(zip(auto.t.round(3), auto.side))
+    assert [now[round(float(x), 3)] != was[round(float(x), 3)] for x in (t[0], t[1], t[6], t[7], t[8])] == [False, False, True, True, False]
+    auto.to_csv(dd / drill.HITS_FILE, index=False)                  # 解析し直して、プログラムの決めた打球に戻った
+    drill.segments_for_dir(dd, progress=lambda m: None)
+    assert drill_user.apply(dd)
+    pd.testing.assert_frame_equal(pd.read_csv(dd / drill.HITS_FILE)[["t", "side"]], want)
+
+
 def test_all_hits_can_be_removed(web):
     client, dd = web
     t = _fake_drill(dd)
