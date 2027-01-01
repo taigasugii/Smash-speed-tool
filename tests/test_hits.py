@@ -463,3 +463,22 @@ def test_weak_wobble_pairs_only_with_a_click_as_loud_as_the_hits(monkeypatch):
     monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(weak_min_ratio=0.0), **k)))
     old = hits_benchmark(**kw)
     assert new["fp"] < old["fp"] and new["tp"] >= old["tp"]
+
+
+def test_weak_click_counts_when_its_time_agrees_with_the_wobble(monkeypatch):
+    """弱い打球音でも、音の遅れを引いた時刻と小さな向きの変化が合えば打球にする（50 fps 以上だけ）。雑音を足した合成の横 60 fps
+    （乱数 53 の 1 場面）で、落ちていたネット前などの柔らかい打球が戻り、見つけすぎは増えない。30 fps では何も変わらない。"""
+    import smash_speed.hits as H
+    from smash_speed.synth_clutter import hits_benchmark
+
+    f = H.find_hits
+    for fps in (60.0, 30.0):
+        kw = dict(camera_name="side", n_sessions=1, n_rallies=5, fps=fps, seed=53, use_audio=True)
+        monkeypatch.setattr(H, "find_hits", f)
+        new = hits_benchmark(**kw)
+        monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(weak_time_tol_s=0.0), **k)))
+        old = hits_benchmark(**kw)
+        if fps >= 50:
+            assert new["tp"] > old["tp"] and new["fp"] <= old["fp"]
+        else:
+            assert (new["tp"], new["fp"]) == (old["tp"], old["fp"])
