@@ -181,6 +181,62 @@ def _crossing_time(cb: np.ndarray, ca: np.ndarray, ref_b: float, ref_a: float, l
     return float(tt[int(np.argmin(gap))])
 
 
+def _intruder_mask(t: np.ndarray, uv: np.ndarray, fps: float, max_gap_s: float, k: int, thr_px: float,
+                   max_run: int, min_points: int = 3, passes: int = 3, detour: float = 1.5) -> np.ndarray:
+    """シャトルの軌道に紛れ込んだ別の物の点（打つ瞬間にシャトルが隠れ、振ったラケットの点が続きになった所など）を除く印
+    （残す点が真）。
+
+    ``max_run`` 点までの続いた点の前後 ``k`` 点ずつ（``min_points`` 点以上）に式を当てる。続いた点のどれもが前の式を延ばした所・
+    後の式を延ばした所の両方から ``thr_px`` より離れ（片方に乗る点は、打つ前・打った後のシャトル）、前後の式もそれぞれの点に
+    ``thr_px`` の半分以内で合い、前後の式が交わる所で ``thr_px`` の 2 倍以内に近づく（シャトルは続いて飛ぶ）なら、別の物の点として除く。
+    ただし、前の最後の点から続いた点を通って後の最初の点まで行く道のりが、まっすぐ行く長さ（+ ``thr_px``）の ``detour`` 倍より
+    短ければ残す（回り道をしていない。実動画の、打った直後に急に遅くなるスマッシュの点を除いてしまった）。
+    """
+    keep = np.ones(len(t), bool)
+    for _ in range(passes):
+        idx = np.flatnonzero(keep)
+        tt, pp = t[idx], uv[idx]
+        cands: list[tuple[float, int, int]] = []
+        for tr in _split_tracklets(tt, max_gap_s):
+            n = len(tr)
+            for i in range(min_points, n - min_points):
+                for m in range(1, max_run + 1):
+                    if i + m > n - min_points:
+                        break
+                    i0, i1 = tr[i - 1], tr[i + m]
+                    if tt[i1] - tt[i0] > (m + 2.5) / fps:
+                        break   # 途切れを含む
+                    b = tr[max(0, i - k):i]
+                    a = tr[i + m:min(n, i + m + k)]
+                    cb, ca = _fit(tt[b], pp[b], tt[i0]), _fit(tt[a], pp[a], tt[i1])
+                    if (np.max(np.linalg.norm(_pos(cb, tt[b] - tt[i0]) - pp[b], axis=1)) > 0.5 * thr_px
+                            or np.max(np.linalg.norm(_pos(ca, tt[a] - tt[i1]) - pp[a], axis=1)) > 0.5 * thr_px):
+                        continue
+                    tc = _crossing_time(cb, ca, tt[i0], tt[i1], tt[i0], tt[i1])
+                    if np.linalg.norm(_pos(cb, tc - tt[i0]) - _pos(ca, tc - tt[i1])) > 2.0 * thr_px:
+                        continue
+                    run = tr[i:i + m]
+                    path = pp[np.r_[i0, run, i1]]
+                    if (np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))
+                            < detour * (np.linalg.norm(pp[i1] - pp[i0]) + thr_px)):
+                        continue   # 前後の点をほぼまっすぐにつなぐ（打った直後に急に遅くなるシャトルなど。式を延ばした所から離れても、シャトル）
+                    d = float(np.min(np.minimum(np.linalg.norm(_pos(cb, tt[run] - tt[i0]) - pp[run], axis=1),
+                                                np.linalg.norm(_pos(ca, tt[run] - tt[i1]) - pp[run], axis=1))))
+                    if d > thr_px:
+                        cands.append((d, int(run[0]), m))
+        if not cands:
+            break
+        taken = np.zeros(len(tt), bool)
+        for d, r0, m in sorted(cands, reverse=True):
+            # 重なる候補は、離れ方の大きいものだけ（除いた点の前後は、次の回で当て直す）
+            lo, hi = max(0, r0 - k), min(len(tt), r0 + m + k)
+            if taken[lo:hi].any():
+                continue
+            taken[lo:hi] = True
+            keep[idx[r0:r0 + m]] = False
+    return keep
+
+
 def estimate_noise_px(t: np.ndarray, uv: np.ndarray, floor_px: float = 0.5) -> float:
     """検出位置のばらつき [px]：連続する点の 2 階差分の大きさの中央値から（打球の所の外れ値に強い）。"""
     if len(t) < 5:
@@ -196,7 +252,9 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
                  min_window_points: int = 3, max_points: int = 30, max_gap_s: float = 0.25,
                  k_sigma: float = 4.0, rel: float = 0.5, still_px_s: float = 60.0, min_interval_s: float = 0.25,
                  noise_px: float | None = None, frame_size: tuple[int, int] | None = None,
-                 edge_margin: float = 0.02, threshold_scale: float = 1.0, apex_rms_px: float = 3.0) -> list[TrackBreak]:
+                 edge_margin: float = 0.02, threshold_scale: float = 1.0, apex_rms_px: float = 3.0,
+                 intruder_px: float = 0.0, intruder_sigma: float = 8.0, intruder_run: int = 4,
+                 intruder_points: int = 4) -> list[TrackBreak]:
     """シャトルの検出結果から、軌道の向きが変わった所（打球の候補）を見つける。
 
     Args:
@@ -216,6 +274,8 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
         threshold_scale: しきい値に掛ける値（打球音の近くで小さな変化を探すときは 1 より小さくする）
         apex_rms_px: 途切れた所の前後を 1 本の 2 次式で当てた残差がこれ（か位置のばらつきの 6 倍）以下なら、
             ``apex``（頂点の見落としかもしれない）の印を付ける [px]
+        intruder_px: 0 より大きければ、先に軌道に紛れ込んだ別の物の点を除く（``_intruder_mask``。しきい値はこれと
+            位置のばらつきの ``intruder_sigma`` 倍の大きい方 [px]、続いた点は ``intruder_run`` 点まで、前後の式は ``intruder_points`` 点ずつ）
 
     Returns:
         時刻の順の ``TrackBreak``。score はしきい値の何倍か（1 以上）
@@ -223,6 +283,10 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
     t, uv = _visible_points(det)
     if noise_px is None:
         noise_px = estimate_noise_px(t, uv)
+    if intruder_px > 0 and len(t):
+        keep = _intruder_mask(t, uv, fps, max_gap_s, max(intruder_points, min_points),
+                              max(intruder_px, intruder_sigma * noise_px), intruder_run, min_points)
+        t, uv = t[keep], uv[keep]
     # 低 fps でも前後それぞれ ``min_window_points`` 点以上（2 次式）。1 次式にすると、減速の速い打球の直後を
     # 打球と間違える。点が少ない 2 次式は速度のばらつきが大きく、遅いネットの打球を見落とす
     k = int(np.clip(round(window_s * fps), max(min_points, min_window_points), max_points))
@@ -360,7 +424,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True,
               wide_match_s: float = 0.2, weak_min_ratio: float = 0.9, smooth_noise: float = 1.0,
               landed_gap_s: float = 0.3, landed_after_s: float = 0.5, landed_audio: float = 1.5,
-              landed_edge: float = 0.05, end_audio_s: float = 0.8,
+              landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
@@ -422,6 +486,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             見えない間の別の音で打球が出ていた。S62。IMG_5109_2 の 0.34 秒）。画面の中ほどでまた写ったときは、見落とし・隠れただけで
             後の音が打球のことがある（雑音を足した合成）ので使わない。``rally_both_sides`` が偽（基礎打ち）でも使わない
             （``check_drill_segments_normal`` のとぎれの適合率が 0.662 → 0.627 に下がった）。0 なら使わない
+        intruder_px: 向きの変化を探す前に、軌道に紛れ込んだ別の物の点（前後どちらの式からもこれ [px]（か位置のばらつきの 8 倍）より
+            離れて回り道をする 4 点まで。打つ瞬間にシャトルが隠れ、振ったラケットの点が続きになった所）を除く（``track_breaks`` の
+            同じ名前の引数）。雑音を足した合成の角の低いカメラで、向きの変化が打球から 0.05〜0.14 秒ずれた打球が多かった（S63）。
+            ``rally_both_sides`` が偽（基礎打ち）では使わない（``check_drill_segments_normal`` の打ち合いが 0.232 / 0.259 → 0.211 / 0.238 に下がった）。0 なら除かない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -429,6 +497,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     """
     if camera is not None:
         break_kw.setdefault("frame_size", (camera.width, camera.height))
+    break_kw.setdefault("intruder_px", intruder_px if rally_both_sides else 0.0)
     breaks = track_breaks(det, fps, **break_kw) if det is not None else []
     audio = [(t + av_offset_s, s) for t, s in (onsets or [])]
     t_vis, uv_vis = _visible_points(det) if det is not None else (np.zeros(0), np.zeros((0, 2)))
