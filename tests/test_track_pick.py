@@ -260,6 +260,38 @@ def test_neighbor_court_tracks_are_picked_less(monkeypatch):
     assert (used & sh).sum() >= (used0 & sh).sum()
 
 
+def test_a_short_track_takes_the_away_of_the_track_it_continues():
+    """当てはめられない点の少ない軌道は、すぐ前・すぐ後に近くでつながる当てはめた軌道の、コートの外の距離をとる（S72）。
+    離れた所・間の空いた軌道、点の多い軌道は、そのまま。"""
+    import smash_speed.track_pick as tp
+
+    # 0：隣のコートの当てはめた軌道、1：その続きの切れ端、2：離れた所の切れ端、3：間の空いた切れ端、4：点の多い軌道
+    tab = pd.DataFrame({"n": [20, 5, 5, 5, 20], "t_start": [0.0, 1.05, 1.05, 1.5, 1.05],
+                        "t_end": [1.0, 1.2, 1.2, 1.7, 1.8]})
+    feat = pd.DataFrame({"away": [4.0, 0.0, 0.0, 0.0, 0.0],
+                         "x0": [0.1, 0.51, 0.8, 0.51, 0.51], "y0": [0.5, 0.5, 0.5, 0.5, 0.5],
+                         "x1": [0.5, 0.6, 0.9, 0.6, 0.6], "y1": [0.5, 0.5, 0.5, 0.5, 0.5],
+                         "vx1": [0.1, 0.1, 0.1, 0.1, 0.1], "vy1": [0.0, 0.0, 0.0, 0.0, 0.0]})
+    away = tp.linked_away(tab, feat, np.ones(5, bool))
+    assert away.tolist() == [4.0, 4.0, 0.0, 0.0, 0.0]
+    # 当てはめていない軌道（候補でない）の距離は使わない
+    assert tp.linked_away(tab, feat, np.array([False, True, True, True, True])).tolist() == [4.0, 0.0, 0.0, 0.0, 0.0]
+
+
+def test_neighbor_court_fragments_are_not_picked():
+    """雑音を足した合成の角の低いカメラ（乱数 0 の 3 本目）で、隣のコートのシャトルの 7 点の切れ端（15.02〜15.29 秒）が
+    当てはめられずに選ばれ、隣のコートの打球音と組になって打球が 1 本多く出ていた。前後の隣のコートの軌道から距離をとると選ばない（S72）。"""
+    o = ClutterOptions()
+    scene = make_scene(np.random.default_rng([0, 7, 2]), PhysicsParams.from_config(CFG), 5, (1.0, 4.0), o)
+    det, onsets, _ = observe_cluttered(scene, CAM, 30.0, np.random.default_rng([0, 8, 2]), o)
+    _, tab = shuttle_tracks(det.drop(columns=["source"]), CAM, CFG, pick=True, onsets=onsets)
+    src = det[det.visible > 0].groupby("track_id").source.first()
+    sel = tab[tab.selected]
+    nb = sel[sel.track_id.map(src) == "neighbor"]
+    assert not ((nb.t_start < 15.1) & (nb.t_end > 15.2)).any()
+    assert (sel.track_id.map(src) == "shuttle").sum() >= 0.9 * len(sel)
+
+
 def test_a_fast_smooth_track_becomes_a_candidate():
     """近くから横に撮ると、スマッシュ・その返球は画面の上で速すぎる（画像の幅 1.2/秒 を超える）だけで落ちていた。
     なめらかで、コートのいちばん奥にあるとしたときの速さがシャトルの出せる速さの軌道は、選ぶ候補にする（S48）。

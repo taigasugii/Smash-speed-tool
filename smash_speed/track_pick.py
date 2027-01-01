@@ -9,7 +9,8 @@
   軌道 2030 本で決め、乱数 0〜3 で確かめた（JOURNAL 2026-12-25 N5）
 - コートの外にいる距離：軌道を 3 次元の飛行として当てはめた位置がコートの外にどれだけ出るか（``flight_away``）。隣のコートの
   シャトルは視線の上でこのコートの空間も通るので、ほかの手がかりではほとんど見分けられない（S43）。奥行きの決まらない軌道は、
-  同じくらい合う当てはめのうちいちばん近いものをとる（S46）
+  同じくらい合う当てはめのうちいちばん近いものをとる（S46）。点が少なくて当てはめられない切れ端は、すぐ前・すぐ後につながる
+  軌道の距離を使う（``linked_away``。S72）
 - 重なり：軌道の終わりが別の物に乗り移ると、次の軌道と重なる。短い方の半分までの重なりは、前の軌道の終わりを切り詰めて両方使う（S45）
 
 学習したモデルの検出はほかの物をほとんど拾わないので、今までの ``select_tracks`` のままにする（``shot_list.shuttle_tracks`` の ``pick``）。
@@ -114,7 +115,51 @@ def track_features(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: di
     if len(ids):
         feat.loc[feat.index[cand], "away"] = flight_away(
             [(tracks[i].timestamp.to_numpy(float), tracks[i][["x_px", "y_px"]].to_numpy(float)) for i in ids], camera, cfg)
+        feat["away"] = linked_away(tab, feat, cand)
     return feat
+
+
+@dataclass(frozen=True)
+class LinkAwayOptions:
+    """点が少なくて当てはめられない軌道に、すぐ前・すぐ後につながる軌道のコートの外の距離を使う条件（``linked_away``。S72）。"""
+
+    gap_s: float = 0.15             # 前の軌道の終わりから後の軌道の始まりまでの間の上限 [s]
+    overlap_s: float = 0.07         # 重なりの上限 [s]（``TrackFilter.max_overlap_s`` と同じ）
+    dist: float = 0.03              # 前の軌道の終わり（か、その速さで間の分だけ延ばした所）と後の軌道の始まりの距離の上限 [画像の幅が 1]
+
+
+def linked_away(tab: pd.DataFrame, feat: pd.DataFrame, fitted: np.ndarray, o: LinkAwayOptions | None = None
+                ) -> np.ndarray:
+    """``AwayOptions.min_points`` より点の少ない軌道のコートの外の距離を、前後につながる当てはめた軌道の距離の大きい方にする。
+
+    隣のコートのシャトルは、検出が抜けると点の少ない切れ端になり、当てはめられずに距離 0（このコートらしい）のまま選ばれていた
+    （雑音を足した合成の角の低いカメラ・乱数 0〜3 で、選んだ隣のコートの軌道 16 本のうち 8 本）。切れ端の前後は同じシャトルの
+    当てはめられる軌道で、隣のコートに出る。このコートのシャトルの切れ端が、隣のコートの軌道とこの近さでつながることは、
+    4 つのカメラ × 乱数 0〜3 で 1 本もなかった。
+    """
+    o = o or LinkAwayOptions()
+    away = feat.away.to_numpy(float).copy()
+    n = tab.n.to_numpy(int)
+    src = fitted & (n >= AwayOptions().min_points)
+    short = np.flatnonzero(n < AwayOptions().min_points)
+    if not len(short) or not src.any():
+        return away
+    t0, t1 = tab.t_start.to_numpy(float), tab.t_end.to_numpy(float)
+    p0, p1 = feat[["x0", "y0"]].to_numpy(float), feat[["x1", "y1"]].to_numpy(float)
+    v1 = feat[["vx1", "vy1"]].to_numpy(float)
+
+    def near(gap: np.ndarray, a: np.ndarray, va: np.ndarray, b: np.ndarray) -> np.ndarray:
+        g = np.maximum(gap, 0.0)[:, None]
+        d = np.minimum(np.linalg.norm(a - b, axis=-1), np.linalg.norm(a + va * g - b, axis=-1))
+        return (gap >= -o.overlap_s) & (gap <= o.gap_s) & (d <= o.dist)
+
+    out = away.copy()
+    for i in short:
+        m = src & (near(t0[i] - t1, p1, v1, p0[i]) | near(t0 - t1[i], p1[i], v1[i], p0))
+        m[i] = False
+        if m.any():
+            out[i] = max(away[i], float(away[m].max()))
+    return out
 
 
 @dataclass(frozen=True)
