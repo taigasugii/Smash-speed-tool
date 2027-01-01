@@ -646,7 +646,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     if camera is not None and det is not None:
         assign_sides(hits, det, camera, rally_gap_s, reach=reach)
         if same_side_s > 0:
-            hits, reach = _drop_same_side(hits, reach, same_side_s)
+            hits, reach = _drop_same_side(hits, reach, same_side_s, strong_score=2.0)
             assign_sides(hits, det, camera, rally_gap_s, reach=reach)
     return hits
 
@@ -706,6 +706,30 @@ def side_votes(hits: list[Hit], det: pd.DataFrame, camera: Camera) -> list[float
     return votes
 
 
+def position_votes(hits: list[Hit], det: pd.DataFrame, camera: Camera, window_s: float = 0.05,
+                   z_m: tuple[float, float] = (0.3, 2.8), half_m: tuple[float, float] = (6.9, 3.3)) -> list[float]:
+    """打球ごとの、打った時刻のシャトルの位置からの票（h 側 +・o 側 −）。シャトルが見えていなければ 0。
+
+    1 台のカメラでは奥行きが決まらないので、シャトルの点を通る線のうち、コート（``half_m``：縦・横の半分）の上で、打てる高さ ``z_m`` に
+    ある所だけを取り、h 側（x < 0）と o 側のどちらに多いかを見る（遠いほど 1 画素の広がりが大きいので、距離の 2 乗の重み）。
+    角・斜めのカメラでは、コートを横切るネット前の球や高く上がる球が画面の上で x 軸と違う向きに動き、``side_votes`` が反対になることがある。
+    """
+    t, uv = _visible_points(det)
+    s = np.linspace(1.0, 40.0, 1500)
+    votes = []
+    for h in hits:
+        dt = np.abs(t - (h.t if h.t_track is None else h.t_track))
+        if not len(dt) or dt.min() > window_s:
+            votes.append(0.0)
+            continue
+        c, d = camera.rays(uv[np.argmin(dt)][None])
+        p = np.ravel(c) + s[:, None] * np.ravel(d)
+        w = s ** 2 * ((p[:, 2] > z_m[0]) & (p[:, 2] < z_m[1]) & (np.abs(p[:, 0]) < half_m[0]) & (np.abs(p[:, 1]) < half_m[1]))
+        a, b = float(w[p[:, 0] < 0].sum()), float(w[p[:, 0] > 0].sum())
+        votes.append((a - b) / (a + b) if a + b > 0 else 0.0)
+    return votes
+
+
 def player_reach(hits: list[Hit], det: pd.DataFrame, players: pd.DataFrame, window_s: float = 0.1
                  ) -> list[dict[str, float]]:
     """打球ごとの、打った時刻（軌道の時刻があればそれ）の前後 ``window_s`` のシャトルの点から各側の選手の枠までの、画像の上のいちばん近い距離
@@ -758,27 +782,30 @@ def _reacher(r: dict[str, float], max_reach: float) -> str:
 
 
 def _drop_same_side(hits: list[Hit], reach: list[dict[str, float]] | None, max_dt_s: float,
-                    sides: list[str] | None = None) -> tuple[list[Hit], list[dict[str, float]] | None]:
+                    sides: list[str] | None = None, strong_score: float = np.inf) -> tuple[list[Hit], list[dict[str, float]] | None]:
     """同じ側が ``max_dt_s`` より短い間に続けて打ったと出た 2 本のうち、確かでない方を捨てる。
 
     相手が打ち返すには、シャトルがネットを 2 回越える間（速いスマッシュと返球でも 0.6 秒ほど）が要るので、
     この間に同じ側が 2 回打つことはない（同じ打球を軌道と音で 2 度拾った・打つ前の手前の動きを拾った、など）。
     打球音のある方、なければ選手に近い方、それも同じなら軌道の変化の大きい方を残す。
     側は ``sides``（なければ ``Hit.side``）を使う。
+    2 本とも打球音と組になった、大きさ ``strong_score`` 以上のはっきりした向きの変化なら、間違っているのは側の方なので、どちらも残す。
     """
+    strong = [h.method == "audio+track" and h.score >= strong_score for h in hits]
     side = sides if sides is not None else [h.side for h in hits]
 
     def rank(i: int) -> tuple[float, float, float]:
         r = reach[i] if reach else {}
         d = r.get(side[i], np.inf) if r else np.inf
-        return (hits[i].audio_strength > 0, -d, hits[i].score)
+        # 音の時刻が軌道と合わずに外された打球（method が track のまま音の強さだけ残る）は、音のある方に数えない
+        return (hits[i].method.startswith("audio"), -d, hits[i].score)
 
     keep = list(range(len(hits)))
     changed = True
     while changed:
         changed = False
         for a, b in zip(keep[:-1], keep[1:]):
-            if side[a] and side[a] == side[b] and hits[b].t - hits[a].t < max_dt_s:
+            if side[a] and side[a] == side[b] and hits[b].t - hits[a].t < max_dt_s and not (strong[a] and strong[b]):
                 keep.remove(b if rank(a) >= rank(b) else a)
                 changed = True
                 break
@@ -791,11 +818,13 @@ def assign_sides(hits: list[Hit], det: pd.DataFrame, camera: Camera, rally_gap_s
 
     1 ラリーの中では打つ側はふつう交互（打球の見落とし・見つけすぎがあると同じ側が続く）なので、
     「交互になる確率 ``p_alternate``」と各打球の票から、いちばんありそうな並びを動的計画法で選ぶ。
-    ``reach``（``player_reach``）があれば、打った時刻にシャトルに近い方の選手の票を足す。
+    票は、打った後に動いた向き（``side_votes``）と、打った時刻の位置（``position_votes``）の和。
+    ``reach``（``player_reach``）があれば、打った時刻にシャトルに近い方の選手の票も足す。
     """
-    votes = side_votes(hits, det, camera)
+    votes = [v + p for v, p in zip(side_votes(hits, det, camera), position_votes(hits, det, camera))]
     if reach is not None:
-        votes = [float(np.clip(v + _reach_vote(r), -1.0, 1.0)) for v, r in zip(votes, reach)]
+        votes = [v + _reach_vote(r) for v, r in zip(votes, reach)]
+    votes = [float(np.clip(v, -1.0, 1.0)) for v in votes]
     start = 0
     for i in range(1, len(hits) + 1):
         if i < len(hits) and hits[i].t - hits[i - 1].t <= rally_gap_s:

@@ -450,6 +450,43 @@ def test_closed_form_fit_matches_polyfit():
         assert np.allclose(c, [np.polyfit(t2, uv2[:, j], 2) for j in range(2)])
 
 
+def test_hit_position_fixes_the_sides_from_a_corner_camera():
+    """角のカメラで、コートを横切る球の動く向きだけでは打った側が途中から反対になるラリーが、打った時刻の位置も見ると合う
+    （調整に使っていない乱数 118 を含む 3 ラリー）。シャトルが見えていない打球の票は 0。"""
+    from smash_speed.config import load_config
+    from smash_speed.hits import _most_likely_sides, assign_sides, position_votes, side_votes
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_rally import corner_rally_camera, make_rally, observe_rally
+
+    phys, cam = PhysicsParams.from_config(load_config()), corner_rally_camera()
+    old = new = n = 0
+    for seed in (1, 17, 118):
+        r = make_rally(np.random.default_rng([seed, 3]), phys, n_shots=10)
+        det = observe_rally(r, cam, 30.0, phys, np.random.default_rng([seed, 4]), noise_px=1.0, dropout=0.05)
+        onsets = [(g.t_hit + float(np.linalg.norm(cam.center - g.p0)) / 343.0, 40.0) for g in r.segments]
+        hits = find_hits(det, 30.0, onsets)       # カメラを渡さないので、側はまだ決まらない
+        sides = [_most_likely_sides(side_votes(hits, det, cam), 0.9)]
+        assign_sides(hits, det, cam)
+        sides.append([h.side for h in hits])
+        for h, *ab in zip(hits, *sides):          # 余分な打球は、側を決めるときには入れ、数えるときは外す
+            g = min(r.segments, key=lambda g: abs(g.t_hit - h.t))
+            if abs(g.t_hit - h.t) < 0.05:
+                old, new, n = old + (ab[0] == g.side), new + (ab[1] == g.side), n + 1
+    assert new >= old + 5 and new >= 0.75 * n
+    assert position_votes([Hit(-5.0)], det, cam) == [0.0]
+
+
+def test_two_clear_hits_are_kept_even_when_the_sides_look_the_same():
+    """同じ側が続いたと出ても、2 本とも打球音とはっきりした向きの変化がそろっていれば捨てない（側の方が違う）。片方が小さな変化なら捨てる。"""
+    def pair(score):
+        return [Hit(1.0, side="o", method="audio+track", score=3.9, audio_strength=40.0),
+                Hit(1.5, side="o", method="audio+track", score=score, audio_strength=40.0)]
+
+    assert len(_drop_same_side(pair(2.5), None, 0.6, strong_score=2.0)[0]) == 2
+    assert len(_drop_same_side(pair(1.2), None, 0.6, strong_score=2.0)[0]) == 1
+    assert len(_drop_same_side(pair(2.5), None, 0.6)[0]) == 1
+
+
 def test_weak_wobble_pairs_only_with_a_click_as_loud_as_the_hits(monkeypatch):
     """軌道の変化と組にならなかった打球音の近くの小さな向きの変化は、音の強さが組になった打球音の中央値の 0.9 倍以上のときだけ
     打球にする（S54）。雑音を足した合成の角の低いカメラ（乱数 0 の 1 場面）で、隣のコートの音・足音と飛んでいる途中の揺れが
