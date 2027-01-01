@@ -403,6 +403,24 @@ def rally_positions(rally: SyntheticRally, times: np.ndarray, phys: PhysicsParam
     return pos, which
 
 
+def bounce_positions(seg: FlightSegment, times: np.ndarray, phys: PhysicsParams, bounce: float) -> np.ndarray:
+    """床に落ちたショット ``seg`` のシャトルが、着いた時の速さの ``bounce`` 倍で跳ね（横は同じ向き、縦は上向き）、
+    もう一度床に着くまでの各時刻の位置 [m]（その間でなければ NaN）。"""
+    times = np.asarray(times, float)
+    out = np.full((len(times), 3), np.nan)
+    tr = simulate_until_ground(seg.p0, seg.v0, seg.t_hit, phys, t_max=8.0, n_dense=2)
+    v_land = np.asarray(tr["vel"][-1], float)
+    v = bounce * np.r_[v_land[:2], abs(v_land[2])]
+    p = np.r_[seg.landing_xy, 0.0]
+    hop = simulate_until_ground(p, v, seg.t_land, phys, t_max=2.0, n_dense=2)
+    t_end = float(hop["t_land"]) if np.isfinite(hop["t_land"]) else seg.t_land
+    m = (times > seg.t_land) & (times <= t_end)
+    if m.any():
+        out[m] = simulate(p, v, seg.t_land, times[m], phys)[0]
+        out[m, 2] = np.maximum(out[m, 2], 0.0)
+    return out
+
+
 def make_session(rng: np.random.Generator, phys: PhysicsParams, n_rallies: int = 6,
                  n_shots: tuple[int, int] = (2, 12), rest_s: tuple[float, float] = (1.0, 8.0),
                  t_start: float = 0.5, ends: dict[str, float] | None = None) -> list[SyntheticRally]:
@@ -426,11 +444,13 @@ def make_session(rng: np.random.Generator, phys: PhysicsParams, n_rallies: int =
 
 def observe_session(rallies: list[SyntheticRally], camera: Camera, fps: float, phys: PhysicsParams,
                     rng: np.random.Generator, noise_px: float = 1.5, dropout: float = 0.1,
-                    post_s: float = 0.5) -> pd.DataFrame:
+                    post_s: float = 0.5, bounce: float = 0.0) -> pd.DataFrame:
     """続けて打ったラリー（``make_session``）を、休みの間も含めて fps [Hz] のカメラで観測した検出結果。
 
     休みの間（シャトルが床にある・拾っている）は見えない（``visible`` = 0）とする。列は ``observe_rally`` と同じに、
     何個目のラリーか（``rally_index``、0 から。休みの間は -1）を足したもの。``shot_index`` はラリーの中の番号。
+    ``bounce`` が 0 より大きければ、ラリーの最後に床に落ちたシャトルは、着いた時の速さのこの倍で小さく跳ねてもう一度床に着くまで
+    見える（その間の ``shot_index`` は -1。打球ではない向きの変化。S58）。
     """
     dt = 1.0 / fps
     times = np.arange(rallies[0].t_start + rng.uniform(0.0, 1.0) * dt, rallies[-1].t_end + post_s, dt)
@@ -441,6 +461,11 @@ def observe_session(rallies: list[SyntheticRally], camera: Camera, fps: float, p
         p, w = rally_positions(r, times, phys)
         m = w >= 0
         pos[m], which[m], rally_index[m] = p[m], w[m], k
+        last = r.segments[-1]
+        if bounce > 0 and not last.intercepted:
+            hop = bounce_positions(last, times, phys, bounce)
+            m = np.isfinite(hop).all(axis=1) & (which < 0)
+            pos[m], rally_index[m] = hop[m], k
     uv = camera.project(np.nan_to_num(pos)) + rng.normal(0.0, noise_px, (len(times), 2))
     inside = (np.isfinite(pos).all(axis=1) & (uv[:, 0] >= 0) & (uv[:, 0] < camera.width)
               & (uv[:, 1] >= 0) & (uv[:, 1] < camera.height))

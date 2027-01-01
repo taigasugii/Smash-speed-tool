@@ -219,6 +219,45 @@ def test_quiet_break_inside_one_flight_is_merged_back():
     assert any(abs(h.t - seg[k].t_hit) < 0.05 for h in hits)
 
 
+def test_bounce_after_the_last_landing_is_not_a_hit():
+    """ラリーの最後に床に落ちて小さく跳ねたシャトルの向きの変化（打球音なし）は、後のショットがほとんど速さを持たないので、
+    打球から外す。音のある打球は、遅くても外さない（S58）。"""
+    from smash_speed.synth_rally import bounce_positions, observe_session
+
+    rally = make_rally(np.random.default_rng(3), PHYS, n_shots=4, t_start=0.5)
+    last = rally.segments[-1]
+    assert not last.intercepted
+    det = observe_session([rally], CAM, 30.0, PHYS, np.random.default_rng(0), noise_px=0.5, dropout=0.0, bounce=0.3)
+    hop = bounce_positions(last, det.timestamp.to_numpy(float), PHYS, 0.3)
+    seen = np.isfinite(hop).all(axis=1)
+    assert seen.sum() >= 5 and (det.visible.to_numpy()[seen] == 1).all() and (hop[seen, 2] >= 0).all()
+    onsets = [(s.t_hit + float(np.linalg.norm(CAM.center - s.p0)) / 343.0, 30.0) for s in rally.segments]
+    found = find_hits(det, 30.0, onsets, camera=CAM)
+    t_bounce = last.t_land
+    assert any(abs(h.t - t_bounce) < 0.1 and h.method == "track" for h in found)   # 跳ねた所が打球になる（前の形）
+
+    before = analyze_hits(det.copy(), list(found), CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True,
+                          workers=4)
+    assert len(before) == len(rally.segments) + 1
+    msgs: list[str] = []
+    hits = list(found)
+    d = det.copy()
+    shots = analyze_hits(d, hits, CAM, PHYS, CFG, ci=False, progress=msgs.append, merge_quiet=True, drop_landing=True,
+                         workers=4)
+    assert not any(abs(h.t - t_bounce) < 0.1 for h in hits)
+    assert not any(abs(s.t_hit_s - t_bounce) < 0.1 for s in shots)
+    assert any("床に落ちて跳ねた所" in m for m in msgs)
+    assert len(shots) == len(rally.segments)
+    # 跳ねた後の点は見えなかったことにする
+    after = seen & (det.timestamp.to_numpy(float) > t_bounce + 0.05)
+    assert after.any() and (d.visible.to_numpy()[after] == 0).all()
+    # 同じ所でも打球音があれば外さない
+    loud = [replace(h, audio_strength=40.0) if abs(h.t - t_bounce) < 0.1 else h for h in found]
+    analyze_hits(det.copy(), loud, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True,
+                 drop_landing=True, workers=4)
+    assert any(abs(h.t - t_bounce) < 0.1 for h in loud)
+
+
 def test_joint_fit_with_one_long_flight_reports_the_terminal_velocity(monkeypatch):
     """終端速度を求められたショットが 1 本だけで不確かさが出なくても、つないだ当てはめの途中で止まらない。"""
     from smash_speed.rally_fit import JointOptions, VtEstimate, combine_vt
