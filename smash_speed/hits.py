@@ -382,6 +382,13 @@ def _refine_split(tt: np.ndarray, pp: np.ndarray, j: int, k: int, min_points: in
     return _crossing_time(cb, ca, tt[s], tt[s], tt[s], tt[s + 1])
 
 
+def _apex_turn(b: TrackBreak) -> bool:
+    """向きの変化の前は上がり・後は下がり、横の向きは変わっていない（上げた球の頂点の形）か。"""
+    if b.v_before is None or b.v_after is None:
+        return False
+    return bool(b.v_before[1] < 0 < b.v_after[1] and b.v_before[0] * b.v_after[0] > 0)
+
+
 def _smooth_through(t: np.ndarray, uv: np.ndarray, t0: float, k: int, fps: float, max_rms_px: float) -> bool:
     """``t0`` の前後 ``k`` 点ずつ（途切れのない所だけ）を 1 本の 2 次式で当てたずれ（RMS）が ``max_rms_px`` 以下か
     （向きが変わらず、なめらかに飛んでいる途中。上がって下りる頂点など）。点が足りない・途切れを含むなら偽。"""
@@ -417,7 +424,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True,
               wide_match_s: float = 0.2, weak_min_ratio: float = 0.9, smooth_noise: float = 1.0,
               landed_gap_s: float = 0.3, landed_after_s: float = 0.5, landed_audio: float = 1.5,
-              landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0, **break_kw) -> list[Hit]:
+              landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
+              start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -479,6 +487,12 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             離れて回り道をする 4 点まで。打つ瞬間にシャトルが隠れ、振ったラケットの点が続きになった所）を除く（``track_breaks`` の
             同じ名前の引数）。雑音を足した合成の角の低いカメラで、向きの変化が打球から 0.05〜0.14 秒ずれた打球が多かった（S63）。
             ``rally_both_sides`` が偽（基礎打ち）では使わない（``check_drill_segments_normal`` の打ち合いが 0.232 / 0.259 → 0.211 / 0.238 に下がった）。0 なら除かない
+        start_match_s: 検出の始まり・画面の端から入った所（``audio_before_start`` が真のとき）は、``min_audio_strength`` 以上の打球音なら
+            始まりのこれだけ前まで組にする [s]（サーブで打った直後のシャトルが体に隠れ、始まりが音より 0.085 秒遅れて組にならず、
+            音も「前の 1 秒にシャトルが見えていない」で捨てられていた。S65。IMG_5109_1 の 1.28 秒）。弱い音は ``match_s`` のまま
+            （画面の上から落ちてきた球の始まりと、その前の別の音が組になる。IMG_5109 の 6.77 秒）
+        quiet_smooth_score: 音のない向きの変化でこれより小さいもの（しきい値の何倍か）は、上がって下がる頂点の形（横の向きはそのまま）で、
+            ``smooth_noise`` と同じに前後の点が 1 本の 2 次式に乗れば打球にしない（高く上げた球の頂点。S65。IMG_5109_1 の 17.53 秒）。0 なら使わない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -509,7 +523,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     lone_gaps: dict[int, tuple[float, float]] = {}  # 打球音と組にならなかった、頂点に見える途切れた所の打球（id）の、見えなかった間
     gap_audio: set[int] = set()  # 途切れた所の打球で、見えない間の打球音の時刻にしたもの（id）
     for b in breaks:
-        near = [i for i, (ta, _) in enumerate(audio) if i not in used and abs(ta - b.t) <= match_s]
+        lo = start_match_s if b.kind in ("track_start", "track_edge") and audio_before_start else match_s
+        near = [i for i, (ta, s) in enumerate(audio) if i not in used and -match_s <= ta - b.t <= match_s
+                or (i not in used and s >= min_audio_strength and -lo <= ta - b.t < -match_s)]
         if near and b.score < min_track_score and smooth(b):
             continue   # 頂点などなめらかな飛行の途中で、近くで鳴った別の音と組になっただけ（IMG_5109_1 の 14.59 秒）
         if near:
@@ -534,6 +550,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         if (b.kind == "track_gap" and b.apex and audio and b.gap is not None
                 and not any(b.gap[0] - match_s <= ta <= b.gap[1] + match_s for ta, _ in audio)):
             continue   # 音のある動画で、見えない間に打球音がなく、1 本の軌道の頂点を見落としただけに見える
+        if b.kind == "track" and b.score < quiet_smooth_score and _apex_turn(b) and smooth(b):
+            continue   # 音のない小さな向きの変化が、なめらかな飛行の途中（高く上げた球の頂点。IMG_5109_1 の 17.53 秒）
         if b.kind == "track_gap" or b.score >= min_track_score:
             conf = float(np.clip(0.5 + 0.1 * b.score, 0.5, 0.85)) if b.kind == "track" else 0.5
             hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=conf, t_track=b.t))
