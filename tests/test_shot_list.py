@@ -690,6 +690,43 @@ def test_cli_doubles_writes_hitters_and_formations(rally_video, tmp_path, monkey
     assert "doubles" not in json.loads((tmp_path / "stats.json").read_text(encoding="utf-8"))
 
 
+def test_players_json_has_the_movement_of_this_analysis(rally_video, tmp_path, monkeypatch):
+    """``players.json`` の動きのまとめ（1 ラリー平均の移動距離など）は、この解析で決まったラリーで計算した値になる
+    （前は、初めての解析では空、同じ出力先での解析し直しでは前の解析のラリーの値になっていた）。"""
+    from smash_speed.movement import MOVEMENT_FILE, movement_brief, write_movement
+    from smash_speed.shots import Rally, write_rallies
+
+    d, _ = rally_video
+
+    def fake_players(video, calib, out_dir, cfg, o, *a, **k):
+        t = np.arange(0, 20, 1 / 30)
+        players = pd.concat([pd.DataFrame({"frame": np.arange(len(t)), "t": t, "side": side, "player": 0,
+                                           "x": x + np.sin(t), "y": 0.0, "airborne": False})
+                             for side, x in (("h", -4.0), ("o", 4.0))])
+        players.to_csv(Path(out_dir) / "players.csv", index=False)
+        info = {"n_frames": len(t), "coverage": {"h": 1.0, "o": 1.0}, "detect_s": 0.1,
+                "movement": movement_brief(write_movement(out_dir, players, cfg.get("court")))}
+        (Path(out_dir) / "players.json").write_text(json.dumps({**info, "video": "v"}), encoding="utf-8")
+        before.append(info["movement"]["h0"]["rally_mean_distance_m"])
+        return info
+
+    before: list[float | None] = []
+    monkeypatch.setattr(shot_list, "analyze_players", fake_players)
+    got = []
+    for k in range(2):
+        if k:      # 前の解析のラリーの区切りが、今回と違って残っている
+            write_rallies(tmp_path / RALLIES_FILE, [Rally(0, 0.0, 19.0)])
+        info = analyze_video(ShotListOptions(d / "rally.mp4", d / "calibration.json", tmp_path, use_audio=False,
+                                             players=True, tracknet=None), CFG, progress=lambda m: None)
+        saved = json.loads((tmp_path / "players.json").read_text(encoding="utf-8"))
+        full = json.loads((tmp_path / MOVEMENT_FILE).read_text(encoding="utf-8"))
+        assert saved["movement"] == info["players"]["movement"] == movement_brief(full)
+        assert saved["video"] == "v" and saved["detect_s"] == 0.1      # ほかの項目はそのまま
+        got.append(saved["movement"]["h0"]["rally_mean_distance_m"])
+    assert got[0] is not None and got[0] == got[1]
+    assert before[0] is None and before[1] not in (None, got[1])
+
+
 def test_analyze_video_with_external_detections(rally_video, tmp_path, monkeypatch):
     """自前の検出の代わりに、外の検出 CSV（学習したモデルの検出の形）や学習したモデルを使える（F1b）。
 

@@ -57,7 +57,7 @@ from smash_speed.doubles import assign_doubles, doubles_brief, pair_sides, prefi
 from smash_speed.hitter import attach_hitters, hitter_at
 from smash_speed.hits import Hit, assign_sides, find_hits, player_reach, unused_onsets
 from smash_speed.physics import MPS_TO_KMH, FitOptions, PhysicsParams
-from smash_speed.players import PLAYERS_FILE, PlayerOptions, analyze_players
+from smash_speed.players import PLAYERS_FILE, PLAYERS_INFO_FILE, PlayerOptions, analyze_players
 from smash_speed.rallies import RallyOptions, split_rallies
 from smash_speed.rally_report import write_report
 from smash_speed.rally_stats import write_stats
@@ -1330,7 +1330,7 @@ def rallies_with_players(shots: list[Shot], rallies: list[Rally], det: pd.DataFr
                          progress: Callable[[str], None] = print) -> list[Rally]:
     """選手の位置（``players.csv``）が出たら、ラリーを区切り直して短いラリーを選手の動きで確かめる
     （``rallies.split_rallies`` の ``players``）。決まったラリーで ``shots.csv``・``rallies.csv`` を書き直し、``info`` の数を直す。
-    ラリーごとの移動距離（``movement.json`` など）は、決まったラリーでいつも書き直す。選手の位置がなければ ``rallies`` をそのまま返す。
+    ラリーごとの移動距離（``movement.json``・``players.json`` など）は、決まったラリーでいつも書き直す。選手の位置がなければ ``rallies`` をそのまま返す。
     """
     from smash_speed.movement import movement_brief, write_movement
 
@@ -1349,6 +1349,12 @@ def rallies_with_players(shots: list[Shot], rallies: list[Rally], det: pd.DataFr
     # 選手の位置は当てはめの前（この解析のラリーが出る前）に出すので、ラリーごとの移動距離はここで、決まったラリーで書き直す
     if "movement" in info["players"]:
         info["players"]["movement"] = movement_brief(write_movement(out, players, cfg.get("court"), new))
+        # ``players.json`` も、決まったラリーの値にする（書いたときは、まだないか、前の解析のラリーの値）
+        path = out / PLAYERS_INFO_FILE
+        if path.exists():
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved["movement"] = info["players"]["movement"]
+            path.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
     return new
 
 
