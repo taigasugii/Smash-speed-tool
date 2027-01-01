@@ -990,6 +990,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     o = o or SegmentOptions()
     if not hits:
         return pd.DataFrame(columns=SEGMENT_COLUMNS)
+    if det is not None:
+        det = drop_weak_tracks(det)     # 打球を探したのと同じ点で見る（手で持つ・拾う球の弱い点を「飛んでいる」としない。S68）
     vis_t, dt = _visible_times(det), _frame_dt(det)
     hs = sorted(hits, key=lambda h: h.t)
     gaps = np.diff([h.t for h in hs])

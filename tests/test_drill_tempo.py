@@ -141,3 +141,19 @@ def test_only_same_side_breaks_of_about_one_missed_hit_are_marked():
     hits = [Hit(float(x), side="ho"[k % 2]) for k, x in enumerate(t)]
     seg = split_streaks(hits, _det(t[-1] + 1, [(a[-1] + 0.2, a[-1] + 1.0)]), W, H)
     assert seg.reason.iloc[0] == "floor" and not seg.maybe_miss.any()
+
+
+def test_weak_points_of_the_normal_detector_do_not_join_two_streaks():
+    # 0.6 秒ごと。8 本目の後 2 秒空き、その間シャトルは見えず、ふつうの見つけ方の弱い点（手で持った球など）だけが写る（S68）
+    a = 1.0 + 0.6 * np.arange(8)
+    t = np.r_[a, a[-1] + 2.0 + 0.6 * np.arange(8)]
+    hits = [Hit(float(x), side="ho"[k % 2]) for k, x in enumerate(t)]
+    det = _det(t[-1] + 1, []).assign(length_px=40.0, confidence=0.95)
+    pause = (det.timestamp > a[-1] + 0.1) & (det.timestamp < a[-1] + 1.9)
+    det.loc[pause, "confidence"] = 0.6
+    seg = split_streaks(hits, det, W, H)
+    assert seg.n_hits.tolist() == [8, 8] and seg.reason.iloc[0] == "blank"
+    # 確からしさが高い点なら飛んでいる球として見て、区切らない
+    assert split_streaks(hits, det.assign(confidence=0.95), W, H).n_hits.tolist() == [16]
+    # 学習したモデルの検出（length_px なし）は、確からしさで点を外さない
+    assert split_streaks(hits, det.drop(columns="length_px"), W, H).n_hits.tolist() == [16]
