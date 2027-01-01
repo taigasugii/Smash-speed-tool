@@ -353,7 +353,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True,
               wide_match_s: float = 0.2, weak_min_ratio: float = 0.9, smooth_noise: float = 1.0,
               landed_gap_s: float = 0.3, landed_after_s: float = 0.5, landed_audio: float = 1.5,
-              landed_edge: float = 0.05, **break_kw) -> list[Hit]:
+              landed_edge: float = 0.05, end_audio_s: float = 0.8, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -405,6 +405,12 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             ``landed_edge``（長い辺の割合）以内のとき（画面の外で打った球）は打球にする。組になった打球音が ``min_lag_pairs`` 本より
             少ないか、0 なら使わない。``rally_both_sides`` が偽（基礎打ち）でも使わない（基礎打ちは ``drill.drop_weak_hits`` に
             同じ決まりがあり、ここで外すと打ち合いの終わりの打球が減った）（S61。IMG_5109_1 の 9.53 秒）
+        end_audio_s: シャトルが見えない間の音だけの打球は、その前 ``end_audio_s`` 以内に、シャトルが（画像の端でない所で）
+            消えたコマと ``match_s`` 以内で重なる組になっていない音があり、次に写った所が画像の端から ``landed_edge`` 以内（画面の外から
+            入ってきた）なら、その音の時刻にする [s]（打ってすぐ画面の外へ出た球で、打った所の音が ``min_audio_strength`` より弱く、
+            見えない間の別の音で打球が出ていた。S62。IMG_5109_2 の 0.34 秒）。画面の中ほどでまた写ったときは、見落とし・隠れただけで
+            後の音が打球のことがある（雑音を足した合成）ので使わない。``rally_both_sides`` が偽（基礎打ち）でも使わない
+            （``check_drill_segments_normal`` のとぎれの適合率が 0.662 → 0.627 に下がった）。0 なら使わない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -530,6 +536,25 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             if min(x, frame[0] - x, y, frame[1] - y) < m:
                 return False   # 画面の端から外へ出た球（打つ所が画面の外）
         return True
+
+    def end_onset(ta: float) -> int | None:
+        """見えない間の音 ``ta`` の前で、シャトルが消えたコマと重なる、組になっていない音の番号（S62）。"""
+        k = np.flatnonzero(t_vis < ta)
+        if end_audio_s <= 0 or not rally_both_sides or not len(k):
+            return None
+        t_end = t_vis[k[-1]]
+        if frame is None or k[-1] + 1 >= len(t_vis):
+            return None
+        m = landed_edge * max(frame)
+        x, y = uv_vis[k[-1]]
+        if min(x, frame[0] - x, y, frame[1] - y) < m:
+            return None   # 画面の端から外へ出ただけ
+        x, y = uv_vis[k[-1] + 1]
+        if min(x, frame[0] - x, y, frame[1] - y) >= m:
+            return None   # 画面の中ほどでまた写った（画面の外へ出たのではなく、見落とし・隠れただけ。打ったのは後の音かもしれない）
+        near = [j for j, (tj, _) in enumerate(audio) if j not in used and abs(tj - t_end) <= match_s
+                and 0 < ta - tj <= end_audio_s and not any(abs(h.t - tj) <= match_s for h in hits)]
+        return min(near, key=lambda j: abs(audio[j][0] - t_end)) if near else None
     for i, (ta, s) in enumerate(audio):
         if i in used:
             continue
@@ -561,6 +586,11 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                 continue
         if s < min_audio_strength:
             continue
+        j = end_onset(ta) if det is not None else None
+        if j is not None:
+            # 見えなくなった所で鳴った弱い音の方が打った時刻（打ってすぐ画面の外へ出た球。見えない間の音は別の音）
+            used.add(j)
+            ta = audio[j][0]
         hits.append(Hit(ta, method="audio", audio_strength=s, confidence=0.4 if det is not None else 0.6, t_audio=ta))
     # 音はシャトルからカメラ（マイク）まで届くのに遅れる（15 m で約 44 ms）。音と軌道の両方がある打球の
     # 時刻の差の中央値を遅れとして、音から決めた時刻から引く

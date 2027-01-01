@@ -528,3 +528,35 @@ def test_click_after_the_shuttle_fell_out_of_sight_is_not_a_hit(monkeypatch):
     assert times(det_for(rise=True)) == [0.3, 0.7, 1.1, 1.9]
     assert times(det_for(edge=True)) == [0.3, 0.7, 1.1, 1.9]
     assert times(det_for(), s=70.0) == [0.3, 0.7, 1.1, 1.9]
+
+
+def test_hit_out_of_sight_takes_the_weak_click_where_the_shuttle_vanished(monkeypatch):
+    """シャトルが見えない間の音だけの打球は、その前にシャトルが消えたコマと重なる弱い音があり、画面の端から入り直せば、その音の時刻にする
+    （打ってすぐ画面の外へ出た球。S62。IMG_5109_2 の 0.34 秒）。消えた所が画像の端・画面の中ほどでまた写る・基礎打ち・重なる音がない・``end_audio_s=0`` なら前のまま。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+
+    def det_for(edge: bool = False, inside: bool = False):
+        t1 = np.arange(0, 1.5, 1 / fps)        # 0〜1.47 秒：写っていて、画面の中ほどで消える
+        t2 = np.arange(2.2, 2.8, 1 / fps)      # 2.2 秒に上から入る（inside なら画面の中ほどでまた写る）
+        u1 = (2500 + 0 * t1) if edge else 300 + 400 * t1
+        v2 = (400 if inside else 20) + 300 * (t2 - 2.2)
+        uv = np.concatenate([np.stack([u1, 300 + 200 * t1], 1), np.stack([1200 - 300 * (t2 - 2.2), v2], 1)])
+        return _det(np.concatenate([t1, t2]), uv)
+
+    fake = [H.TrackBreak(x, 2.0, "track") for x in (0.3, 0.7, 1.1)]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: fake if k.get("threshold_scale", 1.0) == 1.0 else [])
+    onsets = [(0.3, 40.0), (0.7, 40.0), (1.1, 40.0), (1.9, 40.0)]
+    kw = dict(frame_size=(2530, 1422))
+
+    def times(det, extra=((1.48, 20.0),), **k):
+        return [round(h.t, 2) for h in find_hits(det, fps, sorted(onsets + list(extra)), **kw, **k)]
+
+    assert times(det_for()) == [0.3, 0.7, 1.1, 1.48]
+    assert times(det_for(), end_audio_s=0.0) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(edge=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(inside=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), rally_both_sides=False) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), extra=()) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), extra=((1.25, 20.0),)) == [0.3, 0.7, 1.1, 1.9]   # まだ見えている間の音
