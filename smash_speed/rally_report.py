@@ -33,7 +33,7 @@ from typing import Any
 import numpy as np
 
 from smash_speed.movement import MOVEMENT_SVG, load_movement
-from smash_speed.rally_stats import END_REASON_LABELS, MAX_RUN_MPS, landing_svg, landing_types, rally_stats
+from smash_speed.rally_stats import END_REASON_LABELS, LANDING_FILE, MAX_RUN_MPS, landing_svg, landing_types, rally_stats
 from smash_speed.session_change import consistency_section
 from smash_speed.shot_patterns import patterns_section
 from smash_speed.shots import RALLIES_FILE, SHOT_TYPE_LABELS, SHOTS_FILE, Rally, Shot, read_rallies, read_shots
@@ -530,6 +530,10 @@ def write_report(out_dir: str | Path, court: dict[str, Any] | None = None, shots
     if (out_dir / SHOTS_FILE).exists():
         html = _with_summary_link(html, write_summary(out_dir, court))
     path.write_text(rename(html, info.get("calib")), encoding="utf-8")
+    # 図だけを開いたとき・画面に出したときも、同じ呼び名にする
+    for p in (out_dir / MOVEMENT_SVG, out_dir / LANDING_FILE):
+        if p.exists():
+            p.write_text(rename(p.read_text(encoding="utf-8"), info.get("calib")), encoding="utf-8")
     return path
 
 

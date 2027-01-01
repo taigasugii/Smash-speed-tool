@@ -548,13 +548,14 @@ def main(argv: list[str] | None = None) -> None:
     import argparse
 
     from smash_speed.config import load_config
+    from smash_speed.side_names import rename_in
 
     ap = argparse.ArgumentParser(description="players.csv から、選手の移動距離・速さ・いた場所の分布を書き出す")
     ap.add_argument("out_dir", type=Path, help="players.csv のある出力先")
     ap.add_argument("--config", type=Path, default=None)
     a = ap.parse_args(argv)
     summary = write_movement(a.out_dir, court=load_config(a.config)["court"])
-    print(format_movement(summary))
+    print(rename_in(format_movement(summary), a.out_dir))
     print(f"{a.out_dir / MOVEMENT_FILE} に書き出しました")
 
 
