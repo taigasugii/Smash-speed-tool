@@ -318,6 +318,19 @@ def _refine_split(tt: np.ndarray, pp: np.ndarray, j: int, k: int, min_points: in
     return _crossing_time(cb, ca, tt[s], tt[s], tt[s], tt[s + 1])
 
 
+def _smooth_through(t: np.ndarray, uv: np.ndarray, t0: float, k: int, fps: float, max_rms_px: float) -> bool:
+    """``t0`` の前後 ``k`` 点ずつ（途切れのない所だけ）を 1 本の 2 次式で当てたずれ（RMS）が ``max_rms_px`` 以下か
+    （向きが変わらず、なめらかに飛んでいる途中。上がって下りる頂点など）。点が足りない・途切れを含むなら偽。"""
+    i = int(np.searchsorted(t, t0))
+    if i - k < 0 or i + k > len(t):
+        return False
+    tt, pp = t[i - k:i + k], uv[i - k:i + k]
+    if tt[-1] - tt[0] > (2 * k + 2) / fps:
+        return False
+    c = _fit(tt, pp, t0)
+    return float(np.sqrt(np.mean(np.sum((_pos(c, tt - t0) - pp) ** 2, axis=1)))) <= max_rms_px
+
+
 def _keep_strongest(cands: list[TrackBreak], min_interval_s: float) -> list[TrackBreak]:
     """``min_interval_s`` 以内に並んだ候補から、変化の大きいものだけを残す。"""
     keep: list[TrackBreak] = []
@@ -338,7 +351,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               audio_before_start: bool = True,
               players: pd.DataFrame | None = None, max_reach: float = 0.8, reach_window_s: float = 0.1,
               same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True,
-              wide_match_s: float = 0.2, weak_min_ratio: float = 0.9,
+              wide_match_s: float = 0.2, weak_min_ratio: float = 0.9, smooth_noise: float = 1.0,
               **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
@@ -382,6 +395,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         weak_min_ratio: 軌道の変化と組にならなかった打球音の近くの小さな向きの変化（``weak_scale``）を打球にするのは、音の強さが
             軌道の変化と組になった打球音の強さの中央値のこの倍以上のときだけ（隣のコートの音・足音などの弱い音と、飛んでいる途中の
             小さな揺れが組になるのを除く。組になった打球音が ``min_lag_pairs`` 本より少なければ使わない）。0 なら強さによらない
+        smooth_noise: 打球音があるから打球にする小さな向きの変化（``min_track_score`` 未満・``weak_scale`` の変化）は、前後の点
+            （``track_breaks`` の窓と同じ数ずつ）を 1 本の 2 次式で当てたずれが、検出位置のばらつきのこの倍以下なら打球にしない
+            （なめらかに飛んでいる途中の頂点と、そのとき鳴った別の音の組。S57）。0 なら使わない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -391,7 +407,19 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         break_kw.setdefault("frame_size", (camera.width, camera.height))
     breaks = track_breaks(det, fps, **break_kw) if det is not None else []
     audio = [(t + av_offset_s, s) for t, s in (onsets or [])]
-    t_vis = _visible_points(det)[0] if det is not None else np.zeros(0)
+    t_vis, uv_vis = _visible_points(det) if det is not None else (np.zeros(0), np.zeros((0, 2)))
+    smooth_px = 0.0
+    if smooth_noise > 0 and len(t_vis):
+        nz = break_kw.get("noise_px")
+        smooth_px = smooth_noise * (estimate_noise_px(t_vis, uv_vis) if nz is None else nz)
+        k_win = int(np.clip(round(break_kw.get("window_s", 0.1) * fps),
+                            max(break_kw.get("min_points", 3), break_kw.get("min_window_points", 3)),
+                            break_kw.get("max_points", 30)))
+
+    def smooth(b: TrackBreak) -> bool:
+        """音がなければ打球にしない小さな向きの変化が、なめらかな飛行の途中か（``smooth_noise``）。"""
+        return smooth_px > 0 and b.kind == "track" and _smooth_through(t_vis, uv_vis, b.t, k_win, fps, smooth_px)
+
     used: set[int] = set()
     hits: list[Hit] = []
     starts: set[int] = set()  # 検出の始まりと組になった打球（id）
@@ -400,6 +428,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     gap_audio: set[int] = set()  # 途切れた所の打球で、見えない間の打球音の時刻にしたもの（id）
     for b in breaks:
         near = [i for i, (ta, _) in enumerate(audio) if i not in used and abs(ta - b.t) <= match_s]
+        if near and b.score < min_track_score and smooth(b):
+            continue   # 頂点などなめらかな飛行の途中で、近くで鳴った別の音と組になっただけ（IMG_5109_1 の 14.59 秒）
         if near:
             i = max(near, key=lambda i: (audio[i][1], -abs(audio[i][0] - b.t)))
             used.add(i)
@@ -481,7 +511,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             if weak is None:
                 weak = [b for b in track_breaks(det, fps, threshold_scale=weak_scale, **break_kw)
                         if b.kind == "track"]
-            near = [b for b in weak if abs(b.t - ta) <= match_s and not any(abs(h.t - ta) <= match_s for h in hits)]
+            near = [b for b in weak if abs(b.t - ta) <= match_s and not any(abs(h.t - ta) <= match_s for h in hits)
+                    and not smooth(b)]
             if near and s >= weak_min_s:
                 b = max(near, key=lambda b: b.score)
                 hits.append(Hit(ta, method="audio+track", score=b.score * weak_scale, audio_strength=s,
