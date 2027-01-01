@@ -307,7 +307,7 @@ def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
 
 def test_sides_are_decided_again_after_removing_a_quiet_break():
     """音のない向きの変化を 1 本多く数えたために交互からずれた打った側を、外した後に残った打球だけで決め直す
-    （前は、外した打球の前のサーブから 4 本の側が反対のまま残っていた）。"""
+    （前は、外した打球の前の側が反対のまま残っていた）。"""
     cam = corner_rally_camera()
     rally = make_rally(np.random.default_rng([1, 3]), PHYS, n_shots=10)
     seg = rally.segments
@@ -319,7 +319,7 @@ def test_sides_are_decided_again_after_removing_a_quiet_break():
     shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")
     assert len(hits) == len(seg)
     wrong = [h for h in first if min(abs(h.t - s.t_hit) for s in seg if s.side == h.side) > 0.1]
-    assert len(wrong) >= 4                                       # 外す前の側のままなら、ずれている
+    assert len(wrong) >= 3                                       # 外す前の側のままなら、ずれている（余分な 1 本と、本物の 2 本）
     truth = [s.side for s in seg]
     assert [h.side for h in hits] == truth and [s.side for s in shots] == truth
 
