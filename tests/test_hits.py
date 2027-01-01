@@ -497,3 +497,34 @@ def test_smooth_apex_rule_drops_clutter_false_hits(monkeypatch):
     monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(smooth_noise=0.0), **k)))
     old = hits_benchmark(**kw)
     assert new["fp"] < old["fp"] and new["tp"] >= old["tp"]
+
+
+def test_click_after_the_shuttle_fell_out_of_sight_is_not_a_hit(monkeypatch):
+    """軌道の変化のない打球音で、直前に落ちながら写っていたシャトルが音の 0.3 秒より前に消え、直後 0.5 秒も写らないものは、
+    床に落ちた後の音（拾う・球を渡す）として打球にしない（S61。IMG_5109_1 の 9.53 秒）。最後に上がっていた球・画面の端から
+    出た球・強い音は打球のまま。``landed_gap_s=0`` なら前と同じ。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+
+    def det_for(rise: bool = False, edge: bool = False):
+        t1 = np.arange(0, 1.5, 1 / fps)        # 0〜1.5 秒：写っていて、最後は落ちて（画像の下へ）消える
+        t2 = np.arange(2.6, 3.2, 1 / fps)      # 2.6 秒から次の球
+        v1 = 400 + (-300 if rise else 300) * t1
+        u1 = (2500 + 0 * t1) if edge else 300 + 400 * t1
+        uv = np.concatenate([np.stack([u1, v1], 1), np.stack([1200 - 300 * (t2 - 2.6), 300 + 0 * t2], 1)])
+        return _det(np.concatenate([t1, t2]), uv)
+
+    fake = [H.TrackBreak(x, 2.0, "track") for x in (0.3, 0.7, 1.1)]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: fake if k.get("threshold_scale", 1.0) == 1.0 else [])
+    onsets = [(0.3, 40.0), (0.7, 40.0), (1.1, 40.0)]
+    kw = dict(frame_size=(2530, 1422))
+
+    def times(det, s=40.0, **k):
+        return [round(h.t, 1) for h in find_hits(det, fps, onsets + [(1.9, s)], **kw, **k)]
+
+    assert times(det_for()) == [0.3, 0.7, 1.1]
+    assert times(det_for(), landed_gap_s=0.0) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(rise=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(edge=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), s=70.0) == [0.3, 0.7, 1.1, 1.9]

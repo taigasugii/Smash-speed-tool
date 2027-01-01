@@ -352,7 +352,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               players: pd.DataFrame | None = None, max_reach: float = 0.8, reach_window_s: float = 0.1,
               same_side_s: float = 0.6, same_reach_s: float = 0.3, unseen_score: float = 1.0, far_score: float = 2.0, rally_both_sides: bool = True,
               wide_match_s: float = 0.2, weak_min_ratio: float = 0.9, smooth_noise: float = 1.0,
-              **break_kw) -> list[Hit]:
+              landed_gap_s: float = 0.3, landed_after_s: float = 0.5, landed_audio: float = 1.5,
+              landed_edge: float = 0.05, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -398,6 +399,12 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         smooth_noise: 打球音があるから打球にする小さな向きの変化（``min_track_score`` 未満・``weak_scale`` の変化）は、前後の点
             （``track_breaks`` の窓と同じ数ずつ）を 1 本の 2 次式で当てたずれが、検出位置のばらつきのこの倍以下なら打球にしない
             （なめらかに飛んでいる途中の頂点と、そのとき鳴った別の音の組。S57）。0 なら使わない
+        landed_gap_s: 軌道の変化のない打球音のうち、直前に落ちながら写っていたシャトルが音のこれだけ前に消え、直後
+            ``landed_after_s`` の間も写らないものは、床に落ちた後の音（拾う・相手に球を渡す）として打球にしない [s]。
+            音が軌道の変化と組になった打球音の強さの中央値の ``landed_audio`` 倍以上のときと、最後に写った所が画像の端から
+            ``landed_edge``（長い辺の割合）以内のとき（画面の外で打った球）は打球にする。組になった打球音が ``min_lag_pairs`` 本より
+            少ないか、0 なら使わない。``rally_both_sides`` が偽（基礎打ち）でも使わない（基礎打ちは ``drill.drop_weak_hits`` に
+            同じ決まりがあり、ここで外すと打ち合いの終わりの打球が減った）（S61。IMG_5109_1 の 9.53 秒）
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -501,6 +508,28 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     paired_s = [h.audio_strength for h in hits if h.method == "audio+track"]
     weak_min_s = (weak_min_ratio * float(np.median(paired_s))
                   if weak_min_ratio > 0 and len(paired_s) >= min_lag_pairs else 0.0)
+    landed_max_s = (landed_audio * float(np.median(paired_s))
+                    if landed_gap_s > 0 and rally_both_sides and len(paired_s) >= min_lag_pairs else 0.0)
+    frame = break_kw.get("frame_size")
+
+    def landed(ta: float, s: float) -> bool:
+        """シャトルが落ちながら音の ``landed_gap_s`` より前に消え、直後 ``landed_after_s`` の間も写らない音か（床に落ちた後の音。S61）。"""
+        if landed_max_s <= 0 or s >= landed_max_s:
+            return False
+        if np.any((t_vis > ta) & (t_vis <= ta + landed_after_s)):
+            return False
+        k = np.flatnonzero(t_vis < ta)[-3:]
+        if len(k) < 3 or ta - t_vis[k[-1]] < landed_gap_s or t_vis[k[-1]] - t_vis[k[0]] > 0.2:
+            return False
+        p = uv_vis[k]
+        if p[-1, 1] <= p[0, 1]:
+            return False   # 最後に上がっていた（画面の上へ出た・打ち上げた球）
+        if frame is not None:
+            m = landed_edge * max(frame)
+            x, y = p[-1]
+            if min(x, frame[0] - x, y, frame[1] - y) < m:
+                return False   # 画面の端から外へ出た球（打つ所が画面の外）
+        return True
     for i, (ta, s) in enumerate(audio):
         if i in used:
             continue
@@ -527,6 +556,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             before = bool(np.any((t_vis >= ta - rally_window_s) & (t_vis < ta)))
             after = bool(np.any((t_vis > ta) & (t_vis <= ta + rally_window_s)))
             if not ((before and after) if rally_both_sides else (before or after)):
+                continue
+            if landed(ta, s):
                 continue
         if s < min_audio_strength:
             continue
