@@ -489,3 +489,37 @@ def test_weak_wobble_pairs_only_with_a_click_as_loud_as_the_hits(monkeypatch):
     monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(weak_min_ratio=0.0), **k)))
     old = hits_benchmark(**kw)
     assert new["fp"] < old["fp"] and new["tp"] >= old["tp"]
+
+
+def test_click_at_a_smooth_apex_is_not_a_hit(monkeypatch):
+    """打球音があるから打球にする小さな向きの変化（しきい値の 1.2 倍未満）でも、前後の点が 1 本の 2 次式に乗る（なめらかに飛んでいる
+    途中の頂点）なら打球にしない（S57。IMG_5109_1 の 14.59 秒）。前後で向きが本当に変わる所は、同じ大きさの変化・音でも打球のまま。
+    ``smooth_noise=0`` なら前と同じ。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+    rng = np.random.default_rng(3)
+    t = np.arange(60) / fps
+    # 0〜1 秒：頂点（0.5 秒）を通る放物線。1〜2 秒：1.5 秒で向きが折れる（打球）
+    u = np.where(t < 1.0, 300 + 600 * t, 900 + 600 * (t - 1.0))
+    v = np.where(t < 1.0, 700 - 800 * t + 800 * t ** 2, 500 + 300 * np.abs(t - 1.5))
+    det = _det(t, np.stack([u, v], axis=1) + rng.normal(0, 1.0, (60, 2)))
+    fake = [H.TrackBreak(0.5, 1.05, "track"), H.TrackBreak(1.5, 1.05, "track")]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: [b for b in fake if k.get("threshold_scale", 1.0) == 1.0])
+    onsets = [(0.51, 40.0), (1.51, 40.0)]
+    got = [round(h.t, 1) for h in find_hits(det, fps, onsets)]
+    assert got == [1.5]
+    assert [round(h.t, 1) for h in find_hits(det, fps, onsets, smooth_noise=0.0)] == [0.5, 1.5]
+
+
+def test_smooth_apex_rule_drops_clutter_false_hits(monkeypatch):
+    """雑音を足した合成の角の低いカメラ（乱数 2 の 3 場面）で、頂点の近くで鳴った別の音と組になった見つけすぎが減り、見つけた打球は減らない（S57）。"""
+    import smash_speed.hits as H
+    from smash_speed.synth_clutter import hits_benchmark
+
+    kw = dict(camera_name="corner_low", n_sessions=3, n_rallies=5, fps=30.0, seed=2, use_audio=True)
+    new = hits_benchmark(**kw)
+    f = H.find_hits
+    monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(smooth_noise=0.0), **k)))
+    old = hits_benchmark(**kw)
+    assert new["fp"] < old["fp"] and new["tp"] >= old["tp"]
