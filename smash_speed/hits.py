@@ -432,7 +432,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               wide_match_s: float = 0.2, weak_min_ratio: float = 0.9, smooth_noise: float = 1.0,
               landed_gap_s: float = 0.3, landed_after_s: float = 0.5, landed_audio: float = 1.5,
               landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
-              start_match_s: float = 0.15, quiet_smooth_score: float = 2.0,
+              start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, end_gap_s: float = 0.3,
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
@@ -504,6 +504,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             （画面の上から落ちてきた球の始まりと、その前の別の音が組になる。IMG_5109 の 6.77 秒）
         quiet_smooth_score: 音のない向きの変化でこれより小さいもの（しきい値の何倍か）は、上がって下がる頂点の形（横の向きはそのまま）で、
             ``smooth_noise`` と同じに前後の点が 1 本の 2 次式に乗れば打球にしない（高く上げた球の頂点。S65。IMG_5109_1 の 17.53 秒）。0 なら使わない
+        end_gap_s: 軌道の変化のない打球音のうち、動いていたシャトルが音の ``match_s`` 以内に画像の端でない所で消え、その後これだけの間
+            写らないもの（軌道の終わりと重なる音。打った直後に隠れた・画面の外へ出た球）は、``min_audio_strength`` 以上なら後にシャトルが
+            写らなくても、それより弱くても後 ``rally_window_s`` 以内に画面の中ほどでまた写れば（端から入ってきたときは ``end_audio_s`` の決まり）打球にする [s]（S69。IMG_4397 の 87.58 秒、IMG_5109 の 6.43 秒。
+            床に落ちた音は弱く、その後しばらく写らない）。``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -653,6 +657,41 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         near = [j for j, (tj, _) in enumerate(audio) if j not in used and abs(tj - t_end) <= match_s
                 and 0 < ta - tj <= end_audio_s and not any(abs(h.t - tj) <= match_s for h in hits)]
         return min(near, key=lambda j: abs(audio[j][0] - t_end)) if near else None
+
+    def track_end(ta: float) -> bool:
+        """音 ``ta`` の ``match_s`` 以内で、動いていたシャトルが画像の端でない所で消え、その後 ``end_gap_s`` の間写らないか（S69）。"""
+        if end_gap_s <= 0 or not rally_both_sides or not len(t_vis):
+            return False
+        k = np.flatnonzero(t_vis <= ta + 0.02)
+        if not len(k) or ta - t_vis[k[-1]] > match_s:
+            return False
+        e = k[-1]
+        if e + 1 < len(t_vis) and t_vis[e + 1] - t_vis[e] < end_gap_s:
+            return False
+        w = np.flatnonzero((t_vis >= t_vis[e] - 0.2) & (t_vis <= t_vis[e]))
+        if len(w) < 3:
+            return False
+        p = uv_vis[w]
+        if np.linalg.norm(p[-1] - p[0]) / max(t_vis[w[-1]] - t_vis[w[0]], 1e-9) < break_kw.get("still_px_s", 60.0):
+            return False
+        if frame is not None:
+            x, y = p[-1]
+            if min(x, frame[0] - x, y, frame[1] - y) < landed_edge * max(frame):
+                return False   # 画面の端から外へ出ただけ
+        return True
+
+    def reenter_edge(ta: float) -> bool:
+        """音 ``ta`` の後に次に写った所が画像の端か（画面の外から入ってきた。その打球は ``end_onset`` の決まりで見る）、
+        次に写るまでの見えない間に ``min_audio_strength`` 以上の音があるか（その音の方が打球）。"""
+        k = np.flatnonzero(t_vis > ta)
+        if not len(k):
+            return False
+        if any(ta < tj < t_vis[k[0]] and sj >= min_audio_strength for tj, sj in audio):
+            return True
+        if frame is None:
+            return False
+        x, y = uv_vis[k[0]]
+        return bool(min(x, frame[0] - x, y, frame[1] - y) < landed_edge * max(frame))
     # 弱い音でも、本物の柔らかい打球なら、音の遅れを引いた時刻が向きの変化とほぼ同じになる。たまたまの組は match_s の中にばらつく。
     # 60 fps の合成で落ちていた弱い打球の多くがこれで戻る（30 fps では揺れの時刻も合うことが多く、見つけすぎが増えるので使わない）
     weak_lag = (_audio_lag(hits, match_s, min_lag_pairs, (starts if audio_before_start else set()) | gap_audio)
@@ -683,9 +722,17 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             # ラリーの外（前にも後にもしばらくシャトルが見えていない）の音は、打球ではない
             before = bool(np.any((t_vis >= ta - rally_window_s) & (t_vis < ta)))
             after = bool(np.any((t_vis > ta) & (t_vis <= ta + rally_window_s)))
+            # 軌道の終わりと重なる音：強い音なら、その後しばらく写らなくても打球（打った球が画面の外・隠れた所へ行き、ラリーが終わる。
+            # IMG_4397 の 87.58 秒）。弱い音は、後にまたシャトルが写る（ラリーが続く）ときだけ打球（IMG_5109 の 6.43 秒）。
+            # 床に落ちた音（IMG_5109_1 の 8.81 秒、雑音比 18.6）は、弱く、その後 2 秒写らないので打球にしない
+            ended = track_end(ta)
             if not ((before and after) if rally_both_sides else (before or after)):
-                continue
+                if not (ended and before and s >= min_audio_strength):
+                    continue
             if landed(ta, s):
+                continue
+            if s < min_audio_strength and ended and after and not reenter_edge(ta):
+                hits.append(Hit(ta, method="audio", audio_strength=s, confidence=0.4, t_audio=ta))
                 continue
         if s < min_audio_strength:
             continue

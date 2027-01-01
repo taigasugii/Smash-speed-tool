@@ -693,3 +693,38 @@ def test_racket_points_off_the_shuttle_path_are_dropped_before_finding_the_turn(
     uv2[a] = np.c_[650 + 1500 * (1 - np.exp(-6 * s[a])) / 6, 380 - 200 * s[a]]
     uv2 += rng.normal(0, 1.0, uv2.shape)
     assert _intruder_mask(t, uv2, fps, 0.25, 4, 20.0, 4).all()
+
+
+def test_click_where_the_moving_shuttle_vanishes_is_a_hit(monkeypatch):
+    """動いていたシャトルが画面の中ほどで消えたコマと重なる打球音（軌道の終わりと重なる音）は、強い音なら後にシャトルが写らなくても、
+    弱い音なら 1 秒以内にまた写るとき（ラリーが続く）だけ打球にする（S69。IMG_4397 の 87.58 秒・IMG_5109 の 6.43 秒）。
+    弱くてその後しばらく写らない音（床に落ちた音。IMG_5109_1 の 8.81 秒）・画像の端で消えた球・弱い音で次に画像の端から入ってきた球
+    （S62 の決まりで見る）・``end_gap_s=0`` は前のまま。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+
+    def det_for(back: float, edge: bool = False, top: bool = False):
+        t1 = np.arange(0, 1.5, 1 / fps)        # 0〜1.47 秒：写っていて、落ちながら消える
+        t2 = np.arange(back, back + 0.6, 1 / fps)
+        u1 = (2500 + 0 * t1) if edge else 300 + 400 * t1
+        v2 = (20 if top else 300) + 300 * (t2 - back)
+        uv = np.concatenate([np.stack([u1, 400 + 300 * t1], 1), np.stack([1200 - 300 * (t2 - back), v2], 1)])
+        return _det(np.concatenate([t1, t2]), uv)
+
+    fake = [H.TrackBreak(x, 2.0, "track") for x in (0.3, 0.7, 1.1)]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: fake if k.get("threshold_scale", 1.0) == 1.0 else [])
+    onsets = [(0.3, 40.0), (0.7, 40.0), (1.1, 40.0)]
+
+    def times(det, s, **k):
+        return [round(h.t, 2) for h in find_hits(det, fps, onsets + [(1.48, s)], frame_size=(2530, 1422), **k)]
+
+    assert times(det_for(2.2), 20.0) == [0.3, 0.7, 1.1, 1.48]      # 弱い音で、ラリーが続く
+    assert times(det_for(3.6), 20.0) == [0.3, 0.7, 1.1]            # 弱い音で、その後 2 秒写らない（床に落ちた音）
+    assert times(det_for(3.6), 50.0) == [0.3, 0.7, 1.1, 1.48]      # 強い音
+    assert times(det_for(2.2, edge=True), 20.0) == [0.3, 0.7, 1.1]
+    assert times(det_for(2.2, top=True), 20.0) == [0.3, 0.7, 1.1]
+    assert times(det_for(3.6, edge=True), 50.0) == [0.3, 0.7, 1.1]
+    assert times(det_for(2.2), 20.0, end_gap_s=0.0) == [0.3, 0.7, 1.1]
+    assert times(det_for(3.6), 50.0, end_gap_s=0.0) == [0.3, 0.7, 1.1]
+    assert times(det_for(3.6), 50.0, rally_both_sides=False) == [0.3, 0.7, 1.1, 1.48]   # 基礎打ちは前から片側で足りる
