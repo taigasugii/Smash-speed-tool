@@ -92,6 +92,24 @@ details summary { cursor: pointer; color: var(--ink2); font-size: 0.85rem; margi
 """
 
 
+# スマホの幅では、列の多い表（``class="cards"``）の 1 行を 1 つのまとまりにして 2 つずつ並べる。横に長いままだと、右の列
+# （最高の速さなど）が画面の外に隠れて、あることに気づけない
+PHONE_CSS = """
+@media (max-width: 560px) {
+  th, td { padding: 5px 4px; }
+  th { white-space: normal; }
+  table.cards thead { display: none; }
+  table.cards tr { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; padding: 8px 0; border-bottom: 1px solid var(--grid); }
+  table.cards td, table.cards td.n { border: 0; padding: 0 4px; text-align: left; white-space: normal; }
+  table.cards td:first-child { grid-column: 1 / -1; font-weight: 600; }
+  svg.lm { max-width: 100%; height: auto; }
+  table.cards td::before { content: attr(data-l) "："; color: var(--ink2); font-size: 0.8rem; font-weight: 400; }
+}
+"""
+CSS += PHONE_CSS
+STACK_COLS = 6      # これ以上の列の表は、スマホでは縦に並べる
+
+
 def _f(v: float | None, fmt: str = "{:.0f}", none: str = "—") -> str:
     return none if v is None else fmt.format(v)
 
@@ -111,12 +129,19 @@ def bars_html(items: list[tuple[str, float, str]], max_value: float | None = Non
     return f'<div class="bars" role="list">{rows}</div>'
 
 
-def _table(head: list[str], rows: list[list[str]], numeric: set[int] | None = None) -> str:
+def _table(head: list[str], rows: list[list[str]], numeric: set[int] | None = None, long: bool = False) -> str:
+    """``long`` は、列は少ないが 1 つの値が長い表（スマホでは、列の多い表と同じに縦に並べる）。"""
     numeric = numeric or set()
+    stack = long or len(head) >= STACK_COLS
     th = "".join(f"<th>{escape(h)}</th>" for h in head)
-    body = "".join("<tr>" + "".join(f'<td{" class=n" if j in numeric else ""}>{escape(c)}</td>'
+    body = "".join("<tr>" + "".join(f'<td{" class=n" if j in numeric else ""}{_label(head[j]) if stack else ""}>{escape(c)}</td>'
                                     for j, c in enumerate(r)) + "</tr>" for r in rows)
-    return f'<div class="scroll"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
+    return f'<div class="scroll"><table{" class=cards" if stack else ""}><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+def _label(head: str) -> str:
+    """スマホで縦に並べるときに、値の前に出す列の名前。"""
+    return f' data-l="{escape(head)}"'
 
 
 def _recorded_at(info: dict[str, Any]) -> str:
@@ -208,7 +233,7 @@ def doubles_section(d: dict[str, Any], svg: str = "") -> str:
                           _f(k.get("median_s"), "{:.1f}")])
     if rrows:
         parts += ['<h3>ローテーション</h3>',
-                  _table(["側", "場面", "本数", "相手が打つまでに形になれた", "かかった時間 秒（まん中の値）"], rrows, {2, 3, 4}),
+                  _table(["側", "場面", "本数", "相手が打つまでに形になれた", "かかった時間 秒（まん中の値）"], rrows, {2, 3, 4}, long=True),
                   '<p class="note">「かかった時間」は、打ってからその形になるまで（打ったときにもうその形だったものは除く）。'
                   '相手が打ち返さなかったショットは「なれた」の数に入れていません。</p>']
     gaps = d.get("gaps") or {}

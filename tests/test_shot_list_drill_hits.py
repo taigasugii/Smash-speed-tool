@@ -43,6 +43,31 @@ def test_drill_shot_hits_have_court_sides():
     assert drill_shot_hits(det, 30.0, [], cam) is None                     # 打球音がなければ使わない
 
 
+def test_short_range_keeps_the_drill_hits():
+    """短い範囲で並びから選べないときも、試合用の見つけ方に替えず、基礎打ちの決まりの打球を使う。"""
+    from smash_speed.drill import drill_rule_hits
+    from smash_speed.drill_pick import pick_drill_hits
+    from smash_speed.hits import find_hits
+
+    cam = named_rally_camera("oblique", CFG)
+    size = (cam.width, cam.height)
+    opts = DrillOptions(n_streaks=1, streak_hits=(10, 12))
+    total = {"drill": 0, "match": 0}
+    for seed in range(3):
+        rng = np.random.default_rng([6, seed])
+        ob = observe_drill(make_drill_scene(rng, PHYS, "smash_receive", opts), cam, 30.0, rng, opts)
+        truth_t, truth_side = ob.truth.hits.t.to_numpy(), list(ob.truth.hits.side)
+        det, _ = drill_tracks(ob.det.drop(columns=["source"], errors="ignore"), cam.width)
+        rule = drill_rule_hits(det, 30.0, ob.onsets, size)
+        assert rule and pick_drill_hits(det, 30.0, ob.onsets, size, rule) is None    # 手がかりが足りない短さ
+        hits = drill_shot_hits(det, 30.0, ob.onsets, cam, ob.players)
+        assert [h.t for h in hits] == [h.t for h in rule] and all(h.side in ("h", "o") for h in hits)
+        for name, hs in (("drill", hits), ("match", find_hits(det, 30.0, ob.onsets, camera=cam, players=ob.players))):
+            m = match_hits(hs, truth_t, truth_side)
+            total[name] += m["side_correct"] - m["fp"]
+    assert total["drill"] > total["match"]
+
+
 def test_drill_shots_get_the_right_hit_time_and_speed():
     """音の遅れを 2 回引くと、打った時刻が 1 コマ（30 ms）ほど早くなり、初速が 2 割ずれていた。"""
     rng = np.random.default_rng([4, 5])

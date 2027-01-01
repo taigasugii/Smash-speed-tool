@@ -183,9 +183,9 @@ def _px(p: np.ndarray) -> tuple[int, int]:
 # 描く
 # =============================================================================
 def shot_label(s: Shot) -> str:
-    """「スマッシュ 312 km/h」のような文字（初速がなければ種類だけ）。"""
+    """「スマッシュ 312 km/h」のような文字（初速がなければ種類だけ）。確かさの低い初速には、一覧・見出しと同じ境で「？」を付ける。"""
     name = SHOT_TYPE_LABELS.get(s.shot_type, s.shot_type)
-    return name if s.speed_kmh is None else f"{name} {s.speed_kmh:.0f} km/h"
+    return name if s.speed_kmh is None else f"{name} {s.speed_kmh:.0f} km/h{unsure_mark(s)}"
 
 
 def _find_font() -> Path | None:

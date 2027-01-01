@@ -41,6 +41,7 @@ from smash_speed.run_ahead import run_ahead
 
 PLAYERS_FILE = "players.csv"
 PLAYERS_PREVIEW_FILE = "players_preview.jpg"
+PLAYERS_INFO_FILE = "players.json"
 PEOPLE_FILE = "people.csv"     # 検出したすべての人（追跡の条件を変えて選び直すのに使う）
 SIDES = ("h", "o")
 
@@ -685,7 +686,7 @@ def analyze_players(video: str | Path, calib: str | Path, out_dir: str | Path, c
     if len(frame_t):
         write_preview(meta, players, people, int(frame_t.index[len(frame_t) // 2]), out_dir / PLAYERS_PREVIEW_FILE)
     info["movement"] = movement_brief(write_movement(out_dir, players, cfg.get("court")))
-    (out_dir / "players.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / PLAYERS_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     return info
 
 

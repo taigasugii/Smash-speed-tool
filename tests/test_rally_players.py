@@ -250,3 +250,22 @@ def test_serve_like_stance_with_the_shuttle_flying_does_not_split():
     """打った人が止まって見えても、その前にシャトルが飛んでいればラリーの途中（区切らない）。"""
     shots, det, players = _rally_then_reset(flying_before=True)
     assert [r.n_shots for r in split_rallies(shots, det, players=players)] == [8]
+
+
+def test_rallies_split_at_a_reset_are_written_even_when_no_shot_is_dropped(tmp_path):
+    """外す打球がなく、構え直しで分かれただけのときも、``shots.csv``・``rallies.csv``・練習まとめがレポートと同じ数になる。"""
+    from smash_speed.practice_summary import write_summary
+
+    shots, det, players = _rally_then_reset()
+    rallies = split_rallies(shots, det)
+    write_shots(tmp_path / "shots.csv", shots)
+    write_rallies(tmp_path / "rallies.csv", rallies)
+    players.to_csv(tmp_path / "players.csv", index=False)
+    info = {"n_rallies": len(rallies), "players": {}}
+    o = ShotListOptions(video="v.mp4", calib="c.json", out_dir=str(tmp_path))
+    new = rallies_with_players(shots, rallies, det, o, CFG, tmp_path, info, progress=lambda _: None)
+    assert (len(rallies), len(new)) == (1, 2) and info["players"]["n_shots_outside_rallies"] == 0
+    assert info["n_rallies"] == 2 and len(read_rallies(tmp_path / "rallies.csv")) == 2
+    assert [s.rally_id for s in read_shots(tmp_path / "shots.csv")] == [1] * 5 + [2] * 3
+    (tmp_path / "shot_list.json").write_text(json.dumps(info), encoding="utf-8")
+    assert "2 回" in write_summary(tmp_path, COURT).read_text(encoding="utf-8")

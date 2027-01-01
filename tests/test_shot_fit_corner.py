@@ -3,11 +3,12 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from smash_speed.config import load_config
-from smash_speed.physics import MPS_TO_KMH, FitOptions, PhysicsParams
-from smash_speed.shot_fit import (ShotFit, choose_hit_points, hit_point_options, initial_fit, joint_hit_points,
+from smash_speed.physics import MPS_TO_KMH, FitOptions, PhysicsParams, simulate_until_ground
+from smash_speed.shot_fit import (LINK_MAX_DEPTH_M, ShotFit, choose_hit_points, hit_point_options, initial_fit, joint_hit_points,
                                   plausible_start, split_observations)
 from smash_speed.synth_rally import (RALLY_CAMERAS, SyntheticRally, _segment, corner_rally_camera,
                                      named_rally_camera, observe_rally)
@@ -133,6 +134,87 @@ def test_serve_hit_point_moves_along_the_plane_by_uncertainty():
     half = serve_hit_point(a, fit((0.5 / np.cos(0.3)) ** 2), "o", (2.5, 0.5))
     assert abs(half[0] - 3.05) < 0.01                          # 同じ不確かさなら真ん中
     assert np.array_equal(serve_hit_point(a, fit(100.0), "", (2.5, 0.5)), a)
+
+
+def test_partial_serve_reaches_the_next_hit_point():
+    """角のカメラで、打った直後に見えなくなるショートサーブ（飛行の 4 分の 1 だけ見える）は、短い軌道だけでは打点の奥行きが
+    決まらず、ほとんど真上に上がる遅い解（12 km/h）になる。次の打点（よく見えるロブの始まり）を飛行の終わりの目安にすると、
+    相手の側へ届く速さになる（ROADMAP S47）。"""
+    from smash_speed.config import load_config
+    from smash_speed.shot_fit import fit_shots
+    from smash_speed.synth_rally import make_rally
+
+    cfg = load_config()
+    cam = named_rally_camera("corner", cfg)
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=10)
+    serve, lob = rally.segments[:2]
+    det = observe_rally(rally, cam, 120.0, PHYS, np.random.default_rng(0))
+    hide = (det.shot_index == 0) & (det.timestamp > 0.2)
+    det.loc[hide, ["x_px", "y_px"]] = np.nan
+    det.loc[hide, "visible"] = 0
+    det = det[det.timestamp < lob.t_hit + 0.8]
+    got = {}
+    for sigma in (None, 0.5):
+        fits = fit_shots(det, [serve.t_hit, lob.t_hit], cam, PHYS, [serve.side, lob.side], FitOptions.from_config(cfg),
+                         link_end_sigma_m=sigma, workers=4)
+        got[sigma] = fits[0]
+    true_kmh = serve.speed0 * MPS_TO_KMH
+    assert got[None].speed_kmh < 0.5 * true_kmh                     # つながなければ遅い解
+    assert abs(got[0.5].speed_kmh / true_kmh - 1) < 0.4             # つなぐと 41.6 → 54.7 km/h（ノイズ 1.5 px で奥行きはまだあいまい）
+    assert got[0.5].fit.p0[0] < 0                                   # 打った側（h は x < 0）から
+    assert abs(got[0.5].fit.p0[0] - serve.p0[0]) < abs(got[None].fit.p0[0] - serve.p0[0])
+
+
+def test_a_partial_flight_is_not_linked_to_a_start_behind_the_court():
+    """次のショットの始まりがコートの後ろの線の外なら、見えている区間が短くてもつながない。奥行きがずれた当てはめで、前の飛行の
+    終わりという歯止めを外さない（実動画で 334 → 589 km/h になっていた）。コートの中から始まるスマッシュへはつなぎ、正解に近づく。"""
+    from smash_speed.config import load_config
+    from smash_speed.shot_fit import fit_shots
+
+    cfg = load_config()
+    cam = named_rally_camera("corner", cfg)
+    got = {}
+    for vx, vz, seed in ((-16.0, 14.0, 0), (-34.0, 20.0, 1)):
+        lift = _segment("lob", np.array([2.0, 0.5, 0.8]), np.array([vx, 0.5, vz]), 0.0, PHYS)
+        tr = simulate_until_ground(lift.p0, lift.v0, 0.0, PHYS, t_max=8.0, n_dense=2000)
+        k = int(np.flatnonzero((tr["vel"][:, 2] < 0) & (tr["pos"][:, 2] < 2.6))[0])
+        smash = _segment("smash", tr["pos"][k], np.array([68.0, -4.0, -9.0]), float(tr["t"][k]), PHYS)
+        det = observe_rally(SyntheticRally([lift, smash]), cam, 30.0, PHYS, np.random.default_rng(seed))
+        hide = (det.shot_index == 0) & (det.timestamp > 0.5)
+        det.loc[hide, ["x_px", "y_px"]] = np.nan
+        det.loc[hide, "visible"] = 0
+        got[vx] = [np.array([smash.p0[0], lift.speed0 * MPS_TO_KMH, smash.speed0 * MPS_TO_KMH])]
+        for sigma in (None, 0.5):
+            fits = fit_shots(det, [lift.t_hit, smash.t_hit], cam, PHYS, [lift.side, smash.side],
+                             FitOptions.from_config(cfg), link_end_sigma_m=sigma, workers=4)
+            got[vx].append(np.array([fits[1].fit.p0[0], fits[0].speed_kmh, fits[1].speed_kmh]))
+    true, off, on = got[-16.0]
+    assert (abs(on - true) < abs(off - true))[1:].all()     # 初速 57・276 → 73・253 km/h（正解 77・247）
+    true, off, on = got[-34.0]
+    assert true[0] < -LINK_MAX_DEPTH_M and off[0] < -LINK_MAX_DEPTH_M
+    assert on == pytest.approx(off)
+
+
+def test_a_flight_that_lands_is_not_linked_to_the_next_rally():
+    """ラリーの最後のネット（自分の側に落ちる）の次が、つぎのラリーのサーブのとき、見えている区間が短くても
+    サーブの打点へはつながない（つなぐと、落ちた所がネットの向こうへ引かれて終わり方が「イン」になっていた。check_rallies）。"""
+    from smash_speed.config import load_config
+    from smash_speed.shot_fit import fit_shots
+    from smash_speed.synth_rally import make_rally
+
+    cfg = load_config()
+    cam = named_rally_camera("corner", cfg)
+    net = _segment("net", np.array([-1.5, 0.3, 0.9]), np.array([1.5, 0.2, 3.5]), 0.0, PHYS)   # x −0.42 m に落ちる
+    first = make_rally(np.random.default_rng(2), PHYS, n_shots=2).segments[0]
+    serve = _segment("serve_short", first.p0, first.v0, 2.0, PHYS)
+    det = pd.concat([observe_rally(SyntheticRally([net]), cam, 120.0, PHYS, np.random.default_rng(0)),
+                     observe_rally(SyntheticRally([serve]), cam, 120.0, PHYS, np.random.default_rng(1))])
+    got = []
+    for sigma in (None, 0.5):
+        fits = fit_shots(det, [net.t_hit, serve.t_hit], cam, PHYS, [net.side, serve.side], FitOptions.from_config(cfg),
+                         link_end_sigma_m=sigma, workers=4)
+        got.append(fits[0].speed_kmh)
+    assert got[1] == pytest.approx(got[0])
 
 
 def test_receiver_feet_end_prior_on_the_corner_camera():

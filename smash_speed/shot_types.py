@@ -13,7 +13,8 @@
 1. ラリーの最初のショット：低い打点から上向きに打っていれば → サーブ（そうでなければ、球出し・見落としの後とみて 2 へ）
 2. 打点が高い（頭より上で打った）：下向きで速い → スマッシュ、浅く落ちる → ドロップ、上がって深く飛ぶ → クリア、
    上がらずに深く飛ぶ（平らな球）→ 4 へ
-3. 打点が低い〜中くらい：ネットの近くに落ちる → ネット、高く上がって深く飛ぶ → ロブ、それ以外（低い軌道）→ 4 へ
+3. 打点が低い〜中くらい：ネットの近くに落ちる → ネット、高く上がって深く飛ぶ → ロブ（打点が頭のすぐ下ならクリア）、
+   それ以外（低い軌道）→ 4 へ
 4. 平らな球：ネットの近くから、上げずに打ち、速すぎなければ → プッシュ、それ以外 → ドライブ
 
 ``classify_shots`` は並びも見る：前の打球から ``MIN_SERVE_PAUSE_S`` 空いていない「最初のショット」はサーブにせず（基礎打ちの球出し・
@@ -56,13 +57,30 @@ class RuleThresholds:
     """判定のしきい値。合成ラリー（``synth_rally.SHOT_PROFILES``）の範囲から決めた。"""
 
     overhead_z_m: float = 1.95        # これより高い打点は、頭より上で打ったショット（スマッシュ・クリア・ドロップ）
-    smash_speed_mps: float = 36.0     # 頭より上で、下向きでこれより速ければスマッシュ
+    # 頭より上で、下向きでこれより速ければスマッシュ（前は 36 m/s。あいまいな範囲の合成で、30〜36 m/s の遅いスマッシュが
+    # ドロップになっていた。既定の範囲のドロップは 32 m/s 以上が 1 本だけ。S53）
+    smash_speed_mps: float = 32.0
+    # clear_land_m より深く飛ぶ球は、これより速ければスマッシュ（ドロップと重ならない。水平に近い深いスマッシュがドライブになっていた。S53）
+    smash_deep_speed_mps: float = 30.0
     smash_max_elev_deg: float = 2.0   # スマッシュの打ち出し角の上限（ほぼ水平でも、奥からこの速さならスマッシュ）
     clear_land_m: float = 3.8         # 頭より上で、これより深く飛べばクリア（浅ければドロップ）
-    net_land_m: float = 1.75          # 頭より下で、これより浅く（ネットの近くに）落ちればネット
+    # 頭より下で、これより浅く（ネットの近くに）落ちればネット。ショートサービスラインの位置
+    # （前は 1.75 m。あいまいな範囲の合成で、ショートサービスラインの手前に落ちるネットがドライブになっていた。S49）
+    net_land_m: float = 1.98
     deep_land_m: float = 4.0          # 頭より下で、これより深く飛び、高く上がればロブ
-    lob_elev_deg: float = 28.0        # ロブの打ち出し角の下限（または lob_apex_m より高く上がる）
+    # ロブの打ち出し角の下限（または lob_apex_m より高く上がる）。前は 28°（S49 で 26°）。あいまいな範囲の合成で、
+    # 23〜26° で上げて深く落ちる低いロブがドライブになっていた。合成のドライブは 23° 以上が 0 本、実動画の仮のラベルは
+    # ロブ 3 本が直り、ドライブ 1 本（IMG_5287 56.5 秒、25.1°）がロブになる。22.5° では仮のラベルのドライブがさらに 2 本ロブになる（S55）
+    lob_elev_deg: float = 23.0
     lob_apex_m: float = 3.0
+    # ロブの打点の上限。これより高い打点（頭より上の手前）から高く深く上げる球はクリア（S50：あいまいな範囲の合成で、
+    # 打点 1.80〜1.94 m のクリアがロブになっていた。合成のロブの打点は 1.5 m まで、実動画の仮のラベルのロブは 1.67 m まで）
+    lob_max_z_m: float = 1.7
+    # 頭のすぐ下（low_drop_z_m〜overhead_z_m）から、プッシュを打つ位置（push_depth_m）より奥で、low_drop_elev_deg 以下で打ち、
+    # clear_land_m より浅く落ちる球はドロップ（S55：あいまいな範囲の合成で、打点 1.81〜1.94 m・ネットから 3.2〜6.3 m の
+    # ドロップがドライブ・ネットになっていた。ドライブは深く飛び、プッシュはネットの近くから打つ）
+    low_drop_z_m: float = 1.8
+    low_drop_elev_deg: float = 15.0
     # 平らな球（基礎打ちの練習の動画 4 本で、遅いドライブ・レシーブがプッシュに、高い打点の平らな球がクリアになっていた。2026-12-25）
     clear_elev_deg: float = 8.0       # 頭より上で深く飛ぶ球は、打ち出し角がこれ以上か、
     clear_rise_m: float = 0.4         # 打点からこれ以上高く上がればクリア（どちらでもなければ平らな球）
@@ -126,17 +144,21 @@ def classify_features(f: ShotFeatures, th: RuleThresholds | None = None) -> str:
         return "serve"
     land = f.land_depth_m if np.isfinite(f.land_depth_m) else 0.0
     if f.hit_z_m >= th.overhead_z_m:
-        if f.elevation_deg <= th.smash_max_elev_deg and f.speed_mps >= th.smash_speed_mps:
+        min_speed = th.smash_deep_speed_mps if land >= th.clear_land_m else th.smash_speed_mps
+        if f.elevation_deg <= th.smash_max_elev_deg and f.speed_mps >= min_speed:
             return "smash"
         if land < th.clear_land_m:
             return "drop"
         if f.elevation_deg >= th.clear_elev_deg or f.apex_z_m >= f.hit_z_m + th.clear_rise_m:
             return "clear"
         return _flat_type(f, th)
+    if (f.hit_z_m >= th.low_drop_z_m and f.hit_depth_m > th.push_depth_m
+            and f.elevation_deg <= th.low_drop_elev_deg and land < th.clear_land_m):
+        return "drop"
     if land < th.net_land_m:
         return "net"
     if land >= th.deep_land_m and (f.elevation_deg >= th.lob_elev_deg or f.apex_z_m >= th.lob_apex_m):
-        return "lob"
+        return "clear" if f.hit_z_m >= th.lob_max_z_m else "lob"
     return _flat_type(f, th)
 
 

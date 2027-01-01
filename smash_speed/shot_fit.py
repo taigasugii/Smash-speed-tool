@@ -47,7 +47,7 @@ from smash_speed.geometry import FlightPlane
 from smash_speed.physics import (MAX_FIT_SPEED_MPS, MPS_TO_KMH, FitOptions, FitResult, Observations, PhysicsParams, fit_trajectory,
                                  simulate, simulate_until_ground)
 from smash_speed.shots import Shot, side_of
-from smash_speed.speed_range import shot_ranges
+from smash_speed.speed_range import UNRELIABLE, shot_ranges
 
 # 平面の当たりをつける格子（ネットを横切る位置 [m] と、コートの x 軸からの向き [deg]）
 GRID_Y_M = (-2.0, 0.0, 2.0)
@@ -56,6 +56,19 @@ GRID_YAW_DEG = (-20.0, 0.0, 20.0)
 WIDE_YAW_DEG = (-45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0)
 # サーブの打点の高さの上限 [m]（競技規則。球出しも打点は低い）。ラリーの最初のショットの打点の目安にする（``fit_shots``）
 SERVE_MAX_HEIGHT_M = 1.15
+# 最初のショットの打点の候補の高さの下限の目安 [m]。上限と同じに、カメラからの線に沿って動かす（S60。
+# 横の合成カメラ 30 fps で、低すぎる打点（0.7 m 前後）をとったショートサーブが奥へずれて初速が 10〜50% 速く出ていた。
+# 0.55〜0.8 m で打つサーブを作っても、サーブの初速のずれは下がった）
+SERVE_MIN_HEIGHT_M = 0.8
+# 最初のショットの打点の候補をカメラからの線に沿って動かすときの、水平に動かす上限 [m]。これより動かすことになる
+# （線が水平に近い低いカメラ）ときは、上限は高さだけを変え、下限は使わない
+FIRST_RAY_MAX_M = 3.0
+# 次の打点へつなぐショット（``fit_shots`` の ``link_end_sigma_m``）でも、当てはめが次の打った時刻よりこれ以上前に
+# 床に着くなら、ラリーが終わったとみなしてつながない [s]
+LINK_LAND_MARGIN_S = 0.3
+# 次のショットの始まりがネットからこれより奥（コートの後ろの線の外）なら、つながない [m]。奥行きが深すぎる方へずれた当てはめで、
+# 前の飛行の終わりという歯止めを外すと、もっと奥・もっと速い解へ進む（IMG_4397 の 22 秒のスマッシュが 334 → 589 km/h になっていた）
+LINK_MAX_DEPTH_M = 6.7
 
 
 @dataclass
@@ -438,7 +451,8 @@ def _fits_image(f: FitResult, max_rms_px: float) -> bool:
 
 def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: float = 3.0,
                       feet: list[np.ndarray | None] | None = None, max_foot_m: float = 2.5,
-                      foot_height_m: float = 2.0, max_rms_px: float = np.inf) -> list[list[np.ndarray]]:
+                      foot_height_m: float = 2.0, max_rms_px: float = np.inf,
+                      weak_ends: set[int] | frozenset[int] = frozenset()) -> list[list[np.ndarray]]:
     """打点 i の候補（ショット i の始まりとショット i − 1 の終わりから。最初の候補が ``joint_hit_points`` の値）。
 
     ``feet``（ショットごとの打つ人の足元 [m]。なければ None）があれば、足元から水平に ``max_foot_m`` より離れた
@@ -450,6 +464,7 @@ def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: floa
     平均した 1 つ（画像上の曲がり方 = 奥行きの決まりやすさは時間の 2 乗に比例する）。
     画像上のずれが ``max_rms_px`` を超えた（＝当てはまっていない）ショットから出した候補は、ほかの候補があれば使わない。
     途中で切った飛行（``ShotFit.t_cut``）の終わりは、次の打点ではないので使わない。
+    ``weak_ends`` のショット（見えている区間が飛行の初めの一部だけ）の終わりは、次のショットの始まりがあれば使わない。
     最後の要素は、最後のショットの着地点（床の上）の 1 つ（なければ空）。
     """
     starts = []
@@ -463,7 +478,7 @@ def hit_point_options(fits: list[ShotFit], phys: PhysicsParams, max_jump_m: floa
         if starts[i] is not None:
             cands.append((starts[i], sf.duration ** 2, _fits_image(sf.fit, max_rms_px)))
         if (i > 0 and ends[i - 1] is not None and fits[i - 1].t_cut is None
-                and fits[i - 1].t_end >= sf.t_hit - 0.05):
+                and fits[i - 1].t_end >= sf.t_hit - 0.05 and not (i - 1 in weak_ends and cands)):
             cands.append((ends[i - 1], fits[i - 1].duration ** 2, _fits_image(fits[i - 1].fit, max_rms_px)))
         if any(c[2] for c in cands):
             cands = [c for c in cands if c[2]]
@@ -532,6 +547,28 @@ def serve_hit_point(a: np.ndarray, f: FitResult, side: str, depth_m: tuple[float
     var_prior = (depth_m[1] / abs(d[0])) ** 2
     lam = lam_prior * var_fit / (var_fit + var_prior)
     return a + lam * np.array([d[0], d[1], 0.0])
+
+
+def cap_height(a: np.ndarray, max_z_m: float, camera: Camera | None = None, max_move_m: float = 0.0,
+               min_z_m: float | None = None) -> np.ndarray:
+    """打点の候補 ``a`` [m] の高さを ``max_z_m`` まで（``min_z_m`` があればそれ以上）にする。
+
+    ``camera`` があれば、高さだけを変えずに、カメラから ``a`` を通る線に沿ってその高さまで動かす
+    （画像の上の打点の位置はよく決まっていて、外れるのは線の向きの奥行きなので）。水平に ``max_move_m`` より
+    動かすことになるとき（線が水平に近い低いカメラ）は、高さだけを変える。
+    """
+    a = np.asarray(a, float)
+    z = float(a[2])
+    target = max_z_m if z > max_z_m else min_z_m if min_z_m is not None and z < min_z_m else None
+    if target is None:
+        return a
+    if camera is not None:
+        d = a - np.asarray(camera.center, float)
+        if abs(d[2]) > 1e-9:
+            move = (target - z) / d[2] * d
+            if np.hypot(*move[:2]) <= max_move_m:
+                return a + move
+    return np.r_[a[:2], target] if z > max_z_m else a
 
 
 def choose_hit_points(fits: list[ShotFit], pts: list[list[np.ndarray]],
@@ -611,13 +648,21 @@ def crossing_time(prev: FitResult, nxt: FitResult, camera: Camera, phys: Physics
 
 
 def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, max_shift_s: float = 0.03,
-                     max_gap_px: float = 6.0, max_rms_px: float = np.inf) -> list[float]:
+                     max_gap_px: float = 6.0, max_rms_px: float = np.inf, gap_shift_s: float = 0.1,
+                     min_unseen_s: float = 0.2) -> list[float]:
     """打点の時刻を、前のショットと次のショットの軌道が画像上で交わる時刻に直す。
 
     初速は打点の時刻の速さなので、速いショットは時刻の数 ms のずれが大きく効く。
     交わる所が ``max_gap_px``（と当てはめのずれ）より離れていたら直さない。
     どちらかの当てはめのずれが ``max_rms_px``（失敗として捨てる境目）を超えていても直さない
     （別の物の検出が混ざった軌道に引きずられて、打った時刻が 20〜60 ms 動き、初速が大きく変わっていた。ROADMAP v2 の I2）。
+    打点がシャトルの見えない切れ目（前後の観測の間が ``min_unseen_s`` より長い。30 fps で 1〜2 コマ抜けただけの所は
+    足元からの時刻 ``foot_hit_times`` と押し合うので含めない）の中なら、切れ目の中で
+    ``gap_shift_s`` まで動かす（切れ目からの打球の時刻は、前後の 2 次式が近づく所なので数十 ms ずれる。
+    ±``max_shift_s`` では届く所で 2 つの軌道がまだ離れていて直さず、スマッシュが 143 → 133 km/h になっていた。S30）。
+    ただし ±``max_shift_s`` より遠くへは、交わる所の距離が ``max_gap_px`` 以内のときだけ動かす（当てはめのずれでは緩めない）。
+    見えない間に延ばした軌道は、当てはめが悪いほど遠くまで外れるので、離れたまま近づいただけの所
+    （実動画の 30 fps で 9〜18 px）へ動かすと、打った時刻が 50 ms ほど遅れていた。
     """
     out = [sf.t_hit for sf in fits]
     for i in range(1, len(fits)):
@@ -626,12 +671,21 @@ def refine_hit_times(fits: list[ShotFit], camera: Camera, phys: PhysicsParams, m
             continue
         if not (prev.fit.rms_px <= max_rms_px and sf.fit.rms_px <= max_rms_px):
             continue
-        lo, hi = sf.t_hit - max_shift_s, sf.t_hit + max_shift_s
+        shift = max_shift_s
+        if (prev.obs is not None and len(prev.obs.t) and sf.obs is not None and len(sf.obs.t)
+                and float(sf.obs.t[0]) - float(prev.obs.t[-1]) > max(min_unseen_s, 2 * max_shift_s)
+                and float(prev.obs.t[-1]) < sf.t_hit < float(sf.obs.t[0])):
+            shift = max(max_shift_s, gap_shift_s)
+        lo, hi = sf.t_hit - shift, sf.t_hit + shift
         if prev.obs is not None and len(prev.obs.t):
             lo = max(lo, float(prev.obs.t[-1]) - 0.02)
         if sf.obs is not None and len(sf.obs.t):
             hi = min(hi, float(sf.obs.t[0]) + 0.02)
         c = crossing_time(prev.fit, sf.fit, camera, phys, lo, hi)
+        if c is not None and abs(c[0] - sf.t_hit) > max_shift_s + 1e-9 and c[1] > max_gap_px:
+            # 遠くで本当に交わっているのではない。いつもの幅の中だけで見る
+            c = crossing_time(prev.fit, sf.fit, camera, phys, max(lo, sf.t_hit - max_shift_s),
+                              min(hi, sf.t_hit + max_shift_s))
         if c is not None and c[1] <= max(max_gap_px, 3 * (prev.fit.rms_px + sf.fit.rms_px)):
             out[i] = c[0]
     return out
@@ -932,6 +986,8 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
               clean_rms_frac: float = 0.25, redo_rms_frac: float = 0.5, redo_min_kmh: float = 15.0,
               net_reach_m: float = 1.0,
               receiver_sigma_m: float | None = None,
+              link_end_sigma_m: float | None = 0.5, link_end_max_cover: float = 0.5, link_start_sigma_m: float = 2.0,
+              first_ray_max_m: float | None = FIRST_RAY_MAX_M, first_min_height_m: float | None = SERVE_MIN_HEIGHT_M,
               joint: Any = None, backend: str = "cpu") -> list[ShotFit]:
     """打球の時刻 ``t_hits`` [s] で分けた飛行ごとに、軌道と初速を当てはめる。
 
@@ -967,8 +1023,13 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         first_max_height_m: 最初のショット（サーブ・球出し）の打点の高さの上限の目安 [m]（``SERVE_MAX_HEIGHT_M``）。
             打点の候補がこれより高ければこの高さにし、高さの不確かさを ``first_height_sigma_m`` まで狭くする
             （低いカメラでは、ロングサーブが打った直後に画面の上へ出て落ちてくる所しか見えず、打点の高さが決まらない。
-            ROADMAP v2 の J1）。None なら使わない
+            ROADMAP v2 の J1）。None なら使わない（``first_min_height_m`` も使わない）
         first_height_sigma_m: そのときの高さの不確かさ [m]
+        first_ray_max_m: 最初のショットの打点の候補の高さを直すとき、高さだけでなく、カメラからその候補を通る線に沿って
+            動かす（``cap_height``。横のカメラのショートサーブは、画像の上の打点はよく決まるが線の向きの奥行きが 1〜2 m
+            ずれ、初速が 15〜50% ずれていた。S60）。水平にこれ [m] より動かすことになるときは高さだけを変える。None なら高さだけ
+        first_min_height_m: 最初のショットの打点の候補の高さの下限の目安 [m]（``SERVE_MIN_HEIGHT_M``。線に沿って動かせる
+            ときだけ使う）
         net_sigma_m: 途中でネットに当たって落ちた飛行（``net_time``）で、当たった点を飛行の終わりの目安にするときの、水平の
             不確かさ [m]。打つ人の足元が分からないショットでは調べない
         clean_rms_frac: 画像の上のずれが ``max_rms_px`` のこの割合以下のショットは、ネットに当たったかを調べない。
@@ -980,6 +1041,11 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         receiver_sigma_m: 与えると、次のショットの打つ人の足元（``hitter_xy`` の次）を、このショットの飛行の終わり
             （次の打った時刻）の水平の位置の目安にする（不確かさ [m]。``FitOptions.end_prior``）。飛ぶ向きが奥行きに近い
             カメラ（角・低い所）では、打点の足元だけでは飛行の長さ（＝初速）が決まらない（ROADMAP v2 の J2）。None なら使わない
+        link_end_sigma_m: 見えている区間が飛行（打った時刻から次の打った時刻まで）の ``link_end_max_cover`` 以下の
+            ショットで、次のショットがよく当てはまっているとき、次の打点をこのショットの飛行の終わりの水平の位置の目安にする
+            （不確かさ [m]。``receiver_sigma_m`` の目安があればそちら）。None なら使わない（ROADMAP S47）
+        link_start_sigma_m: つなぐショットの打点の目安が、前のショットの終わりがなくこのショットの短い軌道だけから出ているとき、
+            つなぐ前の 1 回だけ、その水平の不確かさをこれまで広げる [m]（ほとんど動かない遅い解の打点に引き留めない）
         serve_depth_m: 最初のショットをサーブとみなすときの、打点のネットからの深さの目安（平均, 標準偏差）[m]。
             サーブは前の軌道がないので、角・後ろのカメラでは打点の奥行きが決まらず、初速が 15〜40% ずれる。
             最初の当てはめの打点を、飛行平面に沿ってこの目安と重みつきで平均する（``serve_hit_point``）。
@@ -1008,18 +1074,53 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
 
     span: dict[int, tuple[float, float]] = {}  # 検出の一部だけを使うショット → 使う範囲の時刻
     nets: dict[int, np.ndarray] = {}   # ネットに当たって落ちたショット → 当たった点
+    links: dict[int, tuple[float, np.ndarray, float]] = {}  # 次の打点を飛行の終わりの目安にするショット（``partial_flights``）
+    linked: set[int] = set()   # これまでの回で次の打点へつないだショット
+    loose: set[int] = set()    # この回で打点の目安を広げるショット（``prior_sigma``）
 
     def end_prior(i: int) -> tuple[float, np.ndarray, float] | None:
-        """ショット ``i`` の飛行の終わりの目安（ネットに当たった点か、次の打つ人の足元）。なければ None。"""
+        """ショット ``i`` の飛行の終わりの目安（ネットに当たった点か、次の打つ人の足元か、次の打点）。なければ None。"""
         if fits[i].t_cut is not None:
             return (fits[i].t_cut, nets[i][:2], net_sigma_m) if i in nets else None
         if receiver_sigma_m is None or i + 1 >= len(fits) or feet[i + 1] is None:
-            return None
+            return links.get(i)
         return fits[i].t_end, feet[i + 1], receiver_sigma_m
+
+    def partial_flights() -> set[int]:
+        """見えている区間が飛行の初めの一部だけで、次のショットがよく当てはまっているショット。
+
+        角・低いカメラで、打った直後にカメラの向きへ飛んで画面の上へ出るショット（ショートサーブなど）は、短い軌道だけでは
+        奥行き（＝初速）が決まらず、ほとんど動かない遅い解をとることがある。次のショットの始まりの打点の方が確かなので、
+        このショットの終わりは次の打点の候補に使わず（``hit_point_options`` の ``weak_ends``）、逆に次の打点へ届くように
+        当てはめる（``end_prior``・``link_end_sigma_m``）。
+        """
+        if link_end_sigma_m is None:
+            return set()
+        out = set()
+        for i, sf in enumerate(fits[:-1]):
+            nxt = fits[i + 1]
+            if (sf.t_cut is not None or sf.fit is None or nxt.fit is None or len(sf.obs.t) == 0
+                    or not nxt.fit.rms_px <= max_rms_px or nxt.n_obs < 2 * min_obs
+                    or abs(float(nxt.fit.p0[0])) > LINK_MAX_DEPTH_M):
+                continue
+            dur = sf.t_end - sf.t_hit
+            if dur <= 0 or (float(np.max(sf.obs.t)) - sf.t_hit) / dur > link_end_max_cover:
+                continue
+            # このショットの当てはめが、次の打った時刻よりはっきり前に床に着くなら、ラリーが終わった
+            # （ネットにかかって落ちた・次はつぎのラリーのサーブ）とみなし、つながない
+            st = _state_at(sf.fit, sf.t_end - LINK_LAND_MARGIN_S, phys)
+            if st is not None and st[0][2] < 0:
+                continue
+            out.add(i)
+        return out
 
     def prior_sigma(i: int, on_foot: bool) -> tuple[float, float]:
         """ショット ``i`` の打点の目安の不確かさ（水平, 高さ）[m]。最初のショットは、高さの上限の目安があれば高さを狭くする。"""
         sh, sz = hitter_sigma_m if on_foot else hit_sigma_m
+        if i in loose and not on_foot and (i == 0 or fits[i - 1].fit is None):
+            # 打点の目安がこのショットの短い軌道の当てはめだけから出ている（前のショットの終わりがない）ので、
+            # 奥行きの決まらない遅い解の打点に引き留めない
+            sh = max(sh, link_start_sigma_m)
         if i == 0 and first_max_height_m is not None:
             sz = min(sz, first_height_sigma_m)
         return sh, sz
@@ -1117,13 +1218,19 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
             moved, times = new != times, new
         if refine_times or moved or any(t is not None for t in t_audio):
             split(times)
+        weak = partial_flights()
         pts = hit_point_options(fits, phys, feet=feet if any(f is not None for f in feet) else None,
-                                max_foot_m=max_hitter_gap_m, max_rms_px=max_rms_px)
+                                max_foot_m=max_hitter_gap_m, max_rms_px=max_rms_px, weak_ends=weak)
         if serve_depth_m is not None and _ == 0 and fits and fits[0].fit is not None and feet[0] is None:
             # 1 回目だけ（2 回目からは、目安に寄せた打点を事前分布にして当てはめ直した始まりなので、重ねて寄せない）
             pts[0] = [serve_hit_point(a, fits[0].fit, fits[0].side, serve_depth_m) for a in pts[0]]
         if first_max_height_m is not None and pts:
-            pts[0] = [np.r_[a[:2], min(float(a[2]), first_max_height_m)] for a in pts[0]]
+            pts[0] = [cap_height(a, first_max_height_m, None if first_ray_max_m is None or
+                                 (feet[0] is not None and np.hypot(*(a[:2] - feet[0])) < 1e-9) else camera,
+                                 first_ray_max_m or 0.0, first_min_height_m) for a in pts[0]]
+        links = {i: (fits[i].t_end, pts[i + 1][0][:2], link_end_sigma_m) for i in weak if len(pts[i + 1]) == 1}
+        # 打点の目安を広げるのは、次の打点へつなぐ前の当てはめから出した打点のときだけ（つないだ後の打点は確かになっている）
+        loose, linked = set(links) - linked, linked | set(links)
         jobs, args = [], []
         for i, sf in enumerate(fits):
             if sf.fit is None or sf.n_obs < (min_obs if sf.t_cut is None else 3):
@@ -1169,6 +1276,7 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
             sf.fit, sf.hit_point = f, pts[i][k[1]]
 
     # 最後に、平面を決めたまま信頼区間つきで当てはめ直す
+    loose = set()
     jobs, args = [], []
     for i, sf in enumerate(fits):
         if (sf.fit is None or sf.fit.plane is None or opts.ci_method == "none"
@@ -1190,6 +1298,12 @@ def fit_shots(det: pd.DataFrame, t_hits: list[float], camera: Camera, phys: Phys
         sf = fits[i]
         if sf.fit is not None and np.hypot(*(sf.fit.p0[:2] - feet[i])) > net_reach_m:
             sf.fit, sf.message = None, "ネットに当たったショットの初速を決められませんでした"
+    if opts.ci_method != "none":
+        # 範囲つきで当てはめ直さなかった（コマが少ない・ずれが大きい）・直せなかったものは、範囲の出ない当てはめにする。
+        # 空のままだと、一覧で打球の見つけ方の確かさが初速の確かさになる
+        for sf in fits:
+            if sf.fit is not None and sf.fit.ci_method in (None, "none"):
+                sf.fit.ci_method = UNRELIABLE
     if joint is not None:
         from smash_speed.rally_fit import fit_rallies
 

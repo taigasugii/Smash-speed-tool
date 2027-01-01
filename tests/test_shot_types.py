@@ -81,6 +81,64 @@ def test_flat_shots_are_drive_or_push():
     assert classify_features(ShotFeatures(28.0, 20.0, 2.1, 5.5, 5.0, 4.5, 5.6)) == "clear"
 
 
+def test_low_lobs_and_nets_before_the_short_service_line():
+    """26° から上げて深く飛ぶ低いロブはロブ、ショートサービスライン（1.98 m）の手前に落ちる球はネット（S49）。"""
+    assert classify_features(ShotFeatures(18.1, 27.0, 1.23, 1.17, 2.64, 1.64, 6.14)) == "lob"
+    assert classify_features(ShotFeatures(29.6, 26.3, 0.69, 2.72, 2.81, 1.9, 6.86)) == "lob"
+    # 実動画の仮のラベルのドライブ（22.7° で上げて、4 m あまりに落ちる）はドライブのまま
+    assert classify_features(ShotFeatures(26.7, 22.7, 0.56, 4.74, 2.15, 1.8, 4.21)) == "drive"
+    # 仮のラベルでドライブの 25.1° の球（IMG_5287 56.5 秒）は、S55 で 23° からロブにしたのでロブになる
+    # （同じ範囲の仮のラベルのロブ 3 本が直るのと引きかえ）
+    assert classify_features(ShotFeatures(21.5, 25.1, 0.91, 3.73, 2.42, 1.9, 4.14)) == "lob"
+    assert classify_features(ShotFeatures(7.5, 26.4, 1.35, 1.99, 1.78, 1.66, 1.88)) == "net"
+    assert classify_features(ShotFeatures(9.9, 51.2, 0.78, 2.17, 2.44, 2.31, 1.79)) == "net"
+    # ショートサービスラインを越えて落ちる平らな球はプッシュのまま
+    assert classify_features(ShotFeatures(12.0, 5.0, 1.6, 1.5, 1.7, 1.6, 2.1)) == "push"
+
+
+def test_high_lifts_from_just_below_the_head_are_clears():
+    """頭のすぐ下（1.7〜1.95 m）から高く深く上げる球はクリア、それより低い打点ならロブのまま（S50）。"""
+    # あいまいな範囲の合成でロブになっていたクリア（打点 1.80〜1.94 m）
+    assert classify_features(ShotFeatures(37.1, 34.1, 1.87, 4.99, 5.37, 4.33, 5.74)) == "clear"
+    assert classify_features(ShotFeatures(36.9, 16.1, 1.82, 4.70, 3.11, 2.72, 6.06)) == "clear"
+    # 実動画の仮のラベルのロブ（打点 1.55 m）・合成のロブ（打点 1.5 m 以下）はロブのまま
+    assert classify_features(ShotFeatures(33.9, 39.8, 1.55, 4.0, 5.50, 4.5, 7.31)) == "lob"
+    assert classify_features(ShotFeatures(18.1, 27.0, 1.23, 1.17, 2.64, 1.64, 6.14)) == "lob"
+    # 同じ打点でも、浅く落ちる・上がらない球はクリアにしない
+    assert classify_features(ShotFeatures(26.7, 22.7, 1.85, 4.74, 2.65, 1.8, 3.2)) != "clear"
+
+
+def test_low_lobs_from_23_deg_and_drops_from_just_below_the_head():
+    """23° 以上で上げて深く落ちる低い打点の球はロブ、頭のすぐ下から浅く落とす球はドロップ（S55）。"""
+    # あいまいな範囲の合成でドライブになっていたロブ（23.8°・25.2°）
+    assert classify_features(ShotFeatures(15.42, 23.76, 1.37, 1.72, 2.35, 1.85, 4.86)) == "lob"
+    assert classify_features(ShotFeatures(15.70, 25.18, 1.42, 0.95, 2.51, 1.71, 5.83)) == "lob"
+    # 合成のドライブ（22° 未満）はドライブのまま
+    assert classify_features(ShotFeatures(20.25, 20.87, 0.89, 2.58, 1.98, 1.56, 5.08)) == "drive"
+    # あいまいな範囲の合成でドライブ・ネットになっていたドロップ（打点 1.82〜1.94 m、ネットから 3.6〜6.3 m）
+    assert classify_features(ShotFeatures(34.84, 6.70, 1.82, 6.32, 2.11, 1.96, 3.47)) == "drop"
+    assert classify_features(ShotFeatures(14.71, 14.21, 1.82, 3.62, 2.19, 1.95, 2.29)) == "drop"
+    assert classify_features(ShotFeatures(10.0, 5.0, 1.90, 4.0, 1.95, 1.7, 1.2)) == "drop"
+    # ネットの近く（3.1 m 以内）から打つ高い打点の球（プッシュ）・深く飛ぶ球・低い打点の短い球はドロップにしない
+    assert classify_features(ShotFeatures(15.0, 0.0, 1.9, 1.5, 1.9, 1.7, 3.0)) == "push"
+    assert classify_features(ShotFeatures(15.0, 0.0, 1.9, 2.9, 1.9, 1.7, 3.0)) == "push"
+    assert classify_features(ShotFeatures(30.0, 5.0, 1.85, 4.0, 2.1, 1.9, 5.0)) == "drive"
+    assert classify_features(ShotFeatures(8.0, 30.0, 1.2, 3.5, 2.0, 1.8, 1.0)) == "net"
+
+
+def test_slow_smashes_from_32_or_deep_from_30_mps():
+    """頭より上から下向きに 32 m/s 以上はスマッシュ、3.8 m より深く飛ぶ球は 30 m/s からスマッシュ（S53）。"""
+    # あいまいな範囲の合成でドロップになっていた遅いスマッシュ（33 m/s・着地 2.9 m）
+    assert classify_features(ShotFeatures(33.33, -5.87, 2.84, 5.76, 2.84, 1.75, 2.91)) == "smash"
+    # 実動画の仮のラベルのスマッシュ（ほぼ水平・34 m/s で深く飛ぶ）で、前はドライブになっていたもの
+    assert classify_features(ShotFeatures(33.76, 1.9, 2.20, 4.37, 2.25, 2.0, 4.97)) == "smash"
+    # 深く飛ぶ 31 m/s はスマッシュ、浅く落ちる 31 m/s はドロップのまま
+    assert classify_features(ShotFeatures(31.0, -4.0, 2.6, 5.0, 2.6, 1.8, 4.2)) == "smash"
+    assert classify_features(ShotFeatures(31.0, -4.0, 2.6, 5.0, 2.6, 1.8, 2.4)) == "drop"
+    # 深く飛ぶ球でも 28 m/s はスマッシュにしない
+    assert classify_features(ShotFeatures(28.0, -1.0, 2.4, 5.0, 2.4, 1.9, 4.5)) != "smash"
+
+
 def test_drill_feeds_are_not_serves_and_impossible_flights_stay_unknown():
     """前の打球からすぐ始まったラリーの最初はサーブにしない。相手が打ち返したのにネットを越えない軌道は unknown。"""
     v = np.array([15.0, 0.0, 15.0]) * 1.4

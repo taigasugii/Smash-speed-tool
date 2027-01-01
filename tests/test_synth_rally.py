@@ -135,6 +135,33 @@ def test_render_rally_video_with_a_click_per_hit(tmp_path):
         assert t == pytest.approx(s.t_hit_s + delay, abs=0.002)
 
 
+def test_render_rally_video_subpixel_follows_the_true_position(tmp_path):
+    """``subpixel`` では点を画素より細かい位置に描く（速いコマの動画のゆっくりした所でも、コマごとに動いて見える。S25）。"""
+    cfg = load_config()
+    cam = rally_camera(cfg)
+    rally = make_rally(np.random.default_rng(4), PHYS, n_shots=2)
+    errs = {}
+    for sub in (False, True):
+        path = tmp_path / f"r{int(sub)}.mp4"
+        truth = render_rally_video(rally, cam, cfg, PHYS, path, fps=60.0, pre_s=0.1, post_s=0.1, subpixel=sub)
+        cap = cv2.VideoCapture(str(path))
+        err = []
+        for k in range(len(truth)):
+            ok, img = cap.read()
+            assert ok
+            x, y = truth["x_px"][k], truth["y_px"][k]
+            if truth["visible"][k] != 1 or not (20 < x < cam.width - 20 and 20 < y < cam.height - 20):
+                continue
+            x0, y0 = int(x) - 8, int(y) - 8
+            w = 255.0 - cv2.cvtColor(img[y0:y0 + 17, x0:x0 + 17], cv2.COLOR_BGR2GRAY).astype(float)
+            w[w < 60] = 0   # コートの線（薄い灰色）を除く
+            ys, xs = np.mgrid[y0:y0 + 17, x0:x0 + 17]
+            err.append(np.hypot((w * xs).sum() / w.sum() - x, (w * ys).sum() / w.sum() - y))
+        cap.release()
+        errs[sub] = float(np.median(err))
+    assert errs[True] < 0.15 < errs[False]
+
+
 def test_cli_writes_video_truth_and_calibration(tmp_path):
     """コマンドは、動画・正解と一緒に、そのまま解析に渡せるキャリブレーションも書く。"""
     from smash_speed.calibration.io import load_calibration

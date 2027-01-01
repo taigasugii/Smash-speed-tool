@@ -1,6 +1,7 @@
 """動画 1 本のショットの一覧（検出 → 打球 → 軌道と初速 → 種類）のテスト。"""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ from smash_speed.shot_list import (DETECTIONS_FILE, SHOT_LIST_FILE, ShotListOpti
                                    analyze_video, court_depth_range, main, one_per_frame, rally_groups,
                                    select_tracks, shuttle_tracks, summarize, track_table)
 from smash_speed.shots import RALLIES_FILE, SHOTS_FILE, Shot, read_rallies, read_shots
-from smash_speed.synth_rally import make_rally, observe_rally, rally_camera, render_rally_video
+from smash_speed.synth_rally import corner_rally_camera, make_rally, observe_rally, rally_camera, render_rally_video
 
 CFG = load_config()
 PHYS = PhysicsParams.from_config(CFG)
@@ -93,6 +94,310 @@ def test_rallies_in_parallel_give_the_same_shots():
     assert [(s.t_hit_s, s.shot_type, s.speed_kmh, s.hit_x_m) for s in two] == \
         [(s.t_hit_s, s.shot_type, s.speed_kmh, s.hit_x_m) for s in one]
     assert sum("ラリー" in m for m in msgs) == 2 and any("済み 2/2" in m for m in msgs)
+
+
+def test_hidden_smash_toward_a_corner_camera_is_added_from_its_click():
+    """角のカメラで奥からカメラへ向かうスマッシュは、前のロブの落ちる軌道と画面の上で同じ向きに動き、軌道から見つからない。
+    打球にしなかった打球音（``hidden``）で 2 本に分けると、ずれが減って速さが跳ね上がるので足す。ロブの途中の音は足さない（S33）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(4), PHYS, n_shots=10)
+    seg = rally.segments
+    assert seg[6].shot_type == "lob" and seg[7].shot_type == "smash"
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=1.5, dropout=0.0)
+    det = det[det.timestamp >= seg[6].t_hit - 0.3].reset_index(drop=True)
+    hits = [Hit(s.t_hit, s.side, "audio+track") for k, s in enumerate(seg) if k >= 6 and k != 7]
+    # 強い方（先に確かめる）はロブの途中の音、弱い方がスマッシュの音
+    hidden = [Hit(seg[6].t_hit + 1.0, method="audio", audio_strength=80.0, t_audio=seg[6].t_hit + 1.04),
+              Hit(seg[7].t_hit, method="audio", audio_strength=50.0, t_audio=seg[7].t_hit + 0.04)]
+    msgs: list[str] = []
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, hidden=hidden, workers=4)
+    assert len(hits) == 4 and hits[1].t == seg[7].t_hit and hits[1].side == "o"
+    truth = rally.to_shots(0.0, phys=PHYS)[6:]
+    found = _match(shots, truth)
+    assert all(f is not None for f in found) and len(shots) == 4
+    assert found[1].side == "o" and abs(found[1].speed_kmh / truth[1].speed_kmh - 1) < 0.15
+    assert abs(found[0].speed_kmh / truth[0].speed_kmh - 1) < 0.03     # 前のロブも 2 本をまたがなくなる
+    assert any("打球を 1 本足しました" in m for m in msgs)
+
+
+def test_unseen_shot_speed_is_bridged_from_its_neighbours():
+    """打った後のシャトルが 1 コマも見えないショットは、前のショットの飛行を延ばした打点から次の打点までをつないで初速を推定する。
+    確かさは低く（平均・最高に入れない）、打球の見つけすぎ・打った側と合わない打点・ありえない速さには入れない（S38）。"""
+    cam = corner_rally_camera()
+    truth = make_rally(np.random.default_rng(6), PHYS, n_shots=10).to_shots(0.0, phys=PHYS)
+    assert truth[6].shot_type == "push"
+
+    def unseen(i: int, **kw) -> Shot:
+        return Shot(truth[i].t_hit_s, truth[i].side, note="audio", **kw)
+
+    def hit(s: Shot, ta: float | None = None) -> Hit:
+        return Hit(s.t_hit_s, s.side, "audio", t_audio=ta)
+
+    # 打球音の時刻から、打点からマイクまでの音の遅れを引いて打った時刻にする
+    ta = truth[6].t_hit_s + float(np.linalg.norm(cam.center - truth[6].hit_point)) / 343.0
+    shots = [truth[5], Shot(ta - 0.02, "h", note="audio"), truth[7]]
+    assert shot_list.bridge_unseen(shots, [hit(s) for s in shots[:1]] + [hit(shots[1], ta), hit(shots[2])],
+                                   cam, PHYS) == [1]
+    s = shots[1]
+    assert abs(s.speed_kmh / truth[6].speed_kmh - 1) < 0.02 and abs(s.t_hit_s - truth[6].t_hit_s) < 0.002
+    assert np.linalg.norm(s.hit_point - truth[6].hit_point) < 0.05 and s.confidence < 0.25
+    assert "前後のショットから推定" in s.note and s.v0 is not None and s.land_x_m is not None
+    # 打球音がなければ、見つけた時刻のまま
+    shots = [truth[5], unseen(6), truth[7]]
+    assert shot_list.bridge_unseen(shots, [hit(s) for s in shots], cam, PHYS) == [1]
+    assert abs(shots[1].speed_kmh / truth[6].speed_kmh - 1) < 0.02
+
+    # 見つけすぎ：前の飛行がそのまま次の打点に着く所の打球には入れない
+    mid = 0.5 * (truth[5].t_hit_s + truth[6].t_hit_s)
+    shots = [truth[5], Shot(mid, "h"), truth[6]]
+    assert shot_list.bridge_unseen(shots, [hit(s) for s in shots], cam, PHYS) == []
+    assert shots[1].speed_kmh is None
+    # 打点が打った側と合わない・前後に初速がない・次の打点がネットの同じ側・ありえない速さには入れない
+    assert truth[8].side == truth[6].side
+    for shots, kw in (([truth[5], unseen(6, ), truth[7]], {"side": "o"}),
+                      ([Shot(truth[5].t_hit_s, "o"), unseen(6), truth[7]], {}),
+                      ([truth[5], unseen(6), truth[8]], {}),
+                      ([truth[5], unseen(6), truth[7]], {"n_obs": [20, 7, 20]}),     # 見えていて当てはめが合わなかった
+                      ([truth[5], unseen(6), replace(truth[7], hit_y_m=5.0)], {}),   # 次の打点がコートの外
+                      ([truth[5], unseen(6), truth[7]], {"max_kmh": 40.0})):
+        shots[1].side = kw.pop("side", shots[1].side)
+        assert shot_list.bridge_unseen(shots, [hit(s) for s in shots], cam, PHYS, **kw) == []
+        assert shots[1].speed_kmh is None
+
+
+def test_hidden_push_gets_a_bridged_speed_in_the_shot_list():
+    """角のカメラへまっすぐ飛ぶプッシュの検出を消しても、ショットの一覧に前後から推定した初速が出る（S38）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(6), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    det = det[(det.timestamp < seg[6].t_hit) | (det.timestamp > seg[7].t_hit)].reset_index(drop=True)
+    hits = [Hit(s.t_hit, s.side, "audio+track" if k != 6 else "audio",
+                t_audio=s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0) for k, s in enumerate(seg)]
+    msgs: list[str] = []
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, workers=4)
+    truth = rally.to_shots(0.0, phys=PHYS)
+    push = _match(shots, truth)[6]
+    assert push is not None and push.speed_kmh is not None and "前後のショットから推定" in push.note
+    assert abs(push.speed_kmh / truth[6].speed_kmh - 1) < 0.1 and push.shot_type == "push"
+    assert sum("前後のショットから推定" in s.note for s in shots) == 1
+    assert any("前後のショットから推定しました" in m for m in msgs)
+    without = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, bridge=False, workers=4)
+    assert _match(without, truth)[6].speed_kmh is None
+
+
+def test_quiet_break_inside_one_flight_is_merged_back():
+    """音のある動画で、打球音のない向きの変化（``track``）だけで決めた打球が 1 本の飛行の途中にあれば、前後を 1 本で当てはめ直して
+    ずれが増えないので外し、そのショットの初速を戻す。本当の打球は、1 本では合わないので外さない（S39）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(0), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    truth = rally.to_shots(0.0, phys=PHYS)
+    k = max(range(1, len(seg) - 1), key=lambda i: seg[i + 1].t_hit - seg[i].t_hit)   # いちばん長い飛行の途中に置く
+    t_mid = 0.5 * (seg[k].t_hit + seg[k + 1].t_hit)
+
+    def hits_with(quiet: list[int]) -> list[Hit]:
+        hs = [Hit(s.t_hit, s.side, "track" if i in quiet else "audio+track", audio_strength=0.0 if i in quiet else 40.0,
+                  t_audio=None if i in quiet else s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0)
+              for i, s in enumerate(seg)]
+        return sorted(hs + [Hit(t_mid, "o" if seg[k].side == "h" else "h", "track", score=1.5)], key=lambda h: h.t)
+
+    msgs: list[str] = []
+    hits = hits_with([])
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, merge_quiet=True, workers=4)
+    assert len(hits) == len(seg) and all(abs(h.t - t_mid) > 0.05 for h in hits)
+    assert len(shots) == len(seg) and any("打球を 1 本外しました" in m for m in msgs)
+    found = _match(shots, truth)[k]
+    assert found is not None and abs(found.speed_kmh / truth[k].speed_kmh - 1) < 0.05
+    # 外さなければ、正解にない打球が 1 本残る（前の形）
+    before = analyze_hits(det, hits_with([]), cam, PHYS, CFG, ci=False, progress=lambda m: None, workers=4)
+    assert len(before) == len(seg) + 1
+    # 本当の打球が音のない向きの変化だけでも、外さない
+    hits = hits_with([k])
+    analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, workers=4)
+    assert any(abs(h.t - seg[k].t_hit) < 0.05 for h in hits)
+
+
+def test_bounce_after_the_last_landing_is_not_a_hit():
+    """ラリーの最後に床に落ちて小さく跳ねたシャトルの向きの変化（打球音なし）は、後のショットがほとんど速さを持たないので、
+    打球から外す。音のある打球は、遅くても外さない（S58）。"""
+    from smash_speed.synth_rally import bounce_positions, observe_session
+
+    rally = make_rally(np.random.default_rng(3), PHYS, n_shots=4, t_start=0.5)
+    last = rally.segments[-1]
+    assert not last.intercepted
+    det = observe_session([rally], CAM, 30.0, PHYS, np.random.default_rng(0), noise_px=0.5, dropout=0.0, bounce=0.3)
+    hop = bounce_positions(last, det.timestamp.to_numpy(float), PHYS, 0.3)
+    seen = np.isfinite(hop).all(axis=1)
+    assert seen.sum() >= 5 and (det.visible.to_numpy()[seen] == 1).all() and (hop[seen, 2] >= 0).all()
+    onsets = [(s.t_hit + float(np.linalg.norm(CAM.center - s.p0)) / 343.0, 30.0) for s in rally.segments]
+    found = find_hits(det, 30.0, onsets, camera=CAM)
+    t_bounce = last.t_land
+    assert any(abs(h.t - t_bounce) < 0.1 and h.method == "track" for h in found)   # 跳ねた所が打球になる（前の形）
+
+    before = analyze_hits(det.copy(), list(found), CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True,
+                          workers=4)
+    assert len(before) == len(rally.segments) + 1
+    msgs: list[str] = []
+    hits = list(found)
+    d = det.copy()
+    shots = analyze_hits(d, hits, CAM, PHYS, CFG, ci=False, progress=msgs.append, merge_quiet=True, drop_landing=True,
+                         workers=4)
+    assert not any(abs(h.t - t_bounce) < 0.1 for h in hits)
+    assert not any(abs(s.t_hit_s - t_bounce) < 0.1 for s in shots)
+    assert any("床に落ちて跳ねた所" in m for m in msgs)
+    assert len(shots) == len(rally.segments)
+    # 跳ねた後の点は見えなかったことにする
+    after = seen & (det.timestamp.to_numpy(float) > t_bounce + 0.05)
+    assert after.any() and (d.visible.to_numpy()[after] == 0).all()
+    # 同じ所でも打球音があれば外さない
+    loud = [replace(h, audio_strength=40.0) if abs(h.t - t_bounce) < 0.1 else h for h in found]
+    analyze_hits(det.copy(), loud, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True,
+                 drop_landing=True, workers=4)
+    assert any(abs(h.t - t_bounce) < 0.1 for h in loud)
+
+
+def test_joint_fit_with_one_long_flight_reports_the_terminal_velocity(monkeypatch):
+    """終端速度を求められたショットが 1 本だけで不確かさが出なくても、つないだ当てはめの途中で止まらない。"""
+    from smash_speed.rally_fit import JointOptions, VtEstimate, combine_vt
+
+    vt = combine_vt([VtEstimate(6.6, 0.1)], PHYS.terminal_velocity)[1]
+    assert vt["value_mps"] == 6.6 and vt["sigma_mps"] is None and not vt["used"]
+    real = shot_list.fit_rallies
+    monkeypatch.setattr(shot_list, "fit_rallies", lambda *a, **kw: (real(*a, **kw)[0], vt))
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    msgs: list[str] = []
+    shots = analyze_hits(det, [Hit(s.t_hit, s.side) for s in rally.segments], CAM, PHYS, CFG, ci=False,
+                         progress=msgs.append, joint=JointOptions(estimate_vt=False))
+    assert len(shots) == 3 and any("終端速度：6.60 m/s" in m for m in msgs)
+
+
+def test_removing_a_quiet_break_keeps_the_rally_together(monkeypatch):
+    """音のない向きの変化を外して、前後の打球の間が ``rally_gap_s`` より空いても、ラリーは割れず最後まで解析できる
+    （前は、当てはめ済みのラリーの番号とずれて KeyError で止まった）。"""
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    t_mid = 0.5 * (seg[1].t_hit + seg[2].t_hit)
+    gap = 0.9 * (seg[2].t_hit - seg[1].t_hit)      # 間の打球があるうちは 1 つのラリー、外すと間が空く
+    if seg[1].t_hit - seg[0].t_hit > gap:
+        seg = seg[1:]
+    hits = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg]
+                  + [Hit(t_mid, "o", "track", score=1.5)], key=lambda h: h.t)
+    k = next(i for i, h in enumerate(hits) if h.t == t_mid)
+    assert len(shot_list.rally_groups(hits, gap)) == 1
+    monkeypatch.setattr(shot_list, "_quiet_breaks", lambda *a, **kw: [(0, k, None)])
+    shots = analyze_hits(det, hits, CAM, PHYS, CFG, gap, ci=False, progress=lambda m: None, merge_quiet=True)
+    assert len(hits) == len(shots) == len(seg) and all(s.speed_kmh is not None for s in shots)
+
+
+def test_checks_after_the_fit_use_the_same_backend(monkeypatch):
+    """当てはめの後の確かめ（``hidden``・``merge_quiet``）も、指定した計算の仕方で当てはめる（前は 1 つずつ解く "cpu" に
+    決まっていて、IMG_5109 の一覧の当てはめが 10 → 85 秒以上になっていた）。"""
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    t_mid = 0.5 * (seg[1].t_hit + seg[2].t_hit)
+    used: list[str] = []
+    real = shot_list.fit_shots
+
+    def spy(*a, **kw):
+        used.append(kw.get("backend", "cpu"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(shot_list, "fit_shots", spy)
+    hits = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg]
+                  + [Hit(t_mid, seg[1].side, "track", score=1.5)], key=lambda h: h.t)
+    analyze_hits(det, hits, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")
+    assert len(hits) == len(seg)                      # 確かめて外し、当てはめ直した
+    assert len(used) >= 3 and set(used) == {"batch"}
+
+
+def test_checks_after_the_fit_are_batched_without_changing_the_result(monkeypatch):
+    """当てはめの後の確かめを何か所もまとめて解いても、ラリーの当てはめ直しで前の答えを使い回しても、一覧は
+    1 か所ずつ全部解いたときと 1 ビットも違わず、解く当てはめの数は減る。"""
+    from contextlib import contextmanager
+
+    from smash_speed import fit_batch
+
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=6, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    quiet = [Hit(0.5 * (a.t_hit + b.t_hit), a.side, "track", score=1.5) for a, b in zip(seg[:-1], seg[1:])][::2]
+    first = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg] + quiet, key=lambda h: h.t)
+    solved: list[int] = []
+    real = fit_batch._solve_jobs
+    monkeypatch.setattr(fit_batch, "_solve_jobs", lambda js: solved.append(len(js)) or real(js))
+
+    def run() -> tuple[list, int, int]:
+        solved.clear()
+        hits = [replace(h) for h in first]
+        shots = analyze_hits(det, hits, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True,
+                             fit_backend="batch", workers=1)
+        assert len(hits) < len(first)                 # 外した打球があり、ラリーを当てはめ直した
+        return [repr(s) for s in shots], sum(solved), len(solved)
+
+    new, n_new, calls_new = run()
+
+    @contextmanager
+    def no_memo(known=None):
+        yield {}
+
+    monkeypatch.setattr(shot_list, "fit_memo", no_memo)
+    monkeypatch.setattr(shot_list, "_recheck_fits", lambda calls, backend: lambda i: shot_list.fit_shots(**calls[i]))
+    old, n_old, calls_old = run()
+    assert new == old
+    assert n_new < n_old and calls_new < calls_old
+
+
+def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
+    """打球音のすぐ後の音のない向きの変化を打球にして、サーブに 5 コマ未満しか残らず当てはめられなかったときも、前後を 1 本で
+    当てはめ直して外し、サーブの初速と打った側を戻す（合成の角 30 fps 乱数 0 の形。S40）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng(0), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng(1), noise_px=0.5, dropout=0.0)
+    truth = rally.to_shots(0.0, phys=PHYS)
+    t_quiet = seg[0].t_hit + 0.11
+    other = "o" if seg[0].side == "h" else "h"
+
+    def hits_with() -> list[Hit]:
+        # 1 本多く数えたので、サーブの側が反対になっている
+        hs = [Hit(s.t_hit, other if i == 0 else s.side, "audio+track", audio_strength=40.0,
+                  t_audio=s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0) for i, s in enumerate(seg)]
+        return sorted(hs + [Hit(t_quiet, seg[0].side, "track", score=1.5)], key=lambda h: h.t)
+
+    before = analyze_hits(det, hits_with(), cam, PHYS, CFG, ci=False, progress=lambda m: None, workers=4)
+    assert len(before) == len(seg) + 1 and before[0].speed_kmh is None   # サーブの飛行が後の打球に取られている
+    msgs: list[str] = []
+    hits = hits_with()
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=msgs.append, merge_quiet=True, workers=4)
+    assert len(hits) == len(seg) and all(abs(h.t - t_quiet) > 0.05 for h in hits)
+    assert hits[0].side == seg[0].side
+    serve = _match(shots, truth)[0]
+    assert serve is not None and serve.side == seg[0].side
+    assert abs(serve.speed_kmh / truth[0].speed_kmh - 1) < 0.05
+
+
+def test_sides_are_decided_again_after_removing_a_quiet_break():
+    """音のない向きの変化を 1 本多く数えたために交互からずれた打った側を、外した後に残った打球だけで決め直す
+    （前は、外した打球の前の側が反対のまま残っていた）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng([1, 3]), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng([1, 4]), noise_px=1.0, dropout=0.05)
+    onsets = [(s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0, 40.0) for s in seg]
+    hits = find_hits(det, 30.0, onsets, camera=cam)
+    first = list(hits)
+    assert len(hits) == len(seg) + 1
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")
+    assert len(hits) == len(seg)
+    wrong = [h for h in first if min(abs(h.t - s.t_hit) for s in seg if s.side == h.side) > 0.1]
+    assert len(wrong) >= 3                                       # 外す前の側のままなら、ずれている（余分な 1 本と、本物の 2 本）
+    truth = [s.side for s in seg]
+    assert [h.side for h in hits] == truth and [s.side for s in shots] == truth
 
 
 def test_hitter_feet_from_players_are_used(monkeypatch):
@@ -383,6 +688,43 @@ def test_cli_doubles_writes_hitters_and_formations(rally_video, tmp_path, monkey
     assert all(not s.hitter_id and not s.formation for s in read_shots(tmp_path / SHOTS_FILE))
     assert "<h2>ダブルス</h2>" not in (tmp_path / "report.html").read_text(encoding="utf-8")
     assert "doubles" not in json.loads((tmp_path / "stats.json").read_text(encoding="utf-8"))
+
+
+def test_players_json_has_the_movement_of_this_analysis(rally_video, tmp_path, monkeypatch):
+    """``players.json`` の動きのまとめ（1 ラリー平均の移動距離など）は、この解析で決まったラリーで計算した値になる
+    （前は、初めての解析では空、同じ出力先での解析し直しでは前の解析のラリーの値になっていた）。"""
+    from smash_speed.movement import MOVEMENT_FILE, movement_brief, write_movement
+    from smash_speed.shots import Rally, write_rallies
+
+    d, _ = rally_video
+
+    def fake_players(video, calib, out_dir, cfg, o, *a, **k):
+        t = np.arange(0, 20, 1 / 30)
+        players = pd.concat([pd.DataFrame({"frame": np.arange(len(t)), "t": t, "side": side, "player": 0,
+                                           "x": x + np.sin(t), "y": 0.0, "airborne": False})
+                             for side, x in (("h", -4.0), ("o", 4.0))])
+        players.to_csv(Path(out_dir) / "players.csv", index=False)
+        info = {"n_frames": len(t), "coverage": {"h": 1.0, "o": 1.0}, "detect_s": 0.1,
+                "movement": movement_brief(write_movement(out_dir, players, cfg.get("court")))}
+        (Path(out_dir) / "players.json").write_text(json.dumps({**info, "video": "v"}), encoding="utf-8")
+        before.append(info["movement"]["h0"]["rally_mean_distance_m"])
+        return info
+
+    before: list[float | None] = []
+    monkeypatch.setattr(shot_list, "analyze_players", fake_players)
+    got = []
+    for k in range(2):
+        if k:      # 前の解析のラリーの区切りが、今回と違って残っている
+            write_rallies(tmp_path / RALLIES_FILE, [Rally(0, 0.0, 19.0)])
+        info = analyze_video(ShotListOptions(d / "rally.mp4", d / "calibration.json", tmp_path, use_audio=False,
+                                             players=True, tracknet=None), CFG, progress=lambda m: None)
+        saved = json.loads((tmp_path / "players.json").read_text(encoding="utf-8"))
+        full = json.loads((tmp_path / MOVEMENT_FILE).read_text(encoding="utf-8"))
+        assert saved["movement"] == info["players"]["movement"] == movement_brief(full)
+        assert saved["video"] == "v" and saved["detect_s"] == 0.1      # ほかの項目はそのまま
+        got.append(saved["movement"]["h0"]["rally_mean_distance_m"])
+    assert got[0] is not None and got[0] == got[1]
+    assert before[0] is None and before[1] not in (None, got[1])
 
 
 def test_analyze_video_with_external_detections(rally_video, tmp_path, monkeypatch):

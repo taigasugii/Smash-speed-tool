@@ -106,6 +106,64 @@ def test_refine_hit_times_skips_discarded_fits(rally_fit, cam):
     assert all(out[i] == moved[i] for i in range(len(fits)) if i not in (k, k + 1))
 
 
+def test_refine_hit_times_reaches_across_an_unseen_gap(rally_fit, cam):
+    """シャトルの見えない切れ目の中の打球は、±0.03 秒より遠い交わる時刻まで直す。見えている所の打球は ±0.03 秒まで（S30）。"""
+    import dataclasses
+
+    from smash_speed.shot_fit import cut_observations
+
+    rally, _, fits = rally_fit
+    k = next(i for i, s in enumerate(rally.segments[1:], 1) if s.speed0 > 20)
+    t_true = rally.segments[k].t_hit
+    # 軌道から出した時刻が 45 ms 早い（切れ目の打球 ``track_gap`` は前後の 2 次式が近づく所なので、数十 ms ずれる）
+    early = [dataclasses.replace(sf, t_hit=sf.t_hit - 0.045) if i == k else sf for i, sf in enumerate(fits)]
+    seen = refine_hit_times(early, cam, PHYS)
+    assert abs(seen[k] - early[k].t_hit) <= 0.03 + 1e-6          # 見えている所では大きく動かさない
+    # 打った前 0.15 秒・後 0.1 秒にシャトルが見えない
+    prev, cur = early[k - 1], early[k]
+    gap = list(early)
+    gap[k - 1] = dataclasses.replace(prev, obs=cut_observations(prev.obs, -np.inf, t_true - 0.15))
+    gap[k] = dataclasses.replace(cur, obs=cut_observations(cur.obs, t_true + 0.1, np.inf))
+    # 短い切れ目（30 fps で 1〜2 コマ）では広げない
+    short = list(early)
+    short[k - 1] = dataclasses.replace(prev, obs=cut_observations(prev.obs, -np.inf, t_true - 0.06))
+    short[k] = dataclasses.replace(cur, obs=cut_observations(cur.obs, t_true + 0.03, np.inf))
+    assert abs(refine_hit_times(short, cam, PHYS)[k] - early[k].t_hit) <= 0.03 + 1e-6
+    assert abs(refine_hit_times(gap, cam, PHYS)[k] - t_true) < 0.003
+    old = refine_hit_times(gap, cam, PHYS, gap_shift_s=0.0)[k]   # 前の形：±0.03 秒まで
+    assert abs(old - early[k].t_hit) <= 0.03 + 1e-6 and abs(old - t_true) > 0.01
+
+
+def test_refine_hit_times_does_not_jump_to_a_near_miss_in_a_gap(rally_fit, cam):
+    """切れ目の中でも、軌道が離れたまま近づいただけの所へは、当てはめのずれが大きくても ±0.03 秒より遠く動かさない。"""
+    import dataclasses
+
+    from smash_speed.shot_fit import crossing_time, cut_observations
+
+    rally, _, fits = rally_fit
+    k = next(i for i, s in enumerate(rally.segments[1:], 1) if s.speed0 > 20)
+    t_true = rally.segments[k].t_hit
+    prev, cur = fits[k - 1], fits[k]
+
+    def case(off_m: float, rms_px: float) -> tuple[list, float, float]:
+        """次のショットの軌道をコートの長い向きに ``off_m`` ずらし（交わらなくする）、当てはめのずれを ``rms_px`` にした、45 ms 早い打球。"""
+        f = [dataclasses.replace(prev.fit, rms_px=rms_px),
+             dataclasses.replace(cur.fit, rms_px=rms_px, p0=cur.fit.p0 + np.array([off_m, 0.0, 0.0]))]
+        out = list(fits)
+        out[k - 1] = dataclasses.replace(prev, fit=f[0], obs=cut_observations(prev.obs, -np.inf, t_true - 0.15))
+        out[k] = dataclasses.replace(cur, fit=f[1], t_hit=t_true - 0.045,
+                                     obs=cut_observations(cur.obs, t_true + 0.1, np.inf))
+        t, d = crossing_time(*f, cam, PHYS, t_true - 0.145, t_true + 0.055)
+        return out, t, d
+
+    apart, t, d = case(-0.4, 6.0)
+    assert 6.0 < d < 3 * (6.0 + 6.0) and abs(t - apart[k].t_hit) > 0.03    # 前の決まりなら動かしていた
+    assert abs(refine_hit_times(apart, cam, PHYS)[k] - apart[k].t_hit) <= 0.03 + 1e-6
+    meet, t, d = case(0.0, 6.0)                                            # 本当に交わっていれば、ずれが大きくても動かす
+    assert d <= 6.0
+    assert abs(refine_hit_times(meet, cam, PHYS)[k] - t_true) < 0.003
+
+
 def test_audio_hit_times_subtract_the_sound_delay(rally_fit, cam):
     """打球音の時刻から、打点からカメラまでの音の遅れを引いた時刻にする。交わる時刻と近ければそのまま。"""
     rally, _, fits = rally_fit
@@ -279,6 +337,28 @@ def test_foot_hit_times_move_a_late_hit_back_to_the_hitter(rally_fit):
     on_time = [sf.t_hit for sf in fits]
     assert foot_hit_times(fits, feet, none, PHYS, on_time) == on_time
 
+
+
+def test_cap_height_moves_along_the_camera_ray(cam):
+    """最初のショットの打点の候補の高さを直すときは、カメラからの線に沿って動かし、画像の上の位置を変えない（S60）。"""
+    from smash_speed.shot_fit import cap_height
+
+    a = np.array([-2.0, 0.4, 1.35])
+    up = cap_height(a, 1.15, cam, 3.0, 0.8)
+    assert up[2] == pytest.approx(1.15)
+    assert up[1] > a[1] + 0.3                        # 横のカメラ（y < 0 の側・高い所）から遠ざかる
+    np.testing.assert_allclose(cam.project(up[None])[0], cam.project(a[None])[0], atol=1e-6)
+    b = np.array([2.9, 2.6, 0.66])
+    low = cap_height(b, 1.15, cam, 3.0, 0.8)
+    assert low[2] == pytest.approx(0.8) and low[1] < b[1] - 0.2
+    np.testing.assert_allclose(cam.project(low[None])[0], cam.project(b[None])[0], atol=1e-6)
+    ok = np.array([2.0, 0.0, 1.0])
+    assert np.array_equal(cap_height(ok, 1.15, cam, 3.0, 0.8), ok)
+    # カメラがないとき・水平に動かしすぎるときは、上限は高さだけ、下限は使わない
+    np.testing.assert_allclose(cap_height(a, 1.15), [-2.0, 0.4, 1.15])
+    np.testing.assert_allclose(cap_height(a, 1.15, cam, 0.1, 0.8), [-2.0, 0.4, 1.15])
+    assert np.array_equal(cap_height(b, 1.15, cam, 0.1, 0.8), b)
+    assert np.array_equal(cap_height(b, 1.15), b)
 
 
 def test_first_shot_hit_height_ceiling(cam):

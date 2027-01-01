@@ -152,6 +152,8 @@ def _change_cell(c: dict[str, Any] | None, unit: str) -> str:
 
 def consistency_section(shots: list[Shot], side_names: dict[str, str]) -> str:
     """レポートの「ばらつきと、始めから終わりへの変化」の節。本数の足りる種類がなければ空文字。"""
+    from smash_speed.rally_report import _table
+
     rows, words, compared = [], [], 0
     for r in shot_consistency(shots):
         who = f"{side_names.get(r['side'], r['side'])}・{r['label']}"
@@ -169,12 +171,9 @@ def consistency_section(shots: list[Shot], side_names: dict[str, str]) -> str:
         words = ["始めと終わりで、1 本ごとの揺れを超える変化は見つかりませんでした（変わっていないという意味ではなく、"
                  "表の ± より小さい差は、この本数では見分けられません）"]
     head = ["打った側・種類", "本数", "ふつう km/h", "始め→終わり km/h", "真ん中の半分", "速い方の 1 割", "打ち出しの角度", "角度の始め→終わり"]
-    th = "".join(f"<th>{escape(h)}</th>" for h in head)
-    body = "".join("<tr>" + "".join(f'<td{" class=n" if j in (1, 2, 5) else ""}>{escape(c)}</td>' for j, c in enumerate(r))
-                   + "</tr>" for r in rows)
     return ('<section><h2>ばらつきと、始めから終わりへの変化</h2>'
             + "".join(f"<p>{escape(w)}。</p>" for w in words)
-            + f'<div class="scroll"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
+            + _table(head, rows, {1, 2, 5})
             + '<p class="note">「ふつう」はまん中の値、「速い方の 1 割」は 10 本に 1 本がこれより速い値。角度は水平が 0°で、下向きがマイナス。'
               'ばらつきには、打ち方の違いと測り方の誤差の両方が入っています。始め→終わりは 3 分の 1 ずつの平均の比べ'
               f'（{MIN_N} 本から）で、（±）はこの本数で見分けられる差の目安。速さで種類を分けているので、種類が変わるほどの変化は'

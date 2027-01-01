@@ -31,10 +31,14 @@ CPU の numpy より速くならない（``docs/speed.md`` の F3e）。その�
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import logging
 import threading
 import time
-from typing import Any, Generator, Sequence
+from contextlib import contextmanager
+from dataclasses import fields, is_dataclass
+from typing import Any, Generator, Iterator, Sequence
 
 import numpy as np
 from numpy.linalg import norm, svd
@@ -575,7 +579,61 @@ def fit_trajectories(jobs: Sequence[tuple]) -> list[FitResult | Exception]:
     return _fit_now(list(jobs))
 
 
+# 解いた当てはめの答えの控え（``fit_memo`` の中だけ）：引数の要約 → 結果
+_MEMO: list[dict[bytes, Any]] = []
+
+
+@contextmanager
+def fit_memo(known: dict[bytes, Any] | None = None) -> Iterator[dict[bytes, Any]]:
+    """この中で解いた当てはめの答えを控えておき、引数が 1 ビットも違わない当てはめは、解き直さずにその答えを使う。
+
+    打球を 1 本外した・足した後にラリーを当てはめ直すと、ほとんどのショットの当てはめは前とまったく同じになる（``analyze_hits``）。
+    1 つの問題の結果は一緒に解いたほかの問題によらないので、使い回しても結果は同じ。``known`` は前の控え（続けて足していく）。
+    """
+    memo = {} if known is None else known
+    _MEMO.append(memo)
+    try:
+        yield memo
+    finally:
+        _MEMO[:] = [m for m in _MEMO if m is not memo]    # ほかの解析が同時に動いていても、自分の控えだけを外す
+
+
+def _plain(x: Any) -> Any:
+    """``x`` の中身を、値だけで決まる ``repr`` になる形にする（知らない型なら TypeError）。"""
+    if x is None or isinstance(x, (bool, int, float, str)):
+        return x
+    if isinstance(x, np.ndarray) and x.dtype != object:
+        return x.dtype.str, x.shape, x.tobytes()
+    if isinstance(x, (list, tuple)):
+        return [_plain(v) for v in x]
+    if is_dataclass(x):
+        return [type(x).__name__, *(_plain(getattr(x, f.name)) for f in fields(x))]
+    raise TypeError(type(x).__name__)
+
+
+def _job_key(job: tuple) -> bytes | None:
+    """当てはめの引数の要約（同じ引数なら、別のプロセスでも同じ）。作れなければ None（控えを使わない）。"""
+    try:
+        return hashlib.blake2b(repr(_plain(job)).encode(), digest_size=16).digest()
+    except TypeError:
+        return None
+
+
 def _fit_now(jobs: list[tuple]) -> list[FitResult | Exception]:
+    memo = next(iter(_MEMO[-1:]), None)
+    if memo is None:
+        return _solve_jobs(jobs)
+    keys = [_job_key(job) for job in jobs]
+    new = [i for i, k in enumerate(keys) if k is None or k not in memo]
+    got = dict(zip(new, _solve_jobs([jobs[i] for i in new]))) if new else {}
+    for i, r in got.items():
+        if keys[i] is not None and isinstance(r, (FitResult, ValueError, RuntimeError)):
+            memo[keys[i]] = copy.copy(r) if isinstance(r, FitResult) else r     # 使う側が書きかえても、控えは変わらないように
+    return [got[i] if i in got else copy.copy(memo[k]) if isinstance(memo[k], FitResult) else memo[k]
+            for i, k in enumerate(keys)]
+
+
+def _solve_jobs(jobs: list[tuple]) -> list[FitResult | Exception]:
     out: list[Any] = [None] * len(jobs)
     pending: dict[int, tuple[Any, list[LsqRequest]]] = {}
     for i, job in enumerate(jobs):

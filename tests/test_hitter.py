@@ -73,3 +73,60 @@ def test_synthetic_benchmark_is_within_a_foot_length():
     for side in ("h", "o"):
         assert r[side]["n"] >= 10 and r[side]["missed"] == 0
         assert r[side]["median_m"] < 0.3 and r[side]["p90_m"] < 0.4
+
+
+def _boxed(camera, xy, t, widen, shift):
+    """止まった選手の枠：打った時刻 1.5 s の前後 0.35 秒に、幅を ``widen``、中央を ``shift``（どちらも枠の高さに対する割合の山）だけ変える。"""
+    from smash_speed.geometry import floor_point
+
+    foot = camera.project(np.array([[xy[0], xy[1], 0.0]]))[0]
+    head = camera.project(np.array([[xy[0], xy[1], 1.75]]))[0]
+    h = foot[1] - head[1]
+    w = (t - 1.5) / 0.35
+    bump = np.where(np.abs(w) < 1, 0.5 * (1 + np.cos(np.pi * w)), 0.0)
+    rng = np.random.default_rng(0)
+    u = foot[0] + shift * bump * h + rng.normal(0, 0.005 * h, len(t))
+    width = 0.4 * h + widen * bump * h
+    X = floor_point(camera, np.column_stack([u, np.full(len(t), foot[1])]))
+    df = _track("h", 0, xy, t)
+    df["x"], df["y"], df["u"], df["v"] = X[:, 0], X[:, 1], u, foot[1]
+    df["x0"], df["x1"], df["y0"], df["y1"] = u - width / 2, u + width / 2, foot[1] - h, foot[1]
+    return df
+
+
+def test_hitter_at_undoes_the_box_widened_by_the_swing():
+    from smash_speed.camera import look_at
+
+    cam = look_at(np.array([0.0, -8.0, 1.3]), np.array([0.0, 0.0, 0.5]), 1100.0, 1920, 1080)
+    # まわりに人がいて、u, v から床への写し方が当てはめられる
+    grid = []
+    for k, (gx, gy) in enumerate([(-6.5, -2.0), (-6.5, 2.0), (-3.5, -2.0), (-3.5, 2.0), (-5.0, 0.0)]):
+        g = _boxed(cam, (gx, gy), T[:12], 0.0, 0.0)
+        g["side"], g["player"] = "o", k + 1
+        grid.append(g)
+    others = pd.concat(grid, ignore_index=True)
+    # 腕の側の辺だけが出た（中央が広がった分の半分ずれた）：前のとおりでは 0.2 m ほど横にずれ、戻すと 5 cm 以内
+    one = pd.concat([_boxed(cam, (-5.0, 0.5), T, 0.24, 0.12), others], ignore_index=True)
+    before = hitter_at(one, 1.5, "h", o=HitterOptions(swing_fix=False))
+    after = hitter_at(one, 1.5, "h")
+    assert np.hypot(before.x + 5.0, before.y - 0.5) > 0.12
+    assert np.hypot(after.x + 5.0, after.y - 0.5) < 0.05
+    # 両側へ広がった（中央はずれない）：戻しても 3 cm 以上は動かさない
+    both = pd.concat([_boxed(cam, (-5.0, 0.5), T, 0.24, 0.0), others], ignore_index=True)
+    a, b = hitter_at(both, 1.5, "h", o=HitterOptions(swing_fix=False)), hitter_at(both, 1.5, "h")
+    assert np.hypot(a.x - b.x, a.y - b.y) < 0.03
+    # 枠のない players.csv では前のとおり
+    plain = one.drop(columns=["x0", "y0", "x1", "y1"])
+    assert hitter_at(plain, 1.5, "h").x == hitter_at(plain, 1.5, "h", o=HitterOptions(swing_fix=False)).x
+
+
+def test_synthetic_benchmark_with_widening_boxes():
+    off = synthetic_benchmark(n_seeds=1, duration_s=12.0, o=HitterOptions(swing_fix=False), swing_widen=True)
+    on = synthetic_benchmark(n_seeds=1, duration_s=12.0, swing_widen=True)
+    plain = synthetic_benchmark(n_seeds=1, duration_s=12.0)
+    for side in ("h", "o"):
+        assert on[side]["n"] == off[side]["n"] and on[side]["missed"] == 0
+        assert on[side]["median_m"] < 0.7 * off[side]["median_m"]
+        assert on[side]["p90_m"] < off[side]["p90_m"]
+        # 幅の変わらない枠（前の合成）では、戻しは何もしない
+        assert plain[side] == off[side]

@@ -83,11 +83,14 @@ def test_only_adds_one_part():
 
 
 def test_hits_benchmark_clean_vs_cluttered():
-    clean = hits_benchmark("side", n_sessions=1, n_rallies=2, opts=ClutterOptions.clean())
+    clean = hits_benchmark("side", n_sessions=1, n_rallies=3, opts=ClutterOptions.clean())
     assert clean["recall"] >= 0.9 and clean["precision"] >= 0.9
     assert clean["shuttle_kept"] > 0.99 and set(clean["selected"]) == {"shuttle"}
-    full = hits_benchmark("side", n_sessions=1, n_rallies=2)
-    assert full["recall"] < clean["recall"]
+    full = hits_benchmark("side", n_sessions=1, n_rallies=3)
+    # 雑音を足すと悪くなる。S45 の後、2 ラリーの場面では見落としがなくなり（15/15）、S54 で見つけすぎ 3 本もなくなったので、
+    # 3 ラリーで見る（雑音なし 1.000 / 1.000 → 雑音あり 0.885 / 0.767）
+    assert full["recall"] <= clean["recall"] and full["precision"] < clean["precision"]
+    assert full["fp"] > clean["fp"] and full["shuttle_kept"] < clean["shuttle_kept"]
 
 
 def test_clutter_benchmark_runs_the_whole_flow():

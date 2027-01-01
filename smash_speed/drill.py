@@ -28,16 +28,16 @@ from smash_speed.hits import Hit, find_hits, match_hits
 from smash_speed.session_change import drill_change_words, drill_changes, streak_rows
 from smash_speed.shot_list import (DETECTIONS_FILE, TRACKNET_THRESHOLD, TRY_BASELINE_HINT, ShotListOptions, TrackFilter,
                                    choose_tracknet, detect_all, hit_onsets, load_detections, one_per_frame,
-                                   recorded_at, select_tracks, tracknet_detections, tracknet_hint)
-from smash_speed.slow_motion import warn_if_slow
+                                   onset_sound, recorded_at, select_tracks, tracknet_detections, tracknet_hint)
+from smash_speed.slow_motion import add_warning, slow_motion_warning
 from smash_speed.synth_drill import DrillOptions
 from smash_speed.video_io import check_video, probe
 
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
-HITS_VERSION = 4     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
-SEGMENTS_ONLY_SINCE = 2   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
+HITS_VERSION = 8    # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+SEGMENTS_ONLY_SINCE = 5   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
 
 
 # =============================================================================
@@ -87,25 +87,28 @@ DRILL_HIT_KWARGS: dict[str, Any] = {
     "rally_both_sides": False,    # 続いた打ち合いの最初と最後の打球は、前か後ろのシャトルが見えない（サーブ・球出し、落ちる球）
     "min_track_score": 3.0,       # 音があるとき、音のない軌道の変化は、はっきりしたものだけ（斜めのカメラは向きの変化が小さく、偽の変化が多い）
     "min_audio_strength": 20.0,   # 軌道の変化が小さくても、音がはっきりしていれば打球にする
+    # なめらかな飛行の途中の変化と音の組を除く決まり（S57）は使わない：``min_track_score`` が高いので音と組になる変化の多くに掛かり、
+    # 練習の動画 4 本で打球の再現率 0.978 → 0.973・とぎれ 0.828 / 0.889 → 0.793 / 0.852 に下がった
+    "smooth_noise": 0.0,
 }
 
 
 def drill_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, float]] | None, frame_size: tuple[int, int],
-               pick: bool = True, **kw: Any) -> list[Hit]:
+               pick: bool = True, sound: tuple[np.ndarray, int] | None = None, **kw: Any) -> list[Hit]:
     """絞り込んだ検出と打球音から打球を見つける（``hits.find_hits``。コート合わせがないので、打った側は空欄）。
 
     練習は続けて打つので、``rally_gap_s`` は既定のまま。打った側をそろえる単位は G3 で決める。
     見つけた後に、``clean_drill_hits`` で弱い打球と重なった打球を、``drop_floor_bounces`` で床に落ちた音を、
     ``drop_weak_hits`` でシャトルの動きのない打球音と飛んでいる途中の弱い変化を外す。
     最後に、この決まりの打球を手がかりの 1 つにして、候補の並びごと選び直す（``drill_pick``。G2f）。打球音がないとき・打球が
-    少ないとき・``pick`` が偽のときは、決まりの打球をそのまま返す。
+    少ないとき・``pick`` が偽のときは、決まりの打球をそのまま返す。``sound``（打球音を探した波形とサンプリング周波数）があれば、音色も使う（N20）。
     """
     rule = drill_rule_hits(det, fps, onsets, frame_size, **kw)
     if not (pick and onsets):
         return rule
     from smash_speed.drill_pick import pick_drill_hits
 
-    picked = pick_drill_hits(det, fps, onsets, frame_size, rule)
+    picked = pick_drill_hits(det, fps, onsets, frame_size, rule, sound=sound)
     return rule if picked is None else picked
 
 
@@ -321,6 +324,8 @@ class DrillDetectOptions:
     tracknet_threshold: float = TRACKNET_THRESHOLD
     tracknet_fallback: bool = False
     roi: list[float] | None = None
+    # 人を何コマか探して、印のないスローモーションを人の大きさでも確かめる（S29。あとで打った側を決めるときは、そこで確かめるので要らない）
+    people_check: bool = True
 
 
 def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str], None] = print) -> dict[str, Any]:
@@ -360,8 +365,9 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
             tracknet = None
     hint = None
     if det_path is not None:
+        # 印のないスローモーションは、1 コマ 1 点に絞った後に人の大きさと合わせて確かめる（``check_slow_with_people``、
+        # 打った側を決めるときは ``sides_for_dir``）。ここで画面の幅だけで知らせると、後で取り消せない（S32）
         det = load_detections(det_path, meta, o.start_s, o.end_s)
-        warn_if_slow(det, meta, progress)
     else:
         # 既定のモデルのファイルはあるのに、この PC で動かせないとき（torch も .onnx もない）は、書き出し方を出す（K1）
         hint = tracknet_hint(cfg)
@@ -378,8 +384,12 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
                             + ([TRY_BASELINE_HINT] if tracknet is not None else []))
     progress(f"[進行] シャトルらしい軌道 {int(tab.selected.sum())} / {len(tab)} 本、見えたコマ {n_vis} / {len(det)}")
     lap("shuttle_tracks")
+    if o.people_check and abs(meta.time_scale - 1.0) <= 0.01:
+        check_slow_with_people(det, meta, o.start_s, o.end_s, progress)
+        lap("slow_check")
 
-    hits = drill_hits(det, meta.capture_fps, onsets, (meta.width, meta.height))
+    hits = drill_hits(det, meta.capture_fps, onsets, (meta.width, meta.height),
+                      sound=onset_sound(meta, out, o.audio) if onsets else None)
     hits_table(hits).to_csv(out / HITS_FILE, index=False)
     lap("hits")
     t_lo = float(det.timestamp.min())
@@ -392,6 +402,70 @@ def detect(o: DrillDetectOptions, cfg: dict[str, Any], progress: Callable[[str],
     (out / DETECT_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     progress(f"[進行] 打球 {len(hits)} 本（1 分あたり {info['hits_per_min']}）")
     return info
+
+
+SLOW_PEOPLE_FRAMES = 24    # 印のないスローモーションを確かめるために人を探すコマの数（合成で 24・48 と全コマは同じ割合。実動画 4K 1 本で 7〜12 秒）
+
+
+def check_slow_with_people(det: pd.DataFrame, meta: Any, start_s: float | None = None, end_s: float | None = None,
+                           progress: Callable[[str], None] = print) -> bool:
+    """打った側を決めない解析で、印のないスローモーションを、1 コマ 1 点に絞った検出と、何コマかで探した人の枠の高さで確かめる（S29）。
+
+    知らせたら ``meta.warnings`` に足して True。画面いっぱいの人で割っても遅いと言えないときは、人を探さない。
+    画面の幅で割った速さだけで遅く見えるときも人を探し、人の大きさで決める（遠くから撮ったふつうの動画を知らせないため。S32）。
+    人が見つからないときは、画面の幅だけで決める。
+    """
+    from smash_speed.slow_motion import is_slow, person_height_px
+
+    width_only = slow_motion_warning(det, meta.width)
+    if not width_only and not is_slow(det, meta.width, person_px=meta.height):
+        return False
+    people = sample_video_people(meta, start_s, end_s)
+    h = person_height_px(people, meta.height) if people is not None else None
+    w = width_only if h is None else slow_motion_warning(det, meta.width, person_px=h)
+    return add_warning(w, meta.warnings, progress)
+
+
+def sample_video_people(meta: Any, start_s: float | None = None, end_s: float | None = None,
+                        n: int = SLOW_PEOPLE_FRAMES) -> pd.DataFrame | None:
+    """動画から間を空けて ``n`` コマ取り、人の枠を探す（``players.detect_people`` の形）。
+
+    人を探すモデルがこの PC にない・動かせないときは None（確かめるためだけに、モデルを落とすことはしない）。
+    """
+    import cv2
+
+    from smash_speed.players import PersonDetector, PlayerOptions, detect_people, model_path
+    from smash_speed.video_io import seek_read
+
+    po = PlayerOptions()
+    path = model_path(po.model)
+    if not path.exists():
+        return None
+    ts = np.asarray(meta.timestamps, float)
+    idx = np.flatnonzero((ts >= (start_s or 0.0)) & (ts <= (np.inf if end_s is None else end_s)))
+    if len(idx) == 0:
+        return None
+    pick = np.unique(idx[np.linspace(0, len(idx) - 1, min(n, len(idx))).round().astype(int)])
+    scale = min(1.0, po.process_width / meta.width)
+    size = (int(round(meta.width * scale)), int(round(meta.height * scale)))
+    try:
+        detector = PersonDetector(path, po.min_score, po.nms_iou)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
+    cap = cv2.VideoCapture(str(meta.path))
+
+    def frames():
+        for i in pick:
+            img = seek_read(cap, meta, int(i))
+            if img is not None:
+                yield int(i), float(ts[i]), (cv2.resize(img, size, interpolation=cv2.INTER_AREA) if scale < 1.0 else img)
+
+    try:
+        return detect_people(frames(), detector, scale)
+    except (cv2.error, OSError, RuntimeError, ValueError):
+        return None
+    finally:
+        cap.release()
 
 
 # =============================================================================
@@ -710,6 +784,19 @@ def sides_for_dir(out_dir: Path, o: SideOptions | None = None, progress: Callabl
     hits_table(hits).to_csv(out / HITS_FILE, index=False)
     s_info["frame_size"] = list(size)
     (out / SIDES_INFO_FILE).write_text(json.dumps(s_info, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 印のないスローモーションを、人の枠の高さで割った速さでも確かめる（S26。カメラが近いと、画面の幅で割った速さだけでは分からない）
+    heights = [float(h) for h in (s_info.get("median_height_px") or {}).values() if h]
+    if not heights:
+        # 打った側を決められなかったときも、分けていない人の枠で確かめる（S29）
+        from smash_speed.slow_motion import person_height_px
+
+        h = person_height_px(people, int(size[1]))
+        heights = [h] if h else []
+    if info:
+        # 人が見つからなかったときは、画面の幅だけで決める（S32。検出のときには画面の幅だけでは知らせない）
+        w = slow_motion_warning(det, int(size[0]), person_px=float(np.mean(heights)) if heights else None)
+        if add_warning(w, info.setdefault("video_warnings", []), progress):
+            (out / DETECT_INFO_FILE).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     progress(f"[進行] 打った側 {s_info['n_sided']} / {s_info['n_hits']} 本（分け方 {s_info.get('split')}、"
              f"交互 {s_info.get('alternate_rate')}）")
     return s_info
@@ -759,16 +846,32 @@ class SegmentOptions:
     # この倍より短く、シャトルが床の近く（``floor`` の高さより画像の高さのこの割合だけ上）まで落ちていなければ、区切らずに見落としとみなす
     same_miss_factor: float = 2.5   # 0 なら、いつも区切る
     same_low_margin: float = 0.1
+    # 逆に、同じ人が続けて打ったと出て、その間にシャトルが ``floor`` の高さより画像の高さのこの割合だけ下まで落ちていれば、間が短くても区切る
+    # （ネットに掛けた球・落ちた球を拾ってすぐ出し直した。練習の動画 4 本で、正解で同じ打ち合いの所には当たらない。S56。None なら使わない）
+    same_floor_margin: float | None = 0.0
+    same_floor_min_hits: int = 2    # ただし、前と後の打ち合いがどちらもこの本数以上続くときだけ（とぎれの間の拾う音どうしを細かく区切らない）
+    # 球を拾った音・打ち損ねの後の球出し（S51）：同じ人が続けて打ったと出て、間が ``tempo`` の ``serve_gap_factor`` 倍以下と短くても、
+    # 後の打球音が前のこの倍以上強く、動画の中の打球音の中央値の ``serve_audio`` 倍以上なら、後の打球を新しい球出しとして区切る
+    # （練習の動画 4 本の同じ側が続いた 18 か所のうち、これに当たる 5 か所はどれも前が拾った音などの偽の打球か、本当のとぎれ。0 なら使わない）
+    serve_louder: float = 2.5
+    serve_audio: float = 1.5
+    serve_gap_factor: float = 1.2
+    serve_span: float = 0.15        # ただし 2 本の間にシャトルが打ち合いのように大きく飛んで写っていれば（横 + 縦。画像の幅が単位）区切らない
     edge_frac: float = 0.03         # 画面の端とみなす幅（画像の幅・高さに対する割合）
     # シャトルが床の近くまで落ちた所で区切る：打球の間の中でいちばん下に写った高さが、短い間（``tempo`` 以下。ほぼ打ち合いの中）の
     # この割合の位置より下で、間が ``tempo`` の ``floor_gap_factor`` 倍より長いとき（0 なら使わない）
     floor_gap_factor: float = 1.4
     floor_quantile: float = 0.95
+    # 区切った後、打球音だけで見つけた 1 本だけの打ち合いで、音が動画の中の打球音の中央値のこの倍より弱いものは消す（拾う音・隣のコートの音。
+    # 練習の動画 4 本の正解の 1 本だけの打ち合いは、どれも軌道の向きの変化もある球出し・ネット。S59。0 なら消さない）
+    lone_audio: float = 1.0
     # 打ち合いの端の「シャトルが動いていない打球」を外す（拾う所・隣のコートの音）：打球音だけで見つけた打球で、前も後も
     # ``silent_window_s`` の間にシャトルの写る広がり（横 + 縦。画像の幅が単位）が ``silent_span`` に満たないもの（0 なら使わない）。
     # 打つ人が画面の外にいる本当の打球が端で外れることもある（合成の区切りは少し下がる。JOURNAL 2026-11-29 G4b）
     silent_span: float = 0.05
     silent_window_s: float = 0.5
+    # ただし、打ち合いの中の隣の打球と打った側が違い、間が ``tempo`` のこの倍以内なら、画面の外で打った球として残す（N21。0 なら残さない）
+    silent_keep_factor: float = 1.5
     # 見落としらしい区切りの印（G5。区切り方は変えない）：同じ人が続けて打ったと出て区切った間（``same_side``。間の相手の打球を 1 本
     # 見落とすとこうなる）が ``tempo`` の ``join_max_factor`` 倍以下（ちょうど 1 本分なら約 2 倍）で、その間シャトルが
     # ``join_frac`` 以上の割合で見えているか、続けて見えなかった時間が ``tempo`` の ``join_blank_factor`` 倍以下で、いちばん下の
@@ -793,6 +896,12 @@ def _lowest_between(vis_t: np.ndarray, vis_y: np.ndarray, t0: float, t1: float, 
     """``t0``〜``t1`` の打球の間で、シャトルが画像のいちばん下に写った y [px]（打った瞬間の前後 ``pad_s`` は除く。見えなければ None）。"""
     i, j = np.searchsorted(vis_t, [t0 + pad_s, t1 - pad_s])
     return float(vis_y[i:j].max()) if j > i else None
+
+
+def _span_between(vis_t: np.ndarray, vis_uv: np.ndarray, t0: float, t1: float, pad_s: float = 0.05) -> float:
+    """``t0``〜``t1`` の間（前後 ``pad_s`` は除く）にシャトルの写った広がり（横 + 縦）[px]。写っていなければ 0。"""
+    i, j = np.searchsorted(vis_t, [t0 + pad_s, t1 - pad_s])
+    return float(np.sum(np.ptp(vis_uv[i:j], axis=0))) if j - i >= 2 else 0.0
 
 
 def _silent_sound(h: Hit, vis_t: np.ndarray, vis_uv: np.ndarray, width: int, o: SegmentOptions) -> bool:
@@ -829,10 +938,13 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     - 間が ``max_gap_s`` より長く、その間シャトルがあまり見えていない（``gap``）
     - 間がふだんより長く、その間シャトルが ``blank_s`` より長く続けて見えない（``blank``。落ちて拾い、球を出し直した）
     - 同じ人が続けて打ったと出て（G3 の打った側）、間が ``same_side_gap_s`` より長い（``same_side``。ただし間がふだんの 2 つ分ほどで、
-      シャトルが高いままなら、相手の打球の見落としとみて区切らない）
+      シャトルが高いままなら、相手の打球の見落としとみて区切らない。逆に床の高さまで落ちていれば、間が短くても区切る。
+      ``SegmentOptions.same_floor_margin``）
     - 間がふだんより長く、その間シャトルがふだんより低い所（床の近く）まで落ちた（``floor``）
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
     区切った後、打ち合いの端にある「シャトルが動いていない打球音」（``_silent_sound``）は打ち合いに入れない（それだけの打ち合いは消える）。
+    ただし、隣の打球と打った側が違い、間もふだんどおりなら、画面の外で打った球として残す（``SegmentOptions.silent_keep_factor``）。
+    打球音だけで見つけた弱い 1 本だけの打ち合いも消す（``SegmentOptions.lone_audio``）。
 
     Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""。``maybe_miss`` は
     その区切りが打球の見落としだけかもしれない印。``SegmentOptions.join_max_factor``）。
@@ -850,6 +962,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     max_gap = max(o.max_gap_s, o.gap_factor * tempo)
     blank = max(o.blank_s, o.blank_factor * tempo)
     same_gap = max(o.same_side_gap_s, o.same_side_factor * tempo)
+    sounds = [h.audio_strength for h in hs if h.audio_strength > 0]
+    loud_med = float(np.median(sounds)) if sounds else np.inf
     lows: list[float | None] = [None] * (len(hs) - 1)
     floor_y = np.inf
     if det is not None:
@@ -875,7 +989,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
         frac = visible_fraction(vis_t, dt, a.t, b.t)
         return bool((frac is not None and frac >= o.join_frac) or _longest_blank(vis_t, a.t, b.t) <= o.join_blank_factor * tempo)
 
-    for a, b, low in zip(hs[:-1], hs[1:], lows):
+    def _reason(a: Hit, b: Hit, low: float | None) -> str:
         gap = b.t - a.t
         reason = ""
         if gap > o.hard_gap_s:
@@ -892,8 +1006,33 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
                   and low < floor_y - o.same_low_margin * height)
         if not reason and a.side and a.side == b.side and gap > same_gap and not missed:
             reason = "same_side"
+        if (not reason and a.side and a.side == b.side and o.serve_louder > 0 and gap <= o.serve_gap_factor * tempo
+                and a.audio_strength > 0 and b.audio_strength >= o.serve_louder * a.audio_strength
+                and b.audio_strength >= o.serve_audio * loud_med and det is not None
+                and _span_between(t_v, uv_v, a.t, b.t) < o.serve_span * width):
+            reason = "serve"
         if not reason and low is not None and low > floor_y and gap > o.floor_gap_factor * tempo:
             reason = "floor"
+        return reason
+
+    pair_reasons = [_reason(a, b, low) for a, b, low in zip(hs[:-1], hs[1:], lows)]
+    if o.same_floor_margin is not None and np.isfinite(floor_y):
+        # 同じ人が続けて打ち、間にシャトルが床の高さまで落ちた所は、前と後がどちらも ``same_floor_min_hits`` 本以上続く打ち合いなら区切る
+        cut = [i for i, r in enumerate(pair_reasons) if r] + [len(hs) - 1]
+        for i, (a, b, low) in enumerate(zip(hs[:-1], hs[1:], lows)):
+            if pair_reasons[i] or not (a.side and a.side == b.side and low is not None
+                                       and low > floor_y + o.same_floor_margin * height):
+                continue
+            k = int(np.searchsorted(cut, i))
+            before = i + 1 - (cut[k - 1] + 1 if k > 0 else 0)
+            after = cut[k] - i
+            if before >= o.same_floor_min_hits and after >= o.same_floor_min_hits:
+                pair_reasons[i] = "same_side"
+    for a, b, low, reason in zip(hs[:-1], hs[1:], lows, pair_reasons):
+        if reason == "serve":
+            groups[-1].pop()        # 球出しの直前の弱い音は、拾った音などで打ち合いの打球ではない
+            if len(groups[-1]) == 1:
+                groups[-1].pop()    # その前の 1 本だけも、球出しの前の拾う動き（正解の 1 本だけの打ち合いは、後が長く空く）
         if reason:
             reasons.append(reason)
             joins.append(reason == "same_side" and _maybe_miss(a, b, low))
@@ -903,11 +1042,19 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     reasons.append("")
     joins.append(False)
     if det is not None and len(t_v) and o.silent_span > 0:
+        def _in_rally(h: Hit, near: list[Hit]) -> bool:
+            return any(h.side and n.side and h.side != n.side and abs(n.t - h.t) <= o.silent_keep_factor * tempo for n in near)
+
         for g in groups:
-            while g and _silent_sound(g[0], t_v, uv_v, width, o):
+            while g and not _in_rally(g[0], g[1:2]) and _silent_sound(g[0], t_v, uv_v, width, o):
                 del g[0]
-            while g and _silent_sound(g[-1], t_v, uv_v, width, o):
+            while g and not _in_rally(g[-1], g[-2:-1]) and _silent_sound(g[-1], t_v, uv_v, width, o):
                 del g[-1]
+    if o.lone_audio > 0:
+        for g in groups:
+            if len(g) == 1 and g[0].method == "audio" and g[0].audio_strength < o.lone_audio * loud_med:
+                del g[0]
+    if not all(groups):
         reasons = [r for g, r in zip(groups, reasons) if g]
         joins = [j for g, j in zip(groups, joins) if g]
         groups = [g for g in groups if g]
@@ -1144,6 +1291,14 @@ def _tempo(dt: np.ndarray) -> dict[str, Any]:
             "iqr_s": round(float(q3 - q1), 3), "cv": round(float(np.std(dt) / mean), 3) if mean > 0 else None}
 
 
+def tempo_headline(tempo: dict[str, Any]) -> str:
+    """レポート・画面と同じテンポの代表値の文（例「テンポ 0.62 秒」、交互の練習は「テンポ 1.00 秒（平均）」）。
+    進行の表示と CLI の最後の行に使い、同じ動画で違う数字が出ないようにする（S42。``rally_report.drill_section`` と同じ選び方・桁）。"""
+    alt = bool(tempo.get("alternating")) and tempo.get("mean_s") is not None
+    v = tempo.get("mean_s" if alt else "median_s")
+    return f"テンポ {'—' if v is None else f'{v:.2f}'} 秒" + ("（平均）" if alt else "")
+
+
 def join_maybe_miss(segments: pd.DataFrame) -> pd.DataFrame:
     """``drill_segments.csv`` の、打球の見落としだけかもしれない区切り（``maybe_miss``）をつないだ表（列は同じ）。"""
     seg = segments.sort_values("t_start").reset_index(drop=True)
@@ -1291,7 +1446,7 @@ def summarize_dir(out_dir: Path, kind: str | None = None, progress: Callable[[st
     (out / STATS_FILE).write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
     write_drill_report(out, stats)
     progress(f"[進行] 練習のまとめ：打球 {stats['n_hits']} 本・続いた打ち合い {stats['n_streaks']} 回・"
-             f"テンポ {stats['tempo']['median_s']} 秒")
+             f"{tempo_headline(stats['tempo'])}")
     return stats
 
 
@@ -1703,7 +1858,7 @@ def main(argv: list[str] | None = None) -> None:
     if not a.sides_only:
         tracknet, fallback = choose_tracknet(a.tracknet, a.detections, a.baseline_detector, cfg)
         info = detect(DrillDetectOptions(a.video, out, a.capture_fps, a.start, a.end, a.audio, not a.no_audio,
-                                         tracknet, a.detections, a.tracknet_threshold, fallback), cfg)
+                                         tracknet, a.detections, a.tracknet_threshold, fallback, people_check=not a.people), cfg)
         print(f"打球 {info['n_hits']} 本（1 分あたり {info['hits_per_min']}）、{info['elapsed_s']:.0f} 秒")
     if a.people or a.sides_only:
         if a.people or not (out / DRILL_PEOPLE_FILE).exists():
@@ -1718,7 +1873,7 @@ def main(argv: list[str] | None = None) -> None:
         print("前に画面で直した所（打った側・打った球）は、直したとおりにしました")
     print(f"続いた打ち合い {len(seg)} 回" + (f"（本数のまん中の値 {float(seg.n_hits.median()):.0f}・最長 {int(seg.n_hits.max())}）" if len(seg) else ""))
     stats = summarize_dir(out, a.kind, progress=lambda m: None)
-    print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（テンポ {stats['tempo']['median_s']} 秒）"
+    print(f"練習のまとめ：{out / STATS_FILE}・{out / 'report.html'}（{tempo_headline(stats['tempo'])}）"
           + ("。" + "。".join(stats["trend_words"]) if stats["trend_words"] else ""))
 
 

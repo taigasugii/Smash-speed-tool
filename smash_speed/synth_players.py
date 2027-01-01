@@ -68,7 +68,8 @@ def _slow_noise(n: int, fps: float, tau_s: float, rng: np.random.Generator) -> n
 def observe_players(t: np.ndarray, feet: dict[str, np.ndarray], camera: Camera, rng: np.random.Generator,
                     jitter: float = 0.005, outlier_rate: float = 0.05, outlier: float = 0.04,
                     drift: float = 0.01, swing: float = 0.12, height_m: float = 1.75,
-                    lift: dict[str, np.ndarray] | None = None, height_noise: float = 0.0) -> pd.DataFrame:
+                    lift: dict[str, np.ndarray] | None = None, height_noise: float = 0.0,
+                    swing_widen: bool = False) -> pd.DataFrame:
     """足元の軌跡（側 → (n, 2)）を写した ``players.csv`` の形。揺れの大きさは枠の高さに対する割合。
 
     ``lift``（側 → (n,) [m]）があれば、そのコマは足が床からその高さだけ浮いている（スプリットステップ・ジャンプ。
@@ -81,6 +82,10 @@ def observe_players(t: np.ndarray, feet: dict[str, np.ndarray], camera: Camera, 
     ``height_noise`` は枠の上の辺だけのコマごとの揺れ（枠の高さに対する割合の標準偏差）。実動画の枠の高さは
     コマごとに 0.9〜1.8% 揺れる（頭の向き・腕の上げ下げ）が、上の 4 つは足元と頭を同じだけ動かすので高さは変わらない。
     既定の 0 では乱数を引かず、前と同じ結果になる。
+
+    ``swing_widen`` なら、``swing`` で枠の中央がずれる分だけ、腕を伸ばした側の辺だけが外へ出て枠が広がる
+    （反対の辺は足の上に残る。実動画の枠の幅は打った時刻の前後 0.2 秒で平均 1.0〜1.15 倍、いちばん広いコマで 1.2〜1.4 倍になる）。
+    既定の False では、枠は幅を変えずに丸ごと横へずれる（前と同じ結果）。
     """
     rows = []
     fps = 1.0 / float(np.median(np.diff(t)))
@@ -97,13 +102,15 @@ def observe_players(t: np.ndarray, feet: dict[str, np.ndarray], camera: Camera, 
         # 止まったコマ（速さが小さい）の始まりごとに 1 回打つ
         speed = np.r_[0.0, np.hypot(*np.diff(xy, axis=0).T)] * fps
         still = speed < 0.05
+        wide = np.zeros(n)
         for k in np.flatnonzero(still & ~np.r_[False, still[:-1]]):
             w = (t - t[k]) / 0.35
             bump = np.where(np.abs(w) < 1, 0.5 * (1 + np.cos(np.pi * w)), 0.0)
             noise[:, 0] += rng.choice([-1, 1]) * swing * bump * h
+            wide += 2 * swing * bump * h
         uv = foot + noise
         X = floor_point(camera, uv)
-        w = 0.4 * h
+        w = 0.4 * h + (wide if swing_widen else 0.0)
         top = uv[:, 1] - h
         if height_noise > 0:
             top = top + rng.normal(0, height_noise, n) * h

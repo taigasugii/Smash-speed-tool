@@ -8,7 +8,7 @@ from scipy.io import wavfile
 from smash_speed.config import load_config
 from smash_speed.events import audio_onsets
 from smash_speed.hits import (Hit, _drop_same_side, _most_likely_sides, find_hits, hits_to_shots, match_hits,
-                              player_reach, synthetic_benchmark, track_breaks)
+                              player_reach, synthetic_benchmark, track_breaks, unused_onsets)
 from smash_speed.physics import PhysicsParams
 from smash_speed.synth import write_click_audio
 from smash_speed.synth_rally import make_rally, observe_rally, rally_camera
@@ -139,6 +139,156 @@ def test_reversal_inside_a_gap_is_a_hit():
     br = track_breaks(_det(np.r_[t1, t2], uv), fps, noise_px=1.0)
     assert [b.kind for b in br] == ["track_start", "track_gap"]
     assert br[1].t == pytest.approx(0.65, abs=0.05)
+    assert not br[1].apex
+
+
+def test_unseen_apex_without_a_click_is_not_a_hit():
+    """頂点の近くでシャトルを見落とすと、上がる所と下りる所で向きが逆に見える。音のある動画で、見えない間に
+    打球音がなく、前後が 1 本の 2 次式に乗るときは打球にしない（音がない動画・見えない間に音があるときは前のまま）。"""
+    fps = 240.0
+    t1 = np.arange(0, 0.3, 1 / fps)
+    t2 = np.arange(0.65, 1.0, 1 / fps)
+    t = np.r_[t1, t2]
+    rng = np.random.default_rng(0)
+    uv = np.c_[600 + 120 * t, 600 - 940 * t + 1000 * t ** 2] + rng.normal(0, 0.5, (len(t), 2))
+    det = _det(t, uv)
+    br = track_breaks(det, fps)
+    assert [b.kind for b in br] == ["track_start", "track_gap"] and br[1].apex
+    clicks = [(0.0, 30.0), (1.2, 30.0)]   # 打った所と、相手が打ち返した所（どちらも見えない間の外）
+    assert [h.method for h in find_hits(det, fps, clicks)] == ["audio+track"]
+    # 見えない間に打球音があれば、前のまま打球にする
+    hs = find_hits(det, fps, clicks + [(0.55, 30.0)])
+    assert len(hs) == 2 and hs[1].method == "audio+track"
+    # 音のない動画は前のまま
+    assert [h.method for h in find_hits(det, fps)] == ["track_start", "track_gap"]
+    # 打ち返した所（横の向きも逆になる）は印を付けない
+    uv2 = np.r_[uv[:len(t1)], np.c_[700 - 300 * (t2 - 0.65), 560 + 200 * (t2 - 0.65)]]
+    br2 = track_breaks(_det(t, uv2), fps)
+    assert br2[-1].kind == "track_gap" and not br2[-1].apex
+
+
+@pytest.mark.parametrize("t_cross", [2.15, 2.135])
+def test_click_inside_a_gap_keeps_its_time(t_cross):
+    """途切れた所の打球は、前後の式を延ばして交わる時刻が確かでないので、強い打球音の遅れを引いた時刻が見えなかった間に
+    入っていれば、軌道の時刻と 30 ms より離れていても音の時刻にする（S34。弱い音・見える所では前のまま軌道の時刻）。"""
+    fps = 240.0
+    t = np.arange(0, 2.6, 1 / fps)
+    uv = np.zeros((len(t), 2))
+    hits_true = [0.5, 1.0, 1.5, 2.2]
+    for i, (a, b) in enumerate(zip([0.0, 0.5, 1.0], hits_true[:3])):   # 左右に打ち返す
+        m = (t >= a) & (t < b)
+        s = t[m] - a
+        uv[m] = np.c_[(600 + 800 * s) if i % 2 == 0 else (1000 - 800 * s), 500 - 300 * s + 600 * s ** 2]
+
+    def after(tt):   # 2.2 s に打ったロブ
+        s = tt - 2.2
+        return np.c_[1000 - 150 * s, 540 - 1400 * s + 900 * s ** 2]
+    m = (t >= 1.5) & (t < 2.2)   # 画面の上ではほとんど動かないプッシュ。延ばすと t_cross のロブの位置に向かう
+    uv[m] = after(np.array([t_cross]))[0] + np.c_[60 * (t[m] - t_cross), 30 * (t[m] - t_cross)]
+    uv[t >= 2.2] = after(t[t >= 2.2])
+    keep = (t <= 1.8) | (t >= 2.2)
+    rng = np.random.default_rng(0)
+    det = _det(t[keep], uv[keep] + rng.normal(0, 0.3, (keep.sum(), 2)))
+    clicks = [(h + 0.01, 50.0) for h in hits_true]
+    hs = find_hits(det, fps, clicks)
+    assert len(hs) == 4 and hs[-1].method == "audio+track"
+    assert abs(hs[-1].t_track - 2.2) > 0.03       # 軌道の時刻はずれる
+    assert hs[-1].t == pytest.approx(2.2, abs=0.005)
+    # 弱い音は前のまま軌道の時刻
+    hs = find_hits(det, fps, clicks[:3] + [(2.21, 20.0)])
+    assert hs[-1].method == "track" and hs[-1].t == hs[-1].t_track
+    # 見える所の打球で音の時刻が離れていれば、前のまま軌道の時刻
+    hs = find_hits(det, fps, [clicks[0], (1.0 + 0.01 + 0.05, 50.0), clicks[2]])
+    assert hs[1].method == "track" and hs[1].t == pytest.approx(1.0, abs=0.005)
+
+
+def _gap_rally(apex):
+    """240 fps で 0.5・1.0・1.6・2.3 s に打つ。1.3〜2.0 s は見えない。``apex`` なら 1.0 s からの球は上がって下りる 1 本の
+    軌道で、1.6 s に頂点の近くで打たれる。偽なら、1.6 s の打球の後は見えなくなる前の軌道を延ばした線と 1.42 s で交わる直線。"""
+    fps = 240.0
+    t = np.arange(0, 2.8, 1 / fps)
+    uv = np.zeros((len(t), 2))
+    for i, (a, b) in enumerate(zip([0.0, 0.5, 1.0], [0.5, 1.0, 1.6])):   # 左右に打ち返す
+        m = (t >= a) & (t < b)
+        s = t[m] - a
+        uv[m] = np.c_[(600 + 800 * s) if i % 2 == 0 else (1000 - 800 * s), 500 - 300 * s + 600 * s ** 2]
+    m = (t >= 1.0) & (t < 2.3) if apex else (t >= 1.6) & (t < 2.3)
+    if apex:
+        s = t[m] - 1.0
+        uv[m] = np.c_[600 + 300 * s, 500 - 600 * s + 500 * s ** 2]
+    else:
+        p, vb, va, tc = np.array([840.0, 464.0]), np.array([800.0, 60.0]), np.array([-700.0, 150.0]), 1.42
+        uv[m] = p + vb * (tc - 1.3) + va * (t[m] - tc)[:, None]
+    m = t >= 2.3
+    uv[m] = uv[np.flatnonzero(m)[0] - 1] + np.c_[-700 * (t[m] - 2.3), -200 * (t[m] - 2.3)]
+    keep = (t <= 1.3) | (t >= 2.0)
+    rng = np.random.default_rng(0)
+    return _det(t[keep], uv[keep] + rng.normal(0, 0.3, (keep.sum(), 2))), fps
+
+
+def test_click_inside_an_apex_gap_is_the_same_hit():
+    """前後が上がって下りる 1 本の軌道に乗る途切れた所は、前後の式を延ばして交わる時刻が打球から大きくずれ、見えない間の
+    打球音と組にならず、途切れた所の打球と音だけの打球の 2 本になっていた（S44。合成の角 240 fps 乱数 0 で 7.32 秒と 7.61 秒）。
+    見えない間の強い打球音は、途切れた所の打球と組にして音の時刻にする（弱い音・頂点に見えない途切れは前のまま交わる時刻）。"""
+    hits_true = [0.5, 1.0, 1.6, 2.3]
+    clicks = [(h + 0.01, 50.0) for h in hits_true]
+    det, fps = _gap_rally(apex=True)
+    hs = find_hits(det, fps, clicks)
+    m = match_hits(hs, hits_true, tol_s=0.01)
+    assert len(hs) == 4 and m["fp"] == 0 and m["fn"] == 0
+    assert hs[2].method == "audio+track" and abs(hs[2].t_track - 1.6) > 0.1   # 軌道の時刻は大きくずれている
+    # 弱い音（見えない所の音だけでは打球にしない強さ）は前のまま交わる時刻
+    hs = find_hits(det, fps, clicks[:2] + [(1.61, 20.0)] + clicks[3:])
+    assert len(hs) == 4 and hs[2].method == "track_gap" and hs[2].t == hs[2].t_track
+    # 頂点に見えない途切れは、向きの変化が音のない別の打球のことがあるので、前のまま交わる時刻の打球を残す
+    det, fps = _gap_rally(apex=False)
+    hs = find_hits(det, fps, clicks)
+    assert any(h.method == "track_gap" and abs(h.t - 1.6) > 0.1 for h in hs)
+
+
+def test_racket_points_on_the_track_do_not_move_the_hit_away_from_a_strong_click():
+    """打つ前後にシャトルが隠れ、振ったラケットの点が飛んできた軌道の続きになると、向きの変化は打球から 0.1〜0.2 秒ずれて
+    打球音と組にならない（S41。雑音を足した合成の角の低いカメラで、時刻のずれた打球の 19/20 組がこれ）。強い音の 0.2 秒以内の
+    音のない向きの変化は、同じ打球として音の時刻にする（前の形は変化の時刻のままで、音は捨てていた）。"""
+    fps = 30.0
+    t = np.arange(0, 2.5, 1 / fps)
+    hits_true = [0.5, 1.0, 1.5, 2.0]
+    uv = np.full((len(t), 2), np.nan)
+    for i, (a, b) in enumerate(zip([0.0, *hits_true], [*hits_true, 2.5])):   # 左右に打ち返す
+        m = (t >= a) & (t < b)
+        s = t[m] - a
+        uv[m] = np.c_[(500 + 900 * s) if i % 2 == 0 else (950 - 900 * s), 400 - 200 * s + 500 * s ** 2]
+    # 1.0 s の打球：0.95 s から 1.14 s まで、シャトルの代わりに近くでゆっくり動くラケットの点が同じ軌道に続く
+    m = (t >= 0.95) & (t < 1.14)
+    uv[m] = uv[np.flatnonzero(m)[0] - 1] + np.c_[60 * (t[m] - 0.95), 120 * (t[m] - 0.95)]
+    rng = np.random.default_rng(0)
+    det = _det(t, uv + rng.normal(0, 1.0, uv.shape))
+    clicks = [(h + 0.03, 40.0) for h in hits_true]
+    near = lambda hs: [h for h in hs if abs(h.t - 1.0) < 0.25]   # noqa: E731
+    old = near(find_hits(det, fps, clicks, wide_match_s=0.08))
+    assert len(old) == 1 and old[0].method == "track" and old[0].t - 1.0 > 0.08
+    hs = find_hits(det, fps, clicks)
+    m = match_hits(hs, hits_true, tol_s=0.02)
+    assert m["fp"] == 0 and m["fn"] == 0
+    new = near(hs)
+    assert new[0].method == "audio+track" and new[0].t_audio is not None and new[0].t_track - 1.0 > 0.08
+    # 弱い音（隣のコート・足音くらい）は前のまま
+    weak = near(find_hits(det, fps, [c if abs(c[0] - 1.03) > 1e-9 else (1.03, 20.0) for c in clicks]))
+    assert len(weak) == 1 and weak[0].method == "track"
+
+
+def test_unused_onsets_are_strong_clicks_with_the_shuttle_seen_around():
+    """打球にしなかった強い打球音のうち、前後にシャトルが見えていたものだけを、打球音の遅れを引いた時刻で返す（S33）。"""
+    t = np.r_[np.arange(0.0, 1.0, 1 / 60), np.arange(1.5, 2.0, 1 / 60)]
+    det = _det(t, np.c_[100 + 50 * t, 200 + 10 * t])
+    hits = [Hit(0.2, "h", "audio+track", t_audio=0.24), Hit(0.7, "o", "audio+track", t_audio=0.74),
+            Hit(1.6, "h", "track")]
+    onsets = [(0.24, 50.0), (0.74, 50.0), (0.54, 40.0), (0.44, 10.0), (1.24, 60.0)]
+    out = unused_onsets(hits, onsets, det)
+    # 0.54 s（遅れ 0.04 s を引いて 0.50 s）だけ。打球と組の音・弱い音・シャトルの見えない間（1.0〜1.5 s）の音は返さない
+    assert [round(h.t, 3) for h in out] == [0.5]
+    assert out[0].method == "audio" and out[0].t_audio == 0.54 and out[0].side == ""
+    assert unused_onsets(hits, None, det) == []
 
 
 def test_sides_alternate_but_follow_strong_votes():
@@ -298,3 +448,171 @@ def test_closed_form_fit_matches_polyfit():
     with pytest.warns(np.exceptions.RankWarning):
         c = _fit(t2, uv2, 0.0)
         assert np.allclose(c, [np.polyfit(t2, uv2[:, j], 2) for j in range(2)])
+
+
+def test_hit_position_fixes_the_sides_from_a_corner_camera():
+    """角のカメラで、コートを横切る球の動く向きだけでは打った側が途中から反対になるラリーが、打った時刻の位置も見ると合う
+    （調整に使っていない乱数 118 を含む 3 ラリー）。シャトルが見えていない打球の票は 0。"""
+    from smash_speed.config import load_config
+    from smash_speed.hits import _most_likely_sides, assign_sides, position_votes, side_votes
+    from smash_speed.physics import PhysicsParams
+    from smash_speed.synth_rally import corner_rally_camera, make_rally, observe_rally
+
+    phys, cam = PhysicsParams.from_config(load_config()), corner_rally_camera()
+    old = new = n = 0
+    for seed in (1, 17, 118):
+        r = make_rally(np.random.default_rng([seed, 3]), phys, n_shots=10)
+        det = observe_rally(r, cam, 30.0, phys, np.random.default_rng([seed, 4]), noise_px=1.0, dropout=0.05)
+        onsets = [(g.t_hit + float(np.linalg.norm(cam.center - g.p0)) / 343.0, 40.0) for g in r.segments]
+        hits = find_hits(det, 30.0, onsets)       # カメラを渡さないので、側はまだ決まらない
+        sides = [_most_likely_sides(side_votes(hits, det, cam), 0.9)]
+        assign_sides(hits, det, cam)
+        sides.append([h.side for h in hits])
+        for h, *ab in zip(hits, *sides):          # 余分な打球は、側を決めるときには入れ、数えるときは外す
+            g = min(r.segments, key=lambda g: abs(g.t_hit - h.t))
+            if abs(g.t_hit - h.t) < 0.05:
+                old, new, n = old + (ab[0] == g.side), new + (ab[1] == g.side), n + 1
+    assert new >= old + 5 and new >= 0.75 * n
+    assert position_votes([Hit(-5.0)], det, cam) == [0.0]
+
+
+def test_two_clear_hits_are_kept_even_when_the_sides_look_the_same():
+    """同じ側が続いたと出ても、2 本とも打球音とはっきりした向きの変化がそろっていれば捨てない（側の方が違う）。片方が小さな変化なら捨てる。"""
+    def pair(score):
+        return [Hit(1.0, side="o", method="audio+track", score=3.9, audio_strength=40.0),
+                Hit(1.5, side="o", method="audio+track", score=score, audio_strength=40.0)]
+
+    assert len(_drop_same_side(pair(2.5), None, 0.6, strong_score=2.0)[0]) == 2
+    assert len(_drop_same_side(pair(1.2), None, 0.6, strong_score=2.0)[0]) == 1
+    assert len(_drop_same_side(pair(2.5), None, 0.6)[0]) == 1
+
+
+def test_weak_wobble_pairs_only_with_a_click_as_loud_as_the_hits(monkeypatch):
+    """軌道の変化と組にならなかった打球音の近くの小さな向きの変化は、音の強さが組になった打球音の中央値の 0.9 倍以上のときだけ
+    打球にする（S54）。雑音を足した合成の角の低いカメラ（乱数 0 の 1 場面）で、隣のコートの音・足音と飛んでいる途中の揺れが
+    組になった見つけすぎが減り、見つけた打球は減らない。0 にすると前と同じ。"""
+    import smash_speed.hits as H
+    from smash_speed.synth_clutter import hits_benchmark
+
+    kw = dict(camera_name="corner_low", n_sessions=1, n_rallies=5, fps=30.0, seed=0, use_audio=True)
+    new = hits_benchmark(**kw)
+    f = H.find_hits
+    monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(weak_min_ratio=0.0), **k)))
+    old = hits_benchmark(**kw)
+    assert new["fp"] < old["fp"] and new["tp"] >= old["tp"]
+
+
+def test_weak_click_counts_when_its_time_agrees_with_the_wobble(monkeypatch):
+    """弱い打球音でも、音の遅れを引いた時刻と小さな向きの変化が合えば打球にする（50 fps 以上だけ）。雑音を足した合成の横 60 fps
+    （乱数 53 の 1 場面）で、落ちていたネット前などの柔らかい打球が戻り、見つけすぎは増えない。30 fps では何も変わらない。"""
+    import smash_speed.hits as H
+    from smash_speed.synth_clutter import hits_benchmark
+
+    f = H.find_hits
+    for fps in (60.0, 30.0):
+        kw = dict(camera_name="side", n_sessions=1, n_rallies=5, fps=fps, seed=53, use_audio=True)
+        monkeypatch.setattr(H, "find_hits", f)
+        new = hits_benchmark(**kw)
+        monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(weak_time_tol_s=0.0), **k)))
+        old = hits_benchmark(**kw)
+        if fps >= 50:
+            assert new["tp"] > old["tp"] and new["fp"] <= old["fp"]
+        else:
+            assert (new["tp"], new["fp"]) == (old["tp"], old["fp"])
+
+
+def test_click_at_a_smooth_apex_is_not_a_hit(monkeypatch):
+    """打球音があるから打球にする小さな向きの変化（しきい値の 1.2 倍未満）でも、前後の点が 1 本の 2 次式に乗る（なめらかに飛んでいる
+    途中の頂点）なら打球にしない（S57。IMG_5109_1 の 14.59 秒）。前後で向きが本当に変わる所は、同じ大きさの変化・音でも打球のまま。
+    ``smooth_noise=0`` なら前と同じ。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+    rng = np.random.default_rng(3)
+    t = np.arange(60) / fps
+    # 0〜1 秒：頂点（0.5 秒）を通る放物線。1〜2 秒：1.5 秒で向きが折れる（打球）
+    u = np.where(t < 1.0, 300 + 600 * t, 900 + 600 * (t - 1.0))
+    v = np.where(t < 1.0, 700 - 800 * t + 800 * t ** 2, 500 + 300 * np.abs(t - 1.5))
+    det = _det(t, np.stack([u, v], axis=1) + rng.normal(0, 1.0, (60, 2)))
+    fake = [H.TrackBreak(0.5, 1.05, "track"), H.TrackBreak(1.5, 1.05, "track")]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: [b for b in fake if k.get("threshold_scale", 1.0) == 1.0])
+    onsets = [(0.51, 40.0), (1.51, 40.0)]
+    got = [round(h.t, 1) for h in find_hits(det, fps, onsets)]
+    assert got == [1.5]
+    assert [round(h.t, 1) for h in find_hits(det, fps, onsets, smooth_noise=0.0)] == [0.5, 1.5]
+
+
+def test_smooth_apex_rule_drops_clutter_false_hits(monkeypatch):
+    """雑音を足した合成の角の低いカメラ（乱数 2 の 3 場面）で、頂点の近くで鳴った別の音と組になった見つけすぎが減り、見つけた打球は減らない（S57）。"""
+    import smash_speed.hits as H
+    from smash_speed.synth_clutter import hits_benchmark
+
+    kw = dict(camera_name="corner_low", n_sessions=3, n_rallies=5, fps=30.0, seed=2, use_audio=True)
+    new = hits_benchmark(**kw)
+    f = H.find_hits
+    monkeypatch.setattr(H, "find_hits", lambda *a, **k: f(*a, **dict(dict(smooth_noise=0.0), **k)))
+    old = hits_benchmark(**kw)
+    assert new["fp"] < old["fp"] and new["tp"] >= old["tp"]
+
+
+def test_click_after_the_shuttle_fell_out_of_sight_is_not_a_hit(monkeypatch):
+    """軌道の変化のない打球音で、直前に落ちながら写っていたシャトルが音の 0.3 秒より前に消え、直後 0.5 秒も写らないものは、
+    床に落ちた後の音（拾う・球を渡す）として打球にしない（S61。IMG_5109_1 の 9.53 秒）。最後に上がっていた球・画面の端から
+    出た球・強い音は打球のまま。``landed_gap_s=0`` なら前と同じ。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+
+    def det_for(rise: bool = False, edge: bool = False):
+        t1 = np.arange(0, 1.5, 1 / fps)        # 0〜1.5 秒：写っていて、最後は落ちて（画像の下へ）消える
+        t2 = np.arange(2.6, 3.2, 1 / fps)      # 2.6 秒から次の球
+        v1 = 400 + (-300 if rise else 300) * t1
+        u1 = (2500 + 0 * t1) if edge else 300 + 400 * t1
+        uv = np.concatenate([np.stack([u1, v1], 1), np.stack([1200 - 300 * (t2 - 2.6), 300 + 0 * t2], 1)])
+        return _det(np.concatenate([t1, t2]), uv)
+
+    fake = [H.TrackBreak(x, 2.0, "track") for x in (0.3, 0.7, 1.1)]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: fake if k.get("threshold_scale", 1.0) == 1.0 else [])
+    onsets = [(0.3, 40.0), (0.7, 40.0), (1.1, 40.0)]
+    kw = dict(frame_size=(2530, 1422))
+
+    def times(det, s=40.0, **k):
+        return [round(h.t, 1) for h in find_hits(det, fps, onsets + [(1.9, s)], **kw, **k)]
+
+    assert times(det_for()) == [0.3, 0.7, 1.1]
+    assert times(det_for(), landed_gap_s=0.0) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(rise=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(edge=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), s=70.0) == [0.3, 0.7, 1.1, 1.9]
+
+
+def test_hit_out_of_sight_takes_the_weak_click_where_the_shuttle_vanished(monkeypatch):
+    """シャトルが見えない間の音だけの打球は、その前にシャトルが消えたコマと重なる弱い音があり、画面の端から入り直せば、その音の時刻にする
+    （打ってすぐ画面の外へ出た球。S62。IMG_5109_2 の 0.34 秒）。消えた所が画像の端・画面の中ほどでまた写る・基礎打ち・重なる音がない・``end_audio_s=0`` なら前のまま。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+
+    def det_for(edge: bool = False, inside: bool = False):
+        t1 = np.arange(0, 1.5, 1 / fps)        # 0〜1.47 秒：写っていて、画面の中ほどで消える
+        t2 = np.arange(2.2, 2.8, 1 / fps)      # 2.2 秒に上から入る（inside なら画面の中ほどでまた写る）
+        u1 = (2500 + 0 * t1) if edge else 300 + 400 * t1
+        v2 = (400 if inside else 20) + 300 * (t2 - 2.2)
+        uv = np.concatenate([np.stack([u1, 300 + 200 * t1], 1), np.stack([1200 - 300 * (t2 - 2.2), v2], 1)])
+        return _det(np.concatenate([t1, t2]), uv)
+
+    fake = [H.TrackBreak(x, 2.0, "track") for x in (0.3, 0.7, 1.1)]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: fake if k.get("threshold_scale", 1.0) == 1.0 else [])
+    onsets = [(0.3, 40.0), (0.7, 40.0), (1.1, 40.0), (1.9, 40.0)]
+    kw = dict(frame_size=(2530, 1422))
+
+    def times(det, extra=((1.48, 20.0),), **k):
+        return [round(h.t, 2) for h in find_hits(det, fps, sorted(onsets + list(extra)), **kw, **k)]
+
+    assert times(det_for()) == [0.3, 0.7, 1.1, 1.48]
+    assert times(det_for(), end_audio_s=0.0) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(edge=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(inside=True)) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), rally_both_sides=False) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), extra=()) == [0.3, 0.7, 1.1, 1.9]
+    assert times(det_for(), extra=((1.25, 20.0),)) == [0.3, 0.7, 1.1, 1.9]   # まだ見えている間の音
