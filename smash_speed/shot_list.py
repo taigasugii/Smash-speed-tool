@@ -485,6 +485,21 @@ def rally_groups(hits: list[Hit], gap_s: float) -> list[list[int]]:
     return groups
 
 
+def _redecide_sides(hits: list[Hit], idx: list[int], det: pd.DataFrame, camera: Camera,
+                    players: pd.DataFrame | None = None) -> None:
+    """1 つのラリーの打球（``hits`` の番号 ``idx``）の打った側を、この打球だけで決め直して ``hits`` に入れる（元の ``Hit`` は変えない）。
+
+    打った側は「ふつう交互」を手がかりに決めているので、間の打球を外すと、残った打球の側がそこから先（または前）でずれたままになる。
+    """
+    part = [replace(hits[i]) for i in idx]
+    reach = None
+    if players is not None and len(players) and {"t", "side", "x0", "y0", "x1", "y1"} <= set(players.columns):
+        reach = player_reach(part, det, players)
+    assign_sides(part, det, camera, np.inf, reach=reach)
+    for i, h in zip(idx, part):
+        hits[i] = replace(h, side=h.side or hits[i].side)
+
+
 def _same_groups(hits: list[Hit], owner: dict[int, int], n: int) -> list[list[int]]:
     """打球を足した・外した後の ``hits`` の、今のラリー（``owner``：打球の id → ラリーの番号、``n`` 個）のままの番号の組。
     間隔から分け直すと、間の打球を外して間が空いた所でラリーが割れ、当てはめ済みの番号とずれる。"""
@@ -610,6 +625,8 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                                  workers, cfg.get("events", {}).get("speed_of_sound_mps", 343.0), backend=backend)
             if drop:
                 gone = {i for _, i, _ in drop}
+                for g in sorted({g for g, _, _ in drop}):   # 残った打球の側は、外した打球も数えて交互に決めたものなので決め直す
+                    _redecide_sides(hits, [i for i in groups[g] if i not in gone], det, camera, players)
                 for _, i, side in drop:   # 前の打球の当てはめがなかったときは、つないだ飛行の打点の側にする
                     if side:
                         hits[i - 1] = replace(hits[i - 1], side=side)
