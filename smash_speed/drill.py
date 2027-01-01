@@ -36,7 +36,7 @@ from smash_speed.video_io import check_video, probe
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
-HITS_VERSION = 6     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+HITS_VERSION = 7     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
 SEGMENTS_ONLY_SINCE = 5   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
 
 
@@ -843,6 +843,10 @@ class SegmentOptions:
     # この倍より短く、シャトルが床の近く（``floor`` の高さより画像の高さのこの割合だけ上）まで落ちていなければ、区切らずに見落としとみなす
     same_miss_factor: float = 2.5   # 0 なら、いつも区切る
     same_low_margin: float = 0.1
+    # 逆に、同じ人が続けて打ったと出て、その間にシャトルが ``floor`` の高さより画像の高さのこの割合だけ下まで落ちていれば、間が短くても区切る
+    # （ネットに掛けた球・落ちた球を拾ってすぐ出し直した。練習の動画 4 本で、正解で同じ打ち合いの所には当たらない。S56。None なら使わない）
+    same_floor_margin: float | None = 0.0
+    same_floor_min_hits: int = 2    # ただし、前と後の打ち合いがどちらもこの本数以上続くときだけ（とぎれの間の拾う音どうしを細かく区切らない）
     # 球を拾った音・打ち損ねの後の球出し（S51）：同じ人が続けて打ったと出て、間が ``tempo`` の ``serve_gap_factor`` 倍以下と短くても、
     # 後の打球音が前のこの倍以上強く、動画の中の打球音の中央値の ``serve_audio`` 倍以上なら、後の打球を新しい球出しとして区切る
     # （練習の動画 4 本の同じ側が続いた 18 か所のうち、これに当たる 5 か所はどれも前が拾った音などの偽の打球か、本当のとぎれ。0 なら使わない）
@@ -928,7 +932,8 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     - 間が ``max_gap_s`` より長く、その間シャトルがあまり見えていない（``gap``）
     - 間がふだんより長く、その間シャトルが ``blank_s`` より長く続けて見えない（``blank``。落ちて拾い、球を出し直した）
     - 同じ人が続けて打ったと出て（G3 の打った側）、間が ``same_side_gap_s`` より長い（``same_side``。ただし間がふだんの 2 つ分ほどで、
-      シャトルが高いままなら、相手の打球の見落としとみて区切らない）
+      シャトルが高いままなら、相手の打球の見落としとみて区切らない。逆に床の高さまで落ちていれば、間が短くても区切る。
+      ``SegmentOptions.same_floor_margin``）
     - 間がふだんより長く、その間シャトルがふだんより低い所（床の近く）まで落ちた（``floor``）
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
     区切った後、打ち合いの端にある「シャトルが動いていない打球音」（``_silent_sound``）は打ち合いに入れない（それだけの打ち合いは消える）。
@@ -977,7 +982,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
         frac = visible_fraction(vis_t, dt, a.t, b.t)
         return bool((frac is not None and frac >= o.join_frac) or _longest_blank(vis_t, a.t, b.t) <= o.join_blank_factor * tempo)
 
-    for a, b, low in zip(hs[:-1], hs[1:], lows):
+    def _reason(a: Hit, b: Hit, low: float | None) -> str:
         gap = b.t - a.t
         reason = ""
         if gap > o.hard_gap_s:
@@ -1001,6 +1006,22 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
             reason = "serve"
         if not reason and low is not None and low > floor_y and gap > o.floor_gap_factor * tempo:
             reason = "floor"
+        return reason
+
+    pair_reasons = [_reason(a, b, low) for a, b, low in zip(hs[:-1], hs[1:], lows)]
+    if o.same_floor_margin is not None and np.isfinite(floor_y):
+        # 同じ人が続けて打ち、間にシャトルが床の高さまで落ちた所は、前と後がどちらも ``same_floor_min_hits`` 本以上続く打ち合いなら区切る
+        cut = [i for i, r in enumerate(pair_reasons) if r] + [len(hs) - 1]
+        for i, (a, b, low) in enumerate(zip(hs[:-1], hs[1:], lows)):
+            if pair_reasons[i] or not (a.side and a.side == b.side and low is not None
+                                       and low > floor_y + o.same_floor_margin * height):
+                continue
+            k = int(np.searchsorted(cut, i))
+            before = i + 1 - (cut[k - 1] + 1 if k > 0 else 0)
+            after = cut[k] - i
+            if before >= o.same_floor_min_hits and after >= o.same_floor_min_hits:
+                pair_reasons[i] = "same_side"
+    for a, b, low, reason in zip(hs[:-1], hs[1:], lows, pair_reasons):
         if reason == "serve":
             groups[-1].pop()        # 球出しの直前の弱い音は、拾った音などで打ち合いの打球ではない
             if len(groups[-1]) == 1:

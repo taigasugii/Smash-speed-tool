@@ -89,6 +89,26 @@ def test_a_loud_serve_right_after_a_pickup_sound_splits():
     assert seg.n_hits.tolist() == [9] and seg.t_start.iloc[0] == 1.5
 
 
+def test_same_player_again_after_the_shuttle_hit_the_floor_splits_even_when_quick():
+    # ネットに掛けて床に落ちた球を、同じ人がすぐ（ふだんの間ほどで）出し直す（S56）：間にシャトルが床の高さまで落ちていれば区切る
+    first = 1.0 + 0.7 * np.arange(8)                       # 最後（5.9 秒）は奥の人
+    again = first[-1] + 0.75 + 0.7 * np.arange(7)          # 6.65 秒に同じ奥の人が出し直す
+    sides = ["ho"[k % 2] for k in range(8)] + ["oh"[k % 2] for k in range(7)]
+    t = np.r_[first, again]
+    det = _det(t[-1] + 1, [(0.9, t[-1] + 0.5)])
+    det.loc[det.visible > 0, "y_px"] = 500.0
+    fallen = det.copy()
+    fallen.loc[det.timestamp.between(first[-1] + 0.1, again[0] - 0.1), "y_px"] = 1000.0
+    seg = split_streaks(_hits(t, sides), fallen, W, H)
+    assert seg.n_hits.tolist() == [8, 7] and seg.reason.iloc[0] == "same_side"
+    # シャトルが高いままなら（相手の打球の見落とし）、決まりを切れば落ちても、区切らない
+    assert split_streaks(_hits(t, sides), det, W, H).n_hits.tolist() == [15]
+    assert split_streaks(_hits(t, sides), fallen, W, H, SegmentOptions(same_floor_margin=None)).n_hits.tolist() == [15]
+    # 後が 1 本だけ（とぎれの間の拾う音など）なら区切らない
+    short = len(first) + 1
+    assert split_streaks(_hits(t[:short], sides[:short]), fallen, W, H).n_hits.tolist() == [short]
+
+
 def test_one_missed_hit_of_the_partner_does_not_split():
     # 相手の打球を 1 本見落として同じ人が続いて見えても、間が 2 本分ほどでシャトルが高いままなら続いている。床の近くまで落ちれば区切る
     t = np.r_[1.0 + 0.7 * np.arange(7), 5.2 + 1.4 + 0.7 * np.arange(6)]
