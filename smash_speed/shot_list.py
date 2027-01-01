@@ -1156,7 +1156,10 @@ def recorded_at(meta: VideoMeta) -> str | None:
 
 
 def summarize(shots: list[Shot]) -> dict[str, Any]:
-    """種類ごとの本数・平均と最高の初速 [km/h]。``n_reliable`` は確かな初速の本数（0 なら、確かさの低いものだけで出した値）。"""
+    """種類ごとの本数・平均と最高の初速 [km/h]。``n_reliable`` は確かな初速の本数（0 なら、確かさの低いものだけで出した値）。
+
+    画面には整数で出す。0.1 の位でそろえてから整数にすると、1 本ずつの表と 1 ずれることがある（66.51 → 66.5 → 66）ので、0.01 の位まで残す。
+    """
     out: dict[str, Any] = {}
     for k in SHOT_TYPES:
         mine = [s for s in shots if s.shot_type == k]
@@ -1164,8 +1167,8 @@ def summarize(shots: list[Shot]) -> dict[str, Any]:
             continue
         v = [s.speed_kmh for s in reliable(mine)]
         out[k] = {"label": SHOT_TYPE_LABELS[k], "n": len(mine), "n_reliable": sum(is_reliable(s) for s in mine),
-                  "mean_kmh": round(float(np.mean(v)), 1) if v else None,
-                  "max_kmh": round(float(np.max(v)), 1) if v else None}
+                  "mean_kmh": round(float(np.mean(v)), 2) if v else None,
+                  "max_kmh": round(float(np.max(v)), 2) if v else None}
     return out
 
 

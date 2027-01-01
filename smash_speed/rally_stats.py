@@ -55,8 +55,8 @@ def _speeds(shots: list[Shot]) -> dict[str, Any]:
     v = [s.speed_kmh for s in reliable(shots)]
     n = sum(s.speed_kmh is not None for s in shots)
     ok = sum(is_reliable(s) for s in shots)
-    return {"n_speed": n, "n_reliable": ok, "n_low_confidence": n - ok, "mean_kmh": round(float(np.mean(v)), 1) if v else None,
-            "max_kmh": round(float(np.max(v)), 1) if v else None}
+    return {"n_speed": n, "n_reliable": ok, "n_low_confidence": n - ok, "mean_kmh": round(float(np.mean(v)), 2) if v else None,
+            "max_kmh": round(float(np.max(v)), 2) if v else None}
 
 
 def type_table(shots: list[Shot]) -> dict[str, Any]:

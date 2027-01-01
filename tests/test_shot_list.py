@@ -47,6 +47,16 @@ def test_summarize_counts_and_speeds_by_type():
     assert s["net"]["n"] == 1 and s["net"]["max_kmh"] is None
 
 
+def test_summary_speeds_round_like_the_single_shots():
+    """まとめの最高・平均を整数にしても、1 本ずつの表（元の値をそのまま整数にする）と同じになる。"""
+    from smash_speed.rally_stats import type_table
+
+    for v in (66.508, 38.537, 66.46, 188.4951):
+        one = [Shot(1.0, shot_type="drop", speed_kmh=v, confidence=0.9)]
+        for t in (summarize(one), type_table(one)):
+            assert f"{t['drop']['max_kmh']:.0f}" == f"{t['drop']['mean_kmh']:.0f}" == f"{v:.0f}"
+
+
 def test_two_rallies_are_fitted_separately():
     """2 つのラリーの検出が 1 本につながっていても、ラリーごとに分けて当てはめ、種類と初速が出る。"""
     rng = np.random.default_rng(11)
