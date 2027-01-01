@@ -36,7 +36,7 @@ from smash_speed.video_io import check_video, probe
 HITS_FILE = "hits.csv"
 ONSETS_FILE = "onsets.csv"
 DETECT_INFO_FILE = "drill_detect.json"
-HITS_VERSION = 7     # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
+HITS_VERSION = 8    # 打球の見つけ方の版（``drill_detect.json`` の ``hits_version``）。本数・テンポが変わる直しをしたら上げる。違う版どうしは比べない
 SEGMENTS_ONLY_SINCE = 5   # この版から ``HITS_VERSION`` までは、打球の見つけ方は同じで、続いた打ち合いの区切り・つなぎ方・数え方だけが違う
 
 
@@ -862,6 +862,9 @@ class SegmentOptions:
     # この割合の位置より下で、間が ``tempo`` の ``floor_gap_factor`` 倍より長いとき（0 なら使わない）
     floor_gap_factor: float = 1.4
     floor_quantile: float = 0.95
+    # 区切った後、打球音だけで見つけた 1 本だけの打ち合いで、音が動画の中の打球音の中央値のこの倍より弱いものは消す（拾う音・隣のコートの音。
+    # 練習の動画 4 本の正解の 1 本だけの打ち合いは、どれも軌道の向きの変化もある球出し・ネット。S59。0 なら消さない）
+    lone_audio: float = 1.0
     # 打ち合いの端の「シャトルが動いていない打球」を外す（拾う所・隣のコートの音）：打球音だけで見つけた打球で、前も後も
     # ``silent_window_s`` の間にシャトルの写る広がり（横 + 縦。画像の幅が単位）が ``silent_span`` に満たないもの（0 なら使わない）。
     # 打つ人が画面の外にいる本当の打球が端で外れることもある（合成の区切りは少し下がる。JOURNAL 2026-11-29 G4b）
@@ -941,6 +944,7 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
     試合のラリーと違い、とぎれた後すぐ次が始まるので、「床に着いたか」（当てはめた軌道）は使えない。
     区切った後、打ち合いの端にある「シャトルが動いていない打球音」（``_silent_sound``）は打ち合いに入れない（それだけの打ち合いは消える）。
     ただし、隣の打球と打った側が違い、間もふだんどおりなら、画面の外で打った球として残す（``SegmentOptions.silent_keep_factor``）。
+    打球音だけで見つけた弱い 1 本だけの打ち合いも消す（``SegmentOptions.lone_audio``）。
 
     Returns: ``SEGMENT_COLUMNS`` の表（``reason`` は区切った理由：次の打ち合いとの間の判定。最後の行は ""。``maybe_miss`` は
     その区切りが打球の見落としだけかもしれない印。``SegmentOptions.join_max_factor``）。
@@ -1046,6 +1050,10 @@ def split_streaks(hits: list[Hit], det: pd.DataFrame | None, width: int, height:
                 del g[0]
             while g and not _in_rally(g[-1], g[-2:-1]) and _silent_sound(g[-1], t_v, uv_v, width, o):
                 del g[-1]
+    if o.lone_audio > 0:
+        for g in groups:
+            if len(g) == 1 and g[0].method == "audio" and g[0].audio_strength < o.lone_audio * loud_med:
+                del g[0]
     if not all(groups):
         reasons = [r for g, r in zip(groups, reasons) if g]
         joins = [j for g, j in zip(groups, joins) if g]

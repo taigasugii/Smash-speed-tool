@@ -109,6 +109,24 @@ def test_same_player_again_after_the_shuttle_hit_the_floor_splits_even_when_quic
     assert split_streaks(_hits(t[:short], sides[:short]), fallen, W, H).n_hits.tolist() == [short]
 
 
+def test_a_lone_weak_sound_between_rallies_is_not_a_rally():
+    # とぎれの間に、打球音だけで見つけた弱い 1 本（拾う音・隣のコートの音。シャトルは動いて写る）があっても、1 本だけの打ち合いにしない（S59）
+    def hits(spec):
+        return [Hit(float(t), side=s, audio_strength=float(a), method=m) for t, s, a, m in spec]
+
+    a = [(1.0 + 0.6 * k, "ho"[k % 2], 60.0, "audio+track") for k in range(8)]
+    b = [(20.0 + 0.6 * k, "ho"[k % 2], 60.0, "audio+track") for k in range(6)]
+    lone = [(12.0, "h", 30.0, "audio")]
+    det = _det(25.0, [(0.9, 24.0)])
+    near = det.timestamp.between(11.4, 12.6)
+    det.loc[near, "x_px"] = np.linspace(400.0, 1400.0, int(near.sum()))   # 音の前後にシャトルが動いて写る
+    assert split_streaks(hits(a + lone + b), det, W, H).n_hits.tolist() == [8, 6]
+    assert split_streaks(hits(a + lone + b), det, W, H, SegmentOptions(lone_audio=0.0)).n_hits.tolist() == [8, 1, 6]
+    # 軌道の向きの変化もある 1 本（ネットに掛けた球出し）や、強い音の 1 本は残す
+    for spec in ([(12.0, "h", 30.0, "audio+track")], [(12.0, "h", 90.0, "audio")]):
+        assert split_streaks(hits(a + spec + b), det, W, H).n_hits.tolist() == [8, 1, 6]
+
+
 def test_one_missed_hit_of_the_partner_does_not_split():
     # 相手の打球を 1 本見落として同じ人が続いて見えても、間が 2 本分ほどでシャトルが高いままなら続いている。床の近くまで落ちれば区切る
     t = np.r_[1.0 + 0.7 * np.arange(7), 5.2 + 1.4 + 0.7 * np.arange(6)]
