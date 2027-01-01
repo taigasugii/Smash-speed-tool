@@ -439,7 +439,7 @@ def test_failed_fits_are_dropped(kw, why):
 
 
 def test_speed_from_an_impossible_hit_point_is_hidden(monkeypatch):
-    """人が打てない所が打点になったショットは、初速だけを「出せず」にし、種類は残す。ほかのショットは変えない。"""
+    """人が打てない所が打点になったショットは、初速を「出せず」にして打点も消し、種類と着地は残す。ほかのショットは変えない。"""
     rally = make_rally(np.random.default_rng(2), PHYS, n_shots=3, t_start=0.5)
     det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
 
@@ -455,7 +455,12 @@ def test_speed_from_an_impossible_hit_point_is_hidden(monkeypatch):
     assert after[1].speed_kmh is None and after[1].speed_ci_low_kmh is None and after[1].v0 is None
     assert after[1].shot_type == before[1].shot_type and "人の打てない所" in after[1].note
     assert f"{before[1].speed_kmh:.0f} km/h" in after[1].note
+    assert after[1].hit_point is None and after[1].t_land_s == before[1].t_land_s and after[1].land_x_m == before[1].land_x_m
     assert [after[0], after[2]] == [before[0], before[2]]
+    # 着地も範囲の外なら、着地も消す
+    monkeypatch.setattr(shot_list, "possible_hit", lambda p: not np.allclose(p, bad) and p[2] > 0)
+    gone = run()[1]
+    assert gone.speed_kmh is None and gone.land_x_m is None and gone.land_y_m is None and gone.t_land_s is None
 
 
 def test_simulate_skips_absurd_speeds_quickly():

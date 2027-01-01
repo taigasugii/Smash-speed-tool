@@ -1154,11 +1154,13 @@ def _rally_shots(hs: list[Hit], fits: list[ShotFit], camera: Camera, phys: Physi
 
 
 def _hide_impossible(shots: list[Shot]) -> list[Shot]:
-    """人が打てない所（``speed_range.possible_hit``。コートのはるか外・床の下など）が打点になったショットの初速を「出せず」にする。
+    """人が打てない所（``speed_range.possible_hit``。コートのはるか外・床の下など）が打点になったショットの初速を「出せず」にし、打点も消す。
 
     カメラからの奥行きを取り違えた当てはめで、初速も同じだけずれる（合成のラリー 2405 本で、打てない所の 36 本は誤差の中央値 36%・
     20% 以内は 17%、打てる所は 6%・86%。IMG_5109_1 の 6.91 秒は、打点がエンドラインの 2.4 m 後ろで 479 km/h）。
-    種類はどちらも 94% 合うので、決めた後に初速だけを消す。
+    種類はどちらも 94% 合うので、決めた後に消す。着地は残す：ずれの中央値は打てない所 0.35 m・打てる所 0.27 m でほぼ同じ
+    （打点は 1.43 m と 0.41 m）なので、着地点の図・配球・ラリーの区切りに使える。ただし着地も
+    同じ範囲の外なら、当てはめ全体が外れているので消す（IMG_4521 の 232.21 秒は、コマが 5 つだけで着地が 34.5 m 先）。
     """
     for s in shots:
         if s.speed_kmh is None or s.hit_point is None or possible_hit(s.hit_point):
@@ -1166,6 +1168,9 @@ def _hide_impossible(shots: list[Shot]) -> list[Shot]:
         s.note = f"打点が人の打てない所（計算の速さ {s.speed_kmh:.0f} km/h）・{s.note}"
         s.speed_kmh = s.speed_ci_low_kmh = s.speed_ci_high_kmh = None
         s.v0_x_mps = s.v0_y_mps = s.v0_z_mps = None
+        s.hit_x_m = s.hit_y_m = s.hit_z_m = None
+        if s.land_x_m is None or s.land_y_m is None or not possible_hit((s.land_x_m, s.land_y_m, 0.0)):
+            s.land_x_m = s.land_y_m = s.t_land_s = None
     return shots
 
 
