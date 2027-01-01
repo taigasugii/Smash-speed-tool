@@ -57,6 +57,19 @@ def test_landing_is_used_when_only_the_hit_point_was_hidden():
     assert (rallies[1].end_reason, rallies[1].winner_side) == ("in", "o")
 
 
+def test_short_rally_with_an_impossible_hit_point_is_dropped():
+    """打点が人の打てない所で消してある短いラリーは、隣のコートの球などなので、打つ人が近くにいないときと同じに落とす。"""
+    t = np.arange(0.0, 6.0, 1 / 15)
+    players = pd.concat([pd.DataFrame({"frame": (t * 30).astype(int), "t": t, "side": side, "player": 1, "x": x, "y": 0.5,
+                                       "x0": 0.0, "y0": 0.0, "x1": 50.0, "y1": 120.0, "score": 0.9})
+                         for side, x in (("h", -3.0), ("o", 3.0))], ignore_index=True)
+    near = [_shot(3.0, t_land=4.0, land=(4.0, 1.0))]
+    near[0].hit_y_m = 0.5
+    hidden = [Shot(**{**vars(near[0]), "speed_kmh": None, "hit_x_m": None, "hit_y_m": None, "land_x_m": None, "land_y_m": None})]
+    assert len(split_rallies(near, players=players)) == 1
+    assert split_rallies(hidden, players=players) == [] and "打った人がいない" in hidden[0].note
+
+
 def test_long_gap_splits_only_when_the_shuttle_is_not_flying():
     shots = [_shot(0.0), _shot(4.0, "o")]
     # 間ずっとシャトルが見えている → 打球を見落としただけとみなして同じラリー

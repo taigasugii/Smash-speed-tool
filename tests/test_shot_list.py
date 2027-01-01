@@ -457,10 +457,11 @@ def test_speed_from_an_impossible_hit_point_is_hidden(monkeypatch):
     assert f"{before[1].speed_kmh:.0f} km/h" in after[1].note
     assert after[1].hit_point is None and after[1].t_land_s == before[1].t_land_s and after[1].land_x_m == before[1].land_x_m
     assert [after[0], after[2]] == [before[0], before[2]]
-    # 着地も範囲の外なら、着地も消す
+    # 着地も範囲の外なら、着地の位置も消す（時刻は残す）
     monkeypatch.setattr(shot_list, "possible_hit", lambda p: not np.allclose(p, bad) and p[2] > 0)
     gone = run()[1]
-    assert gone.speed_kmh is None and gone.land_x_m is None and gone.land_y_m is None and gone.t_land_s is None
+    assert gone.speed_kmh is None and gone.land_x_m is None and gone.land_y_m is None
+    assert gone.t_land_s == before[1].t_land_s
 
 
 def test_simulate_skips_absurd_speeds_quickly():

@@ -107,7 +107,7 @@ class Boundary:
 def _fitted(s: Shot) -> bool:
     """軌道の当てはめに成功したショットか。
 
-    打点が人の打てない所で初速を「出せず」にしたもの（``shot_list._hide_impossible``。打点はなく着地だけが残る）も、着地は当てになるので含める。
+    打点が人の打てない所で初速を「出せず」にしたもの（``shot_list._hide_impossible``。打点はなく着地の時刻が残る）も含める。
     """
     return s.speed_kmh is not None or (s.hit_x_m is None and s.t_land_s is not None)
 
@@ -219,6 +219,8 @@ def check_short_rally(rally_shots: list[Shot], t_end: float | None, tracks: pd.D
         return ""
     # 1. 打った側の選手が打点の近くにいない（打点が分かるショットだけ）
     for s in rally_shots:
+        if s.hit_x_m is None and _fitted(s):
+            return REASON_NO_HITTER     # 打点が人の打てない所で消してある（``shot_list._hide_impossible``）
         if s.hit_x_m is None or s.hit_y_m is None or not s.side:
             continue
         near = _nearest(tracks, s.side, s.t_hit_s)
