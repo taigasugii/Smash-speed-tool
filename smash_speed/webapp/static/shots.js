@@ -48,6 +48,7 @@ App.views.shots = {
     const dur = (info.end_s ?? App.meta.duration) - (info.start_s ?? 0);
     const card = h(`<div class="card"><h2>動画に書き出す</h2>
       <p class="desc">元の動画に、シャトルの通り道と、打ったときの種類・初速（例「スマッシュ 312 km/h」）を重ねた動画を作ります。
+        「332 km/h？」のように「？」の付いた初速は、一覧で確かさが「低い」ものです。
         音も元の動画から入ります。大きい動画は 1080p に小さくして書きます。</p>
       <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
         <div class="seg" id="xrng"><button data-v="all">解析した区間すべて</button><button data-v="part">区間を決める</button></div>

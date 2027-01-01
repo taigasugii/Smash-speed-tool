@@ -9,11 +9,12 @@ import pytest
 
 from smash_speed.cli import main as cli_main
 from smash_speed.config import load_config
-from smash_speed.overlay import (DrawOptions, HighlightOptions, OverlayData, OverlayOptions, pick_fastest,
+from smash_speed.overlay import (DrawOptions, HighlightOptions, OverlayData, OverlayOptions, TextStamp, pick_fastest,
                                  pick_longest_rallies, render_overlay, shot_label, write_highlights)
 from smash_speed.physics import PhysicsParams
 from smash_speed.shot_list import DETECTIONS_FILE, SHOT_LIST_FILE
-from smash_speed.shots import Rally, Shot, write_rallies, write_shots
+from smash_speed.shots import SHOTS_FILE, Rally, Shot, read_shots, write_rallies, write_shots
+from smash_speed.speed_range import MIN_CONFIDENCE
 from smash_speed.synth_rally import make_rally, rally_camera, render_rally_video
 
 CFG = load_config()
@@ -114,6 +115,32 @@ def test_shot_label_and_pickers():
     lr = pick_longest_rallies(ra, s, 2)
     assert [h.rally_id for h in lr] == [2, 1] and lr[0].n_shots == 3
     assert lr[0].start_s == pytest.approx(4.0) and lr[0].end_s == pytest.approx(9.5)
+
+
+def test_unsure_speeds_are_marked_in_the_overlay_and_the_highlights(shots_dir, tmp_path, monkeypatch):
+    """確かさの低い初速には、重ねた動画でも見どころの動画でも「？」が付く。確かなもの・確かさのないもの（手で入れた値）には付かない。"""
+    low, ok = MIN_CONFIDENCE - 0.01, MIN_CONFIDENCE
+    assert [shot_label(Shot(1.0, "h", "smash", 332.0, confidence=c)) for c in (low, ok, None)] == [
+        "スマッシュ 332 km/h？", "スマッシュ 332 km/h", "スマッシュ 332 km/h"]
+    assert shot_label(Shot(1.0, "h", "smash", None, confidence=low)) == "スマッシュ"
+
+    d = tmp_path / "list"
+    shutil.copytree(shots_dir[0], d)
+    shots = read_shots(d / SHOTS_FILE)
+    for i, s in enumerate(shots):
+        s.confidence = 0.9 if i == 0 else low
+    write_shots(d / SHOTS_FILE, shots)
+    drawn: set[str] = set()
+    paste = TextStamp.paste
+    monkeypatch.setattr(TextStamp, "paste", lambda self, f, text, *a, **k: (drawn.add(text), paste(self, f, text, *a, **k))[1])
+    want = {shot_label(s) for s in shots}
+    assert sum(w.endswith("？") for w in want) == len(want) - 1
+    render_overlay(OverlayOptions(d, tmp_path / "o.mp4", height=270), CFG, progress=lambda m: None, use_ffmpeg=HAS_FFMPEG)
+    assert drawn == want
+    drawn.clear()
+    write_highlights(HighlightOptions(d, tmp_path / "hl", n_fastest=0, n_rallies=1, height=270), CFG,
+                     progress=lambda m: None, use_ffmpeg=HAS_FFMPEG)
+    assert want <= drawn
 
 
 def test_highlights_write_clips_and_joined_video(shots_dir, tmp_path):
