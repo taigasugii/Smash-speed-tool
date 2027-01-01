@@ -1054,6 +1054,8 @@ python -m smash_speed.drill --bench                              # 合成の基�
 すぐ後に強い音で球を出し直した所も区切り、拾った音は打ち合いに入れない。同じ人が続けて打ち、その間にシャトルが床の高さまで落ちていれば
 （ネットに掛けた球をすぐ出し直した）、間が短くても区切る（前と後がどちらも 2 本以上続く打ち合いのとき）。
 とぎれの間に音だけで見つけた弱い 1 本（拾う音・隣のコートの音）は、1 本だけの打ち合いにしない。
+学習したモデルを使わない見つけ方（`--baseline-detector`）では、確からしさの低い短く遅い軌道（拾う・手で持つ球など）の点を外してから
+打球を探す（`drill.WEAK_TRACK_CONF`）。
 練習の種類は `--kind` で渡す（`drive` `push_receive` `smash` `smash_receive` `clear` `other`）。見どころの動画は `docs/overlay.md`。
 
 ### 1 枚の練習まとめ（`smash_speed/practice_summary.py`）

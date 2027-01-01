@@ -1026,14 +1026,15 @@ def drill_shot_hits(det: pd.DataFrame, fps: float, onsets: list[tuple[float, flo
     （短い範囲・手前の人が写らない動画）は、基礎打ちのページと同じく決まりの打球（``drill.drill_rule_hits``）を使う。
     打球音がない・決まりの打球もないときは None（``find_hits`` の打球を使う）。
     """
-    from smash_speed.drill import drill_rule_hits
+    from smash_speed.drill import drill_rule_hits, drop_weak_tracks
     from smash_speed.drill_pick import pick_drill_hits
 
     if not onsets:
         return None
     size = (camera.width, camera.height)
-    rule = drill_rule_hits(det, fps, onsets, size)
-    hits = pick_drill_hits(det, fps, onsets, size, rule, sound=sound) or rule
+    sure = drop_weak_tracks(det)
+    rule = drill_rule_hits(sure, fps, onsets, size)
+    hits = pick_drill_hits(sure, fps, onsets, size, rule, sound=sound) or rule
     if not hits:
         return None
     reach = None
