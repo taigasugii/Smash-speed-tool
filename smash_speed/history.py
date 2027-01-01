@@ -220,9 +220,9 @@ def day_row(date: str, sessions: list[Session]) -> dict[str, Any]:
     row: dict[str, Any] = {
         "date": date, "n_videos": len(sessions), "videos": " ".join(x.video for x in sessions),
         "n_shots": len(shots), "n_rallies": len(rallies),
-        f"{SPEED_TYPE}_n": len(smash), f"{SPEED_TYPE}_mean_kmh": _round(np.mean(sp) if sp else None),
-        f"{SPEED_TYPE}_max_kmh": _round(max(sp) if sp else None),
-        "max_kmh": _round(fastest.speed_kmh if fastest else None), "max_type": fastest.shot_type if fastest else "",
+        f"{SPEED_TYPE}_n": len(smash), f"{SPEED_TYPE}_mean_kmh": _round(np.mean(sp) if sp else None, 2),
+        f"{SPEED_TYPE}_max_kmh": _round(max(sp) if sp else None, 2),
+        "max_kmh": _round(fastest.speed_kmh if fastest else None, 2), "max_type": fastest.shot_type if fastest else "",
         "rally_mean_shots": _round(np.mean(rn) if (rn := [r.n_shots for r in rallies if _num(r.n_shots) is not None])
                                    else None, 2),
     }
