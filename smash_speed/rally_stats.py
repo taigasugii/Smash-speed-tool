@@ -55,8 +55,8 @@ def _speeds(shots: list[Shot]) -> dict[str, Any]:
     v = [s.speed_kmh for s in reliable(shots)]
     n = sum(s.speed_kmh is not None for s in shots)
     ok = sum(is_reliable(s) for s in shots)
-    return {"n_speed": n, "n_reliable": ok, "n_low_confidence": n - ok, "mean_kmh": round(float(np.mean(v)), 1) if v else None,
-            "max_kmh": round(float(np.max(v)), 1) if v else None}
+    return {"n_speed": n, "n_reliable": ok, "n_low_confidence": n - ok, "mean_kmh": round(float(np.mean(v)), 2) if v else None,
+            "max_kmh": round(float(np.max(v)), 2) if v else None}
 
 
 def type_table(shots: list[Shot]) -> dict[str, Any]:
@@ -191,7 +191,7 @@ def _panel(shots: list[Shot], title: str, court: dict[str, Any], scale: float, o
                 level = 0 if n == 0 else max(1, math.ceil(4 * n / top))  # 区画の色の濃さ 1〜4
                 out.append(f'<rect class="z{level}" x="{X(x0):.1f}" y="{Y(y0):.1f}" width="{(x1 - x0) * scale:.1f}" '
                            f'height="{wl * scale:.1f}"><title>{"h" if sx < 0 else "o"} の側・'
-                           f'{DEPTH_NAMES[d]}・{WIDTH_NAMES[w]}：{n} 本</title></rect>')
+                           f'{DEPTH_NAMES[d]}・{("図の上側", "中央", "図の下側")[w]}：{n} 本</title></rect>')
                 if n:  # 数は区画の左上の隅に小さく（点と重ならないように）
                     out.append(f'<text class="zn" x="{X(x0) + 3:.1f}" y="{Y(y0) + 10:.1f}">{n}</text>')
     for x0, y0, x1, y1 in _court_lines(court):

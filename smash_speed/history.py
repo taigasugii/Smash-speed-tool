@@ -220,9 +220,9 @@ def day_row(date: str, sessions: list[Session]) -> dict[str, Any]:
     row: dict[str, Any] = {
         "date": date, "n_videos": len(sessions), "videos": " ".join(x.video for x in sessions),
         "n_shots": len(shots), "n_rallies": len(rallies),
-        f"{SPEED_TYPE}_n": len(smash), f"{SPEED_TYPE}_mean_kmh": _round(np.mean(sp) if sp else None),
-        f"{SPEED_TYPE}_max_kmh": _round(max(sp) if sp else None),
-        "max_kmh": _round(fastest.speed_kmh if fastest else None), "max_type": fastest.shot_type if fastest else "",
+        f"{SPEED_TYPE}_n": len(smash), f"{SPEED_TYPE}_mean_kmh": _round(np.mean(sp) if sp else None, 2),
+        f"{SPEED_TYPE}_max_kmh": _round(max(sp) if sp else None, 2),
+        "max_kmh": _round(fastest.speed_kmh if fastest else None, 2), "max_type": fastest.shot_type if fastest else "",
         "rally_mean_shots": _round(np.mean(rn) if (rn := [r.n_shots for r in rallies if _num(r.n_shots) is not None])
                                    else None, 2),
     }
@@ -245,7 +245,8 @@ def write_history_csv(path: str | Path, rows: list[dict[str, Any]]) -> Path:
         w = csv.writer(f)
         w.writerow(cols)
         for r in rows:
-            w.writerow(["" if r[c] is None else r[c] for c in cols])
+            # 速さは 0.1 の位まで（中では、画面の整数がずれないように 0.01 の位まで持っている）
+            w.writerow(["" if r[c] is None else round(r[c], 1) if c.endswith("_kmh") else r[c] for c in cols])
     return path
 
 

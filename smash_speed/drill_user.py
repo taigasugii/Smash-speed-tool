@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from smash_speed.drill import HITS_FILE, SEGMENTS_FILE, segments_for_dir
@@ -201,6 +202,31 @@ def _apply_sides(out: Path, user: dict[str, Any]) -> bool:
     return True
 
 
+def _streaks_after_swap(hits: pd.DataFrame, mask: Any, old: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``mask`` の打球を入れかえた後の ``streaks``。今の打った側をそのまま書く。
+
+    前に直した後で打球を足した・消したために、打ち合いの範囲が変わっていることがある。1 つの記録では「前にも直した所」と
+    「初めて直した所」を書き分けられないので、前の記録の境目で分けて書く（範囲の外に残った前の記録も、消さずに残す）。
+    """
+    before = pd.Series(-1, index=hits.index)
+    for i, s in enumerate(old):
+        before[_near(hits, s["t0"], s["t1"]) & (before < 0)] = i
+    touched = set(before[mask]) - {-1}
+    out = [s for i, s in enumerate(old) if i not in touched]
+    part = hits[mask | before.isin(touched)]
+    keys = [(before[k], bool(mask[k])) for k in part.index]
+    run = np.cumsum([j > 0 and keys[j] != keys[j - 1] for j in range(len(keys))])
+    for _, g in part.groupby(run):
+        sided = g[g["side"].isin(["h", "o"])]
+        if sided.empty:
+            continue
+        # 目印にするのは、解析し直しても見つかる球（人が足した球ではないもの）
+        found = sided[sided["method"] != MANUAL] if "method" in sided else sided
+        first = (found if len(found) else sided).iloc[0]
+        out.append({"t0": round(float(first.t), 3), "t1": round(float(g.t.max()), 3), "side": str(first.side)})
+    return sorted(out, key=lambda s: s["t0"])
+
+
 def swap(out_dir: str | Path, segment: int | None = None) -> dict[str, Any]:
     """打った側を入れかえる（``segment``：``drill_segments.csv`` の行。None なら動画全体）。もう一度呼ぶと元に戻る。
 
@@ -227,13 +253,7 @@ def swap(out_dir: str | Path, segment: int | None = None) -> dict[str, Any]:
         if sided.empty:
             raise ValueError("この打ち合いは、どちらが打ったかが分かっていません")
         _flip(hits, m)
-        # 目印にするのは、解析し直しても見つかる球（人が足した球ではないもの）
-        found = sided[sided["method"] != MANUAL] if "method" in sided else sided
-        first = (found if len(found) else sided).index[0]
-        # 同じ打ち合いを直した記録は、新しいもので置きかえる
-        user["streaks"] = [s for s in user["streaks"] if s["t1"] < t0 or s["t0"] > t1]
-        user["streaks"].append({"t0": round(float(hits.t[first]), 3), "t1": round(t1, 3), "side": str(hits.loc[first, "side"])})
-        user["streaks"].sort(key=lambda s: s["t0"])
+        user["streaks"] = _streaks_after_swap(hits, m, user["streaks"])
     for a in user["added"]:
         k = _nearest(hits, float(a["t"]))
         if k is not None and hits.loc[k, "side"] in _OTHER:
