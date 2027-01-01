@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 
@@ -31,6 +32,15 @@ def rename(html: str, calib: str | Path | None) -> str:
     except (OSError, ValueError, KeyError, TypeError):
         return html
     for s, name in names.items():
-        for a, b in ((f"{s} の側", f"{name}の側"), (f">{s} 本数<", f">{name} 本数<"), (f">{s} 初速<", f">{name} 初速<")):
+        for a, b in ((f"が {s} の側", f"が{name}の側"), (f"{s} の側", f"{name}の側"), (f">{s} 本数<", f">{name} 本数<"), (f">{s} 初速<", f">{name} 初速<")):
             html = html.replace(a, b)
     return html
+
+
+def rename_in(text: str, out_dir: str | Path) -> str:
+    """ショットの一覧の出力先 ``out_dir`` にある文・図の呼び名を、その解析のコート合わせ（``shot_list.json``）で直す。"""
+    try:
+        calib = json.loads((Path(out_dir) / "shot_list.json").read_text(encoding="utf-8")).get("calib")
+    except (OSError, ValueError, AttributeError):
+        return text
+    return rename(text, calib)

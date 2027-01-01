@@ -245,7 +245,8 @@ def write_history_csv(path: str | Path, rows: list[dict[str, Any]]) -> Path:
         w = csv.writer(f)
         w.writerow(cols)
         for r in rows:
-            w.writerow(["" if r[c] is None else r[c] for c in cols])
+            # 速さは 0.1 の位まで（中では、画面の整数がずれないように 0.01 の位まで持っている）
+            w.writerow(["" if r[c] is None else round(r[c], 1) if c.endswith("_kmh") else r[c] for c in cols])
     return path
 
 

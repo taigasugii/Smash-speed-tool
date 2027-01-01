@@ -560,6 +560,12 @@ def file():
         abort(404)
     if p.name.lower() == REMOTE_CONFIG_NAME or ".git" in p.parts:   # 合言葉のファイルと Git の中身は返さない
         abort(404)
+    if p.name in ("movement.svg", "landing.svg"):       # 前の版が書いた図には「h の側」と残っている
+        from smash_speed.side_names import rename_in
+
+        resp = make_response(rename_in(p.read_text(encoding="utf-8"), p.parent))
+        resp.mimetype = "image/svg+xml"
+        return resp
     return send_file(p, conditional=True)
 
 
@@ -1958,8 +1964,8 @@ def sessions():
 def report_saved():
     """前に解析した結果のレポート（``dir`` は ``/api/sessions`` の ``dir``。動画を開いていなくても見られる）。"""
     from smash_speed.practice_summary import DRILL_SUMMARY_FILE, SUMMARY_FILE
-    from smash_speed.rally_report import REPORT_FILE, SHOT_LIST_FILE
-    from smash_speed.side_names import rename
+    from smash_speed.rally_report import REPORT_FILE
+    from smash_speed.side_names import rename_in
 
     name = request.args.get("file") or REPORT_FILE
     if name not in (REPORT_FILE, SUMMARY_FILE, DRILL_SUMMARY_FILE):
@@ -1976,11 +1982,7 @@ def report_saved():
     for f in (SUMMARY_FILE, DRILL_SUMMARY_FILE):
         html = html.replace(f'href="{f}"', f'href="/report/saved?dir={quote(d)}&amp;file={f}"')
     # 前の版が書いたレポートには「h の側」と残っている
-    try:
-        html = rename(html, json.loads((p.parent / SHOT_LIST_FILE).read_text(encoding="utf-8")).get("calib"))
-    except (OSError, ValueError, AttributeError):
-        pass
-    resp = make_response(html)
+    resp = make_response(rename_in(html, p.parent))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

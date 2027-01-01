@@ -422,6 +422,10 @@ def test_saved_results_are_listed_and_reports_open_without_the_video(web, tmp_pa
     (shots / vq.SHOTS_DONE).write_text(json.dumps({"calib": str(shots / "c.json")}), encoding="utf-8")
     (shots / REPORT_FILE).write_text("<p>h の側</p>", encoding="utf-8")
     assert "手前の側" in client.get("/report/saved", query_string={"dir": str(shots)}).get_data(as_text=True)
+    # 前の版が書いた図も同じ
+    (shots / "movement.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><text>左が h の側、右が o の側</text></svg>', encoding="utf-8")
+    r = client.get("/file", query_string={"path": str(shots / "movement.svg")})
+    assert r.mimetype == "image/svg+xml" and "左が手前の側、右が奥の側" in r.get_data(as_text=True)
 
 
 def test_compares_with_the_previous_practice_of_the_same_kind(web):
