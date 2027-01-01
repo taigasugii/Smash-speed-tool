@@ -72,6 +72,23 @@ def test_only_the_far_person_visible_still_gives_sides():
     assert np.mean([h.side == s for h, s in zip(hits, truth)]) >= 0.9
 
 
+def test_weak_points_on_the_only_visible_person_do_not_take_the_near_hits():
+    # 手前の人が写らず、手前の人が打つ瞬間に、ふつうの見つけ方が奥の人の体の上の弱い点（確からしさ 0.6）を拾う（S66。IMG_5289）。
+    # 弱い点を外して票にすれば、手前の人の打球は手前のまま。学習したモデルの検出（``length_px`` の列がない）はそのまま使う
+    det, people, hits, truth = _scene(near_visible=False)
+    det["length_px"] = 10.0
+    for h, s in zip(hits, truth):
+        if s == "h":
+            m = (det.timestamp - h.t).abs() <= 0.07
+            det.loc[m, ["x_px", "y_px", "confidence"]] = [1390.0, 500.0, 0.6]
+    _, _, info = assign_drill_sides(hits, det, people, W, H)
+    assert info["split"] == "one_far"
+    assert np.mean([h.side == s for h, s in zip(hits, truth)]) >= 0.9
+    model = det.drop(columns="length_px")
+    assign_drill_sides(hits, model, people, W, H)
+    assert np.mean([h.side == s for h, s in zip(hits, truth)]) < 0.9
+
+
 def test_no_people_leaves_sides_empty():
     det, _, hits, _ = _scene()
     empty = pd.DataFrame(columns=["frame", "t", "x0", "y0", "x1", "y1", "score"])

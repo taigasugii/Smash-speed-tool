@@ -543,6 +543,14 @@ class SideOptions:
     min_share: float = 0.2          # 人 2 の打った人らしさが、人 1 のこの割合に届かなければ、人 2 は画面の外とする
     min_together: float = 0.5       # 2 人が同じコマに写っている割合の下限（少ない方の人のコマに対して）
     edge_px: float = 4.0            # 画面の下の端に付いた枠（手前の人の足元が切れている）とみなす幅 [px]
+    # 1 人しか写っていないとき、ふつうの見つけ方の検出（``length_px`` の列がある）は、確からしさがこれより低い点を外してから
+    # 近さ・動きの票にする（S66。0 なら外さない）。写っている人の体・ラケットの上の弱い点が、打った瞬間のシャトルとして枠の中に入り、
+    # 写っていない手前の人の打球が「奥の人」になっていた（IMG_5289 の間違い 61 本の多くが枠までの距離 0。1 人だけの票は 2 倍に数え、
+    # 打ち消す相手の票もない）。練習の動画 4 本の正解のある 20 区間で、打った側の正しさ 0.823 → 0.881（IMG_5289 83 → 111 / 144 本）。
+    # 2 人写る動画にも使うと 0.924 まで上がるが、新しい打ち合いの始めの側の間違いがたまたま区切りになっていた所（IMG_5286 253 秒・
+    # IMG_5288 861 秒）が消え、``check_drill_segments_normal`` の打ち合いが 0.389 / 0.451 → 0.337 / 0.421 に下がるので使わない。
+    # 下限は 0.8 → 0.899、0.85 → 0.905、0.9 → 0.924、0.95 → 0.910（いずれも全部の動画に使ったとき。0.95 は側が付く打球が減る）
+    min_track_conf: float = 0.9
 
 
 def _box_features(people: pd.DataFrame, width: int, height: int) -> np.ndarray:
@@ -765,6 +773,8 @@ def assign_drill_sides(hits: list[Hit], det: pd.DataFrame, people: pd.DataFrame,
         for h in hits:
             h.side = ""
         return grouped, pd.DataFrame(), {**info, "n_hits": len(hits), "n_sided": 0}
+    if info["split"] in ("one_near", "one_far"):
+        det = drop_weak_tracks(det, o.min_track_conf)
     ev = side_evidence(hits, det, grouped, width, height, o)
     votes = ev.vote.tolist()
     start = 0
