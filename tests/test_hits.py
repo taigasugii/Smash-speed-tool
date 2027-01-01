@@ -476,6 +476,17 @@ def test_hit_position_fixes_the_sides_from_a_corner_camera():
     assert position_votes([Hit(-5.0)], det, cam) == [0.0]
 
 
+def test_two_clear_hits_are_kept_even_when_the_sides_look_the_same():
+    """同じ側が続いたと出ても、2 本とも打球音とはっきりした向きの変化がそろっていれば捨てない（側の方が違う）。片方が小さな変化なら捨てる。"""
+    def pair(score):
+        return [Hit(1.0, side="o", method="audio+track", score=3.9, audio_strength=40.0),
+                Hit(1.5, side="o", method="audio+track", score=score, audio_strength=40.0)]
+
+    assert len(_drop_same_side(pair(2.5), None, 0.6, strong_score=2.0)[0]) == 2
+    assert len(_drop_same_side(pair(1.2), None, 0.6, strong_score=2.0)[0]) == 1
+    assert len(_drop_same_side(pair(2.5), None, 0.6)[0]) == 1
+
+
 def test_weak_wobble_pairs_only_with_a_click_as_loud_as_the_hits(monkeypatch):
     """軌道の変化と組にならなかった打球音の近くの小さな向きの変化は、音の強さが組になった打球音の中央値の 0.9 倍以上のときだけ
     打球にする（S54）。雑音を足した合成の角の低いカメラ（乱数 0 の 1 場面）で、隣のコートの音・足音と飛んでいる途中の揺れが

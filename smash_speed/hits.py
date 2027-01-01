@@ -572,7 +572,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     if camera is not None and det is not None:
         assign_sides(hits, det, camera, rally_gap_s, reach=reach)
         if same_side_s > 0:
-            hits, reach = _drop_same_side(hits, reach, same_side_s)
+            hits, reach = _drop_same_side(hits, reach, same_side_s, strong_score=2.0)
             assign_sides(hits, det, camera, rally_gap_s, reach=reach)
     return hits
 
@@ -708,14 +708,16 @@ def _reacher(r: dict[str, float], max_reach: float) -> str:
 
 
 def _drop_same_side(hits: list[Hit], reach: list[dict[str, float]] | None, max_dt_s: float,
-                    sides: list[str] | None = None) -> tuple[list[Hit], list[dict[str, float]] | None]:
+                    sides: list[str] | None = None, strong_score: float = np.inf) -> tuple[list[Hit], list[dict[str, float]] | None]:
     """同じ側が ``max_dt_s`` より短い間に続けて打ったと出た 2 本のうち、確かでない方を捨てる。
 
     相手が打ち返すには、シャトルがネットを 2 回越える間（速いスマッシュと返球でも 0.6 秒ほど）が要るので、
     この間に同じ側が 2 回打つことはない（同じ打球を軌道と音で 2 度拾った・打つ前の手前の動きを拾った、など）。
     打球音のある方、なければ選手に近い方、それも同じなら軌道の変化の大きい方を残す。
     側は ``sides``（なければ ``Hit.side``）を使う。
+    2 本とも打球音と組になった、大きさ ``strong_score`` 以上のはっきりした向きの変化なら、間違っているのは側の方なので、どちらも残す。
     """
+    strong = [h.method == "audio+track" and h.score >= strong_score for h in hits]
     side = sides if sides is not None else [h.side for h in hits]
 
     def rank(i: int) -> tuple[float, float, float]:
@@ -728,7 +730,7 @@ def _drop_same_side(hits: list[Hit], reach: list[dict[str, float]] | None, max_d
     while changed:
         changed = False
         for a, b in zip(keep[:-1], keep[1:]):
-            if side[a] and side[a] == side[b] and hits[b].t - hits[a].t < max_dt_s:
+            if side[a] and side[a] == side[b] and hits[b].t - hits[a].t < max_dt_s and not (strong[a] and strong[b]):
                 keep.remove(b if rank(a) >= rank(b) else a)
                 changed = True
                 break
