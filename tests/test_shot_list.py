@@ -315,6 +315,43 @@ def test_checks_after_the_fit_use_the_same_backend(monkeypatch):
     assert len(used) >= 3 and set(used) == {"batch"}
 
 
+def test_checks_after_the_fit_are_batched_without_changing_the_result(monkeypatch):
+    """当てはめの後の確かめを何か所もまとめて解いても、ラリーの当てはめ直しで前の答えを使い回しても、一覧は
+    1 か所ずつ全部解いたときと 1 ビットも違わず、解く当てはめの数は減る。"""
+    from contextlib import contextmanager
+
+    from smash_speed import fit_batch
+
+    rally = make_rally(np.random.default_rng(2), PHYS, n_shots=6, t_start=0.5)
+    det = observe_rally(rally, CAM, 30.0, PHYS, np.random.default_rng(0))
+    seg = rally.segments
+    quiet = [Hit(0.5 * (a.t_hit + b.t_hit), a.side, "track", score=1.5) for a, b in zip(seg[:-1], seg[1:])][::2]
+    first = sorted([Hit(s.t_hit, s.side, "audio+track", audio_strength=40.0) for s in seg] + quiet, key=lambda h: h.t)
+    solved: list[int] = []
+    real = fit_batch._solve_jobs
+    monkeypatch.setattr(fit_batch, "_solve_jobs", lambda js: solved.append(len(js)) or real(js))
+
+    def run() -> tuple[list, int, int]:
+        solved.clear()
+        hits = [replace(h) for h in first]
+        shots = analyze_hits(det, hits, CAM, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True,
+                             fit_backend="batch", workers=1)
+        assert len(hits) < len(first)                 # 外した打球があり、ラリーを当てはめ直した
+        return [repr(s) for s in shots], sum(solved), len(solved)
+
+    new, n_new, calls_new = run()
+
+    @contextmanager
+    def no_memo(known=None):
+        yield {}
+
+    monkeypatch.setattr(shot_list, "fit_memo", no_memo)
+    monkeypatch.setattr(shot_list, "_recheck_fits", lambda calls, backend: lambda i: shot_list.fit_shots(**calls[i]))
+    old, n_old, calls_old = run()
+    assert new == old
+    assert n_new < n_old and calls_new < calls_old
+
+
 def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
     """打球音のすぐ後の音のない向きの変化を打球にして、サーブに 5 コマ未満しか残らず当てはめられなかったときも、前後を 1 本で
     当てはめ直して外し、サーブの初速と打った側を戻す（合成の角 30 fps 乱数 0 の形。S40）。"""
@@ -342,6 +379,26 @@ def test_quiet_break_right_after_a_serve_gives_the_serve_back_its_flight():
     serve = _match(shots, truth)[0]
     assert serve is not None and serve.side == seg[0].side
     assert abs(serve.speed_kmh / truth[0].speed_kmh - 1) < 0.05
+
+
+def test_sides_are_decided_again_after_removing_a_quiet_break():
+    """音のない向きの変化を 1 本多く数えたために交互からずれた打った側を、外した後に残った打球だけで決め直す
+    （前は、外した打球の前の側が反対のまま残っていた）。"""
+    cam = corner_rally_camera()
+    rally = make_rally(np.random.default_rng([1, 3]), PHYS, n_shots=10)
+    seg = rally.segments
+    det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng([1, 4]), noise_px=1.0, dropout=0.05)
+    onsets = [(s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0, 40.0) for s in seg]
+    # 余分な 1 本は飛行の頂点なので、S65 の決まりを切って作る（既定では、ここで先に消える）
+    hits = find_hits(det, 30.0, onsets, camera=cam, quiet_smooth_score=0.0)
+    first = list(hits)
+    assert len(hits) == len(seg) + 1
+    shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")
+    assert len(hits) == len(seg)
+    wrong = [h for h in first if min(abs(h.t - s.t_hit) for s in seg if s.side == h.side) > 0.1]
+    assert len(wrong) >= 3                                       # 外す前の側のままなら、ずれている（余分な 1 本と、本物の 2 本）
+    truth = [s.side for s in seg]
+    assert [h.side for h in hits] == truth and [s.side for s in shots] == truth
 
 
 def test_hitter_feet_from_players_are_used(monkeypatch):
@@ -632,6 +689,43 @@ def test_cli_doubles_writes_hitters_and_formations(rally_video, tmp_path, monkey
     assert all(not s.hitter_id and not s.formation for s in read_shots(tmp_path / SHOTS_FILE))
     assert "<h2>ダブルス</h2>" not in (tmp_path / "report.html").read_text(encoding="utf-8")
     assert "doubles" not in json.loads((tmp_path / "stats.json").read_text(encoding="utf-8"))
+
+
+def test_players_json_has_the_movement_of_this_analysis(rally_video, tmp_path, monkeypatch):
+    """``players.json`` の動きのまとめ（1 ラリー平均の移動距離など）は、この解析で決まったラリーで計算した値になる
+    （前は、初めての解析では空、同じ出力先での解析し直しでは前の解析のラリーの値になっていた）。"""
+    from smash_speed.movement import MOVEMENT_FILE, movement_brief, write_movement
+    from smash_speed.shots import Rally, write_rallies
+
+    d, _ = rally_video
+
+    def fake_players(video, calib, out_dir, cfg, o, *a, **k):
+        t = np.arange(0, 20, 1 / 30)
+        players = pd.concat([pd.DataFrame({"frame": np.arange(len(t)), "t": t, "side": side, "player": 0,
+                                           "x": x + np.sin(t), "y": 0.0, "airborne": False})
+                             for side, x in (("h", -4.0), ("o", 4.0))])
+        players.to_csv(Path(out_dir) / "players.csv", index=False)
+        info = {"n_frames": len(t), "coverage": {"h": 1.0, "o": 1.0}, "detect_s": 0.1,
+                "movement": movement_brief(write_movement(out_dir, players, cfg.get("court")))}
+        (Path(out_dir) / "players.json").write_text(json.dumps({**info, "video": "v"}), encoding="utf-8")
+        before.append(info["movement"]["h0"]["rally_mean_distance_m"])
+        return info
+
+    before: list[float | None] = []
+    monkeypatch.setattr(shot_list, "analyze_players", fake_players)
+    got = []
+    for k in range(2):
+        if k:      # 前の解析のラリーの区切りが、今回と違って残っている
+            write_rallies(tmp_path / RALLIES_FILE, [Rally(0, 0.0, 19.0)])
+        info = analyze_video(ShotListOptions(d / "rally.mp4", d / "calibration.json", tmp_path, use_audio=False,
+                                             players=True, tracknet=None), CFG, progress=lambda m: None)
+        saved = json.loads((tmp_path / "players.json").read_text(encoding="utf-8"))
+        full = json.loads((tmp_path / MOVEMENT_FILE).read_text(encoding="utf-8"))
+        assert saved["movement"] == info["players"]["movement"] == movement_brief(full)
+        assert saved["video"] == "v" and saved["detect_s"] == 0.1      # ほかの項目はそのまま
+        got.append(saved["movement"]["h0"]["rally_mean_distance_m"])
+    assert got[0] is not None and got[0] == got[1]
+    assert before[0] is None and before[1] not in (None, got[1])
 
 
 def test_analyze_video_with_external_detections(rally_video, tmp_path, monkeypatch):

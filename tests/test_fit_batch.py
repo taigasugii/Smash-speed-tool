@@ -1,5 +1,6 @@
 """当てはめをまとめて解く計算（fit_batch.py。ROADMAP F3e）のテスト。"""
 
+import pickle
 import threading
 
 import numpy as np
@@ -288,3 +289,41 @@ def test_end_prior_fits_match_in_batch(rally):
     fc = fit_trajectory(*job)
     np.testing.assert_allclose(fb.theta, fc.theta, rtol=1e-5, atol=1e-5)
     assert abs(fb.speed0 - fc.speed0) * 3.6 < 0.01
+
+
+def test_memo_reuses_identical_fits_only(rally, monkeypatch):
+    """``fit_memo`` の中では、引数が同じ当てはめは解き直さず、少しでも違えば解く。答えは控えなしと 1 ビットも違わない。"""
+    from dataclasses import replace
+
+    jobs = _jobs(rally, FitOptions(refine_plane=True, ci_method="none"))[:4]
+    plain = fit_trajectories(jobs)
+    solved: list[int] = []
+    real = fit_batch._solve_jobs
+    monkeypatch.setattr(fit_batch, "_solve_jobs", lambda js: solved.append(len(js)) or real(js))
+    with fit_batch.fit_memo() as memo:
+        fit_trajectories(jobs[:3])[0].ci_method = "changed"     # 使う側が書きかえても、控えは変わらない
+        again = fit_trajectories([pickle.loads(pickle.dumps(j)) for j in jobs])   # 別のプロセスから来た同じ当てはめ
+        again[1].ci_method = "changed"
+        o = jobs[0][0]
+        uv = o.uv.copy()
+        uv[0, 0] = np.nextafter(uv[0, 0], np.inf)
+        fit_trajectories([(Observations(o.camera, o.t, uv), *jobs[0][1:]),
+                          (*jobs[0][:5], replace(jobs[0][5], max_nfev_per_param=59), jobs[0][6])])
+        last = fit_trajectories(jobs)
+    assert solved == [3, 1, 2] and len(memo) == 6
+    for a, b, c in zip(plain, again, last):
+        assert np.array_equal(a.theta, b.theta) and a.rms_px == b.rms_px and a.ci_method == c.ci_method
+    fit_trajectories(jobs[:1])
+    assert solved[-1] == 1 and len(memo) == 6          # 外では使わない
+
+
+def test_memo_keeps_errors_and_skips_unknown_arguments(rally):
+    """計算できない当てはめは同じ例外を返し、中身の分からない引数の当てはめは控えを使わずに解く。"""
+    _, _, obs = rally
+    o = obs[0]
+    plane = FlightPlane(np.zeros(3), np.array([1.0, 0.0, 0.0]))
+    few = (Observations(o.camera, o.t[:2], o.uv[:2]), float(o.t[0]) - 0.02, "plane", plane, PHYS, FitOptions(), None)
+    with fit_batch.fit_memo() as memo:
+        a, b = fit_trajectories([few])[0], fit_trajectories([few])[0]
+    assert isinstance(a, ValueError) and a is b and len(memo) == 1
+    assert fit_batch._job_key((object(),)) is None

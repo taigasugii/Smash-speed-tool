@@ -57,13 +57,13 @@ from smash_speed.doubles import assign_doubles, doubles_brief, pair_sides, prefi
 from smash_speed.hitter import attach_hitters, hitter_at
 from smash_speed.hits import Hit, assign_sides, find_hits, player_reach, unused_onsets
 from smash_speed.physics import MPS_TO_KMH, FitOptions, PhysicsParams
-from smash_speed.players import PLAYERS_FILE, PlayerOptions, analyze_players
+from smash_speed.players import PLAYERS_FILE, PLAYERS_INFO_FILE, PlayerOptions, analyze_players
 from smash_speed.rallies import RallyOptions, split_rallies
 from smash_speed.rally_report import write_report
 from smash_speed.rally_stats import write_stats
 from smash_speed.repro import run_metadata
 from smash_speed.rally_fit import JointOptions, fit_rallies
-from smash_speed.fit_batch import gate_session
+from smash_speed.fit_batch import fit_memo, gate_session
 from smash_speed.shot_fit import (PoolStalled, ShotFit, ShotPriors, _parallel_map, _state_at, abandon_pool, fit_shots,
                                   iter_done, joint_job, pool_active, pool_executor, resolve_backend, shot_fits_to_shots,
                                   worker_env, worker_pool)
@@ -485,6 +485,21 @@ def rally_groups(hits: list[Hit], gap_s: float) -> list[list[int]]:
     return groups
 
 
+def _redecide_sides(hits: list[Hit], idx: list[int], det: pd.DataFrame, camera: Camera,
+                    players: pd.DataFrame | None = None) -> None:
+    """1 つのラリーの打球（``hits`` の番号 ``idx``）の打った側を、この打球だけで決め直して ``hits`` に入れる（元の ``Hit`` は変えない）。
+
+    打った側は「ふつう交互」を手がかりに決めているので、間の打球を外すと、残った打球の側がそこから先（または前）でずれたままになる。
+    """
+    part = [replace(hits[i]) for i in idx]
+    reach = None
+    if players is not None and len(players) and {"t", "side", "x0", "y0", "x1", "y1"} <= set(players.columns):
+        reach = player_reach(part, det, players)
+    assign_sides(part, det, camera, np.inf, reach=reach)
+    for i, h in zip(idx, part):
+        hits[i] = replace(h, side=h.side or hits[i].side)
+
+
 def _same_groups(hits: list[Hit], owner: dict[int, int], n: int) -> list[list[int]]:
     """打球を足した・外した後の ``hits`` の、今のラリー（``owner``：打球の id → ラリーの番号、``n`` 個）のままの番号の組。
     間隔から分け直すと、間の打球を外して間が空いた所でラリーが割れ、当てはめ済みの番号とずれる。"""
@@ -564,20 +579,23 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
     # ``rally_threads`` 個ずつ同時に進めて当てはめをまとめる（``_fit_groups``）
     n_proc = max(1, min(batch_processes or BATCH_PROCESSES, workers, len(groups))) if backend == "batch" else 1
     pool_workers = workers if backend == "cpu" else (max(n_proc, workers) if joint is not None else n_proc)
-    with worker_pool(pool_workers):
+    known: dict[bytes, Any] = {}    # 解いた当てはめの答え。打球を足した・外したラリーの当てはめ直しで、同じ当てはめに使う
+    with worker_pool(pool_workers), fit_memo(known):
         n_threads = min(rally_threads, len(groups)) if workers > 1 and pool_active() else 1
         fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]] = {}
         by_group: dict[int, list[Shot]] = {}
         if backend == "batch":
             chunks = _balanced_chunks([len(g) for g in groups], n_proc if pool_active() else 1)
 
-            def done(part: dict[int, tuple[list[ShotFit], dict[str, Any]]]) -> None:
+            def done(got: tuple[dict[int, tuple[list[ShotFit], dict[str, Any]]], dict[bytes, Any]]) -> None:
+                part, solved = got
+                known.update(solved)
                 for g in sorted(part):
                     fitted[g] = part[g]
                     by_group[g] = to_shots(g, part[g][0])
                     _rally_progress(progress, g, len(groups), by_group[g], len(by_group))
 
-            _fit_chunks(fit_args, chunks, rally_threads, done, progress)
+            _fit_chunks(fit_args, chunks, rally_threads, done, progress, _fit_groups_memo)
         elif n_threads > 1:
             from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -610,6 +628,8 @@ def analyze_hits(det: pd.DataFrame, hits: list[Hit], camera: Camera, phys: Physi
                                  workers, cfg.get("events", {}).get("speed_of_sound_mps", 343.0), backend=backend)
             if drop:
                 gone = {i for _, i, _ in drop}
+                for g in sorted({g for g, _, _ in drop}):   # 残った打球の側は、外した打球も数えて交互に決めたものなので決め直す
+                    _redecide_sides(hits, [i for i in groups[g] if i not in gone], det, camera, players)
                 for _, i, side in drop:   # 前の打球の当てはめがなかったときは、つないだ飛行の打点の側にする
                     if side:
                         hits[i - 1] = replace(hits[i - 1], side=side)
@@ -761,6 +781,13 @@ def _fit_groups(fit_args: tuple, gids: list[int], rally_threads: int
     return out
 
 
+def _fit_groups_memo(fit_args: tuple, gids: list[int], rally_threads: int
+                     ) -> tuple[dict[int, tuple[list[ShotFit], dict[str, Any]]], dict[bytes, Any]]:
+    """``_fit_groups`` の結果と、その中で解いた当てはめの答えの控え（``fit_batch.fit_memo``）。"""
+    with fit_memo() as memo:
+        return _fit_groups(fit_args, gids, rally_threads), memo
+
+
 def _fit_rally(det: pd.DataFrame, hits: list[Hit], groups: list[list[int]], g: int, vis_t: np.ndarray,
                camera: Camera, phys: PhysicsParams, opts: FitOptions, cfg: dict[str, Any], tail_s: float,
                max_kmh: float, max_rms_frac: float, workers: int, players: pd.DataFrame | None,
@@ -790,6 +817,32 @@ def _fit_rally(det: pd.DataFrame, hits: list[Hit], groups: list[list[int]], g: i
                            max_rms_px=max_rms_frac * camera.width)
 
 
+def _recheck_fits(calls: list[dict[str, Any]], backend: str, threads: int = BATCH_RALLIES) -> Callable[[int], list[ShotFit]]:
+    """当てはめの後の確かめ（``_hidden_hits``・``_quiet_breaks``）の ``fit_shots`` の引数 ``calls`` から、番号を渡すと
+    その結果を返す関数を作る。
+
+    まとめて解くとき（"batch"）は、``threads`` か所ずつ同時に進めて、段階ごとの当てはめをほかの所の分とまとめて 1 回で解く
+    （``_fit_groups`` と同じ。計算するプロセスは増えない。1 か所ずつ解くと、数本ずつの小さなまとまりを何十回も解いて、
+    ふつうの当てはめと同じくらいの時間がかかっていた）。結果は 1 か所ずつ解いたときと同じ。1 つずつ解くとき（"cpu"）は、
+    使う所だけを、使うときに計算する。
+    """
+    if backend != "batch" or len(calls) < 2:
+        return lambda i: fit_shots(**calls[i])
+    from concurrent.futures import ThreadPoolExecutor
+
+    n_threads = min(threads, len(calls))
+    with gate_session(n_threads, len(calls)) as gate:
+        def one(kw: dict[str, Any]) -> list[ShotFit]:
+            gate.enter()
+            try:
+                return fit_shots(**kw)
+            finally:
+                gate.leave()
+
+        with ThreadPoolExecutor(n_threads) as ex:
+            return list(ex.map(one, calls)).__getitem__
+
+
 def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: list[Hit], groups: list[list[int]],
                  hidden: list[Hit], det: pd.DataFrame, camera: Camera, phys: PhysicsParams, opts: FitOptions,
                  rally_gap_s: float, max_kmh: float, max_rms_px: float, workers: int = 1, ratio: float = 1.5,
@@ -812,6 +865,8 @@ def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: 
     gate = max(min_px, ratio * float(np.median(rms)))
     vis_t = det.timestamp.to_numpy(float)
     out: list[tuple[int, Hit]] = []
+    spots: list[tuple[int, ShotFit, list[tuple[int, Hit]]]] = []    # 確かめるショットと、分ける打球音（``calls`` の番号と組）
+    calls: list[dict[str, Any]] = []
     for g, (fits, _) in sorted(fitted.items()):
         nxt_rally = hits[groups[g + 1][0]].t if g + 1 < len(groups) else np.inf
         for k, sf in enumerate(fits):
@@ -822,20 +877,28 @@ def _hidden_hits(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits: 
                      and h.t - sf.t_hit <= rally_gap_s and (not last or nxt_rally - h.t > rally_gap_s)]
             # 前と同じ観測（打った時刻から飛行の終わりまで）を 2 本に分ける
             part = det[(vis_t >= sf.t_hit - 0.5) & (vis_t <= sf.t_end)]
+            tries = []
             for h in sorted(cands, key=lambda h: -h.audio_strength):
                 # 足す打球の側は決めずに当てはめ、打点の側にする（前の打球の側が間違っていることもある）
-                two = fit_shots(part, [sf.t_hit, h.t], camera, phys, [sf.side, ""], opts, workers=workers,
-                                max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=sf.t_end, backend=backend)
-                if any(s.fit is None or s.speed_kmh > max_kmh for s in two):
-                    continue
-                n = np.array([s.n_obs for s in two], float)
-                r2 = float(np.sqrt(np.sum(n * np.array([s.fit.rms_px for s in two]) ** 2) / n.sum()))
-                st = _state_at(two[0].fit, two[1].t_hit, phys)
-                if st is None or r2 * ratio > sf.fit.rms_px:
-                    continue
-                if two[1].speed_kmh >= jump * float(np.linalg.norm(st[1])) * MPS_TO_KMH:
-                    out.append((g, replace(h, side=side_of(float(two[1].fit.p0[0])))))
-                    break
+                tries.append((len(calls), h))
+                calls.append(dict(det=part, t_hits=[sf.t_hit, h.t], camera=camera, phys=phys, sides=[sf.side, ""],
+                                  opts=opts, workers=workers, max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=sf.t_end,
+                                  backend=backend))
+            spots.append((g, sf, tries))
+    fit_of = _recheck_fits(calls, backend)
+    for g, sf, tries in spots:
+        for i, h in tries:
+            two = fit_of(i)
+            if any(s.fit is None or s.speed_kmh > max_kmh for s in two):
+                continue
+            n = np.array([s.n_obs for s in two], float)
+            r2 = float(np.sqrt(np.sum(n * np.array([s.fit.rms_px for s in two]) ** 2) / n.sum()))
+            st = _state_at(two[0].fit, two[1].t_hit, phys)
+            if st is None or r2 * ratio > sf.fit.rms_px:
+                continue
+            if two[1].speed_kmh >= jump * float(np.linalg.norm(st[1])) * MPS_TO_KMH:
+                out.append((g, replace(h, side=side_of(float(two[1].fit.p0[0])))))
+                break
     return out
 
 
@@ -860,22 +923,33 @@ def _quiet_breaks(fitted: dict[int, tuple[list[ShotFit], dict[str, Any]]], hits:
     """
     vis_t = det.timestamp.to_numpy(float)
     out: list[tuple[int, int, str | None]] = []
+    spots: dict[tuple[int, int], tuple[int, bool]] = {}   # 確かめる打球（ラリーの番号・何本目）→ ``calls`` の番号、前のショットが当てはめなし
+    calls: list[dict[str, Any]] = []
     for g, (fits, _) in sorted(fitted.items()):
         idx = groups[g]
-        k = 1
-        while k < len(fits):
+        for k in range(1, len(fits)):
             h = hits[idx[k]]
             a, b = fits[k - 1], fits[k]
             unseen = a.fit is None and a.n_obs < min_obs   # 前のショットはコマが足りず当てはめていない
             if (h.method != "track" or h.audio_strength > 0 or (a.fit is None and not unseen) or b.fit is None
                     or a.t_cut is not None or (a.fit is not None and a.fit.rms_px > max_rms_px)
                     or b.fit.rms_px > max_rms_px):
-                k += 1
                 continue
             part = det[(vis_t >= a.t_hit - 0.5) & (vis_t <= b.t_end)]
-            one = fit_shots(part, [a.t_hit], camera, phys, ["" if unseen else a.side], opts, workers=workers,
-                            max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=b.t_end, t_audio=[hits[idx[k - 1]].t_audio],
-                            speed_of_sound_mps=speed_of_sound_mps, backend=backend)[0]
+            spots[g, k] = len(calls), unseen
+            calls.append(dict(det=part, t_hits=[a.t_hit], camera=camera, phys=phys, sides=["" if unseen else a.side],
+                              opts=opts, workers=workers, max_rms_px=max_rms_px, max_kmh=max_kmh, t_last=b.t_end,
+                              t_audio=[hits[idx[k - 1]].t_audio], speed_of_sound_mps=speed_of_sound_mps, backend=backend))
+    fit_of = _recheck_fits(calls, backend)
+    for g, (fits, _) in sorted(fitted.items()):
+        idx = groups[g]
+        k = 1
+        while k < len(fits):
+            if (g, k) not in spots:
+                k += 1
+                continue
+            i, unseen = spots[g, k]
+            a, b, one = fits[k - 1], fits[k], fit_of(i)[0]
             if unseen:
                 n = np.array([a.n_obs + b.n_obs], float)
                 r2 = b.fit.rms_px
@@ -1257,7 +1331,7 @@ def rallies_with_players(shots: list[Shot], rallies: list[Rally], det: pd.DataFr
                          progress: Callable[[str], None] = print) -> list[Rally]:
     """選手の位置（``players.csv``）が出たら、ラリーを区切り直して短いラリーを選手の動きで確かめる
     （``rallies.split_rallies`` の ``players``）。決まったラリーで ``shots.csv``・``rallies.csv`` を書き直し、``info`` の数を直す。
-    ラリーごとの移動距離（``movement.json`` など）は、決まったラリーでいつも書き直す。選手の位置がなければ ``rallies`` をそのまま返す。
+    ラリーごとの移動距離（``movement.json``・``players.json`` など）は、決まったラリーでいつも書き直す。選手の位置がなければ ``rallies`` をそのまま返す。
     """
     from smash_speed.movement import movement_brief, write_movement
 
@@ -1276,6 +1350,12 @@ def rallies_with_players(shots: list[Shot], rallies: list[Rally], det: pd.DataFr
     # 選手の位置は当てはめの前（この解析のラリーが出る前）に出すので、ラリーごとの移動距離はここで、決まったラリーで書き直す
     if "movement" in info["players"]:
         info["players"]["movement"] = movement_brief(write_movement(out, players, cfg.get("court"), new))
+        # ``players.json`` も、決まったラリーの値にする（書いたときは、まだないか、前の解析のラリーの値）
+        path = out / PLAYERS_INFO_FILE
+        if path.exists():
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved["movement"] = info["players"]["movement"]
+            path.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
     return new
 
 

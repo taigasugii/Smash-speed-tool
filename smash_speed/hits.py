@@ -414,6 +414,13 @@ def _keep_strongest(cands: list[TrackBreak], min_interval_s: float) -> list[Trac
 # =============================================================================
 # 打球音と組み合わせる
 # =============================================================================
+def _audio_lag(hits: list[Hit], match_s: float, min_pairs: int, skip: set[int]) -> float | None:
+    """音と軌道の両方がある打球の時刻の差の中央値（音の遅れ）[s]。``min_pairs`` 本より少なければ None。``skip``：使わない打球（id）。"""
+    pairs = [h.t - h.t_track for h in hits if h.method == "audio+track" and h.t_track is not None
+             and h.score >= 1.0 and abs(h.t - h.t_track) <= match_s and id(h) not in skip]
+    return float(np.median(pairs)) if len(pairs) >= min_pairs else None
+
+
 def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, float]] | None = None,
               camera: Camera | None = None, av_offset_s: float = 0.0, match_s: float = 0.08,
               min_track_score: float = 1.2, min_audio_strength: float = 30.0, quiet_window_s: float = 0.1,
@@ -425,7 +432,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               wide_match_s: float = 0.2, weak_min_ratio: float = 0.9, smooth_noise: float = 1.0,
               landed_gap_s: float = 0.3, landed_after_s: float = 0.5, landed_audio: float = 1.5,
               landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
-              start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, **break_kw) -> list[Hit]:
+              start_match_s: float = 0.15, quiet_smooth_score: float = 2.0,
+              weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -468,6 +476,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         weak_min_ratio: 軌道の変化と組にならなかった打球音の近くの小さな向きの変化（``weak_scale``）を打球にするのは、音の強さが
             軌道の変化と組になった打球音の強さの中央値のこの倍以上のときだけ（隣のコートの音・足音などの弱い音と、飛んでいる途中の
             小さな揺れが組になるのを除く。組になった打球音が ``min_lag_pairs`` 本より少なければ使わない）。0 なら強さによらない
+        weak_time_tol_s: それより弱い音でも、音の遅れを引いた時刻がその向きの変化とこれだけしか離れていなければ打球にする [s]
+            （ネット前などの柔らかい打球）。``weak_time_min_fps`` 以上の動画だけ。0 なら使わない
+        weak_time_min_fps: ``weak_time_tol_s`` を使う、いちばん低い撮影 fps。30 fps では、飛んでいる途中の揺れの時刻もたまたま合う
         smooth_noise: 打球音があるから打球にする小さな向きの変化（``min_track_score`` 未満・``weak_scale`` の変化）は、前後の点
             （``track_breaks`` の窓と同じ数ずつ）を 1 本の 2 次式で当てたずれが、検出位置のばらつきのこの倍以下なら打球にしない
             （なめらかに飛んでいる途中の頂点と、そのとき鳴った別の音の組。S57）。0 なら使わない
@@ -642,6 +653,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         near = [j for j, (tj, _) in enumerate(audio) if j not in used and abs(tj - t_end) <= match_s
                 and 0 < ta - tj <= end_audio_s and not any(abs(h.t - tj) <= match_s for h in hits)]
         return min(near, key=lambda j: abs(audio[j][0] - t_end)) if near else None
+    # 弱い音でも、本物の柔らかい打球なら、音の遅れを引いた時刻が向きの変化とほぼ同じになる。たまたまの組は match_s の中にばらつく。
+    # 60 fps の合成で落ちていた弱い打球の多くがこれで戻る（30 fps では揺れの時刻も合うことが多く、見つけすぎが増えるので使わない）
+    weak_lag = (_audio_lag(hits, match_s, min_lag_pairs, (starts if audio_before_start else set()) | gap_audio)
+                if weak_time_tol_s > 0 and fps >= weak_time_min_fps else None)
     for i, (ta, s) in enumerate(audio):
         if i in used:
             continue
@@ -654,8 +669,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                         if b.kind == "track"]
             near = [b for b in weak if abs(b.t - ta) <= match_s and not any(abs(h.t - ta) <= match_s for h in hits)
                     and not smooth(b)]
-            if near and s >= weak_min_s:
-                b = max(near, key=lambda b: b.score)
+            b = max(near, key=lambda b: b.score) if near else None
+            if b is not None and (s >= weak_min_s or (
+                    weak_lag is not None and abs(ta - weak_lag - b.t) <= weak_time_tol_s)):
                 hits.append(Hit(ta, method="audio+track", score=b.score * weak_scale, audio_strength=s,
                                 confidence=0.8, t_track=b.t, t_audio=ta))
                 continue
@@ -682,11 +698,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     # 音はシャトルからカメラ（マイク）まで届くのに遅れる（15 m で約 44 ms）。音と軌道の両方がある打球の
     # 時刻の差の中央値を遅れとして、音から決めた時刻から引く
     start = {id(h) for h in hits if audio_before_start and id(h) in starts}
-    pairs = [h.t - h.t_track for h in hits if h.method == "audio+track" and h.t_track is not None
-             and h.score >= 1.0 and abs(h.t - h.t_track) <= match_s and id(h) not in start
-             and id(h) not in gap_audio]
-    if len(pairs) >= min_lag_pairs:
-        lag = float(np.median(pairs))
+    lag = _audio_lag(hits, match_s, min_lag_pairs, start | gap_audio)
+    if lag is not None:
         for h in hits:
             if h.method.startswith("audio"):
                 h.t -= lag
@@ -720,7 +733,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     if camera is not None and det is not None:
         assign_sides(hits, det, camera, rally_gap_s, reach=reach)
         if same_side_s > 0:
-            hits, reach = _drop_same_side(hits, reach, same_side_s)
+            hits, reach = _drop_same_side(hits, reach, same_side_s, strong_score=2.0)
             assign_sides(hits, det, camera, rally_gap_s, reach=reach)
     return hits
 
@@ -780,6 +793,30 @@ def side_votes(hits: list[Hit], det: pd.DataFrame, camera: Camera) -> list[float
     return votes
 
 
+def position_votes(hits: list[Hit], det: pd.DataFrame, camera: Camera, window_s: float = 0.05,
+                   z_m: tuple[float, float] = (0.3, 2.8), half_m: tuple[float, float] = (6.9, 3.3)) -> list[float]:
+    """打球ごとの、打った時刻のシャトルの位置からの票（h 側 +・o 側 −）。シャトルが見えていなければ 0。
+
+    1 台のカメラでは奥行きが決まらないので、シャトルの点を通る線のうち、コート（``half_m``：縦・横の半分）の上で、打てる高さ ``z_m`` に
+    ある所だけを取り、h 側（x < 0）と o 側のどちらに多いかを見る（遠いほど 1 画素の広がりが大きいので、距離の 2 乗の重み）。
+    角・斜めのカメラでは、コートを横切るネット前の球や高く上がる球が画面の上で x 軸と違う向きに動き、``side_votes`` が反対になることがある。
+    """
+    t, uv = _visible_points(det)
+    s = np.linspace(1.0, 40.0, 1500)
+    votes = []
+    for h in hits:
+        dt = np.abs(t - (h.t if h.t_track is None else h.t_track))
+        if not len(dt) or dt.min() > window_s:
+            votes.append(0.0)
+            continue
+        c, d = camera.rays(uv[np.argmin(dt)][None])
+        p = np.ravel(c) + s[:, None] * np.ravel(d)
+        w = s ** 2 * ((p[:, 2] > z_m[0]) & (p[:, 2] < z_m[1]) & (np.abs(p[:, 0]) < half_m[0]) & (np.abs(p[:, 1]) < half_m[1]))
+        a, b = float(w[p[:, 0] < 0].sum()), float(w[p[:, 0] > 0].sum())
+        votes.append((a - b) / (a + b) if a + b > 0 else 0.0)
+    return votes
+
+
 def player_reach(hits: list[Hit], det: pd.DataFrame, players: pd.DataFrame, window_s: float = 0.1
                  ) -> list[dict[str, float]]:
     """打球ごとの、打った時刻（軌道の時刻があればそれ）の前後 ``window_s`` のシャトルの点から各側の選手の枠までの、画像の上のいちばん近い距離
@@ -832,27 +869,30 @@ def _reacher(r: dict[str, float], max_reach: float) -> str:
 
 
 def _drop_same_side(hits: list[Hit], reach: list[dict[str, float]] | None, max_dt_s: float,
-                    sides: list[str] | None = None) -> tuple[list[Hit], list[dict[str, float]] | None]:
+                    sides: list[str] | None = None, strong_score: float = np.inf) -> tuple[list[Hit], list[dict[str, float]] | None]:
     """同じ側が ``max_dt_s`` より短い間に続けて打ったと出た 2 本のうち、確かでない方を捨てる。
 
     相手が打ち返すには、シャトルがネットを 2 回越える間（速いスマッシュと返球でも 0.6 秒ほど）が要るので、
     この間に同じ側が 2 回打つことはない（同じ打球を軌道と音で 2 度拾った・打つ前の手前の動きを拾った、など）。
     打球音のある方、なければ選手に近い方、それも同じなら軌道の変化の大きい方を残す。
     側は ``sides``（なければ ``Hit.side``）を使う。
+    2 本とも打球音と組になった、大きさ ``strong_score`` 以上のはっきりした向きの変化なら、間違っているのは側の方なので、どちらも残す。
     """
+    strong = [h.method == "audio+track" and h.score >= strong_score for h in hits]
     side = sides if sides is not None else [h.side for h in hits]
 
     def rank(i: int) -> tuple[float, float, float]:
         r = reach[i] if reach else {}
         d = r.get(side[i], np.inf) if r else np.inf
-        return (hits[i].audio_strength > 0, -d, hits[i].score)
+        # 音の時刻が軌道と合わずに外された打球（method が track のまま音の強さだけ残る）は、音のある方に数えない
+        return (hits[i].method.startswith("audio"), -d, hits[i].score)
 
     keep = list(range(len(hits)))
     changed = True
     while changed:
         changed = False
         for a, b in zip(keep[:-1], keep[1:]):
-            if side[a] and side[a] == side[b] and hits[b].t - hits[a].t < max_dt_s:
+            if side[a] and side[a] == side[b] and hits[b].t - hits[a].t < max_dt_s and not (strong[a] and strong[b]):
                 keep.remove(b if rank(a) >= rank(b) else a)
                 changed = True
                 break
@@ -865,11 +905,13 @@ def assign_sides(hits: list[Hit], det: pd.DataFrame, camera: Camera, rally_gap_s
 
     1 ラリーの中では打つ側はふつう交互（打球の見落とし・見つけすぎがあると同じ側が続く）なので、
     「交互になる確率 ``p_alternate``」と各打球の票から、いちばんありそうな並びを動的計画法で選ぶ。
-    ``reach``（``player_reach``）があれば、打った時刻にシャトルに近い方の選手の票を足す。
+    票は、打った後に動いた向き（``side_votes``）と、打った時刻の位置（``position_votes``）の和。
+    ``reach``（``player_reach``）があれば、打った時刻にシャトルに近い方の選手の票も足す。
     """
-    votes = side_votes(hits, det, camera)
+    votes = [v + p for v, p in zip(side_votes(hits, det, camera), position_votes(hits, det, camera))]
     if reach is not None:
-        votes = [float(np.clip(v + _reach_vote(r), -1.0, 1.0)) for v, r in zip(votes, reach)]
+        votes = [v + _reach_vote(r) for v, r in zip(votes, reach)]
+    votes = [float(np.clip(v, -1.0, 1.0)) for v in votes]
     start = 0
     for i in range(1, len(hits) + 1):
         if i < len(hits) and hits[i].t - hits[i - 1].t <= rally_gap_s:
