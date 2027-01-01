@@ -728,3 +728,44 @@ def test_click_where_the_moving_shuttle_vanishes_is_a_hit(monkeypatch):
     assert times(det_for(2.2), 20.0, end_gap_s=0.0) == [0.3, 0.7, 1.1]
     assert times(det_for(3.6), 50.0, end_gap_s=0.0) == [0.3, 0.7, 1.1]
     assert times(det_for(3.6), 50.0, rally_both_sides=False) == [0.3, 0.7, 1.1, 1.48]   # 基礎打ちは前から片側で足りる
+
+
+def _pts(rows, t0=8.0):
+    a = np.array(rows, float)
+    return _det(a[:, 0] + t0, a[:, 1:])
+
+
+def test_turn_just_before_a_bigger_turn_is_found_near_its_click():
+    """組にならなかった打球音の近くで小さな向きの変化を探し直すときは、0.1 秒まで近い候補を残す（S70）。
+    雑音を足した合成の角の低いカメラのスマッシュ（乱数 0・3 本目の 8.0 秒）：落ちてくる球を打ち返した 0.19 秒後に、ラケットの点で
+    もっと大きな向きの変化があり、0.25 秒の間引きで打球の所の変化が消え、強い打球音（44.3）も捨てられていた。基礎打ち・``weak_interval_s=0`` は前のまま。"""
+    det = _pts([(-0.346, 1164, 378), (-0.279, 1172, 398), (-0.246, 1175, 410), (-0.212, 1181, 420), (-0.146, 1185, 448),
+                (-0.112, 1190, 453), (-0.046, 1195, 481), (0.021, 1166, 511), (0.054, 1118, 534), (0.088, 1080, 551),
+                (0.121, 1045, 568), (0.154, 1011, 586), (0.188, 864, 746), (0.221, 944, 621), (0.254, 889, 651),
+                (0.354, 941, 736), (0.388, 940, 745)])
+    onsets = [(8.044, 44.3), (8.291, 38.3)]
+
+    def times(**k):
+        return [round(h.t - 8.0, 3) for h in find_hits(det, 30.0, onsets, frame_size=(1920, 1080), noise_px=2.79, **k)]
+
+    assert times() == [0.044, 0.291]
+    assert times(weak_interval_s=0.0) == [0.291]
+    assert times(rally_both_sides=False) == times(rally_both_sides=False, weak_interval_s=0.0)
+
+
+def test_footstep_while_the_shuttle_flies_smoothly_does_not_move_the_hit():
+    """音のない向きの変化を、0.2 秒以内の組にならなかった強い音の時刻へ動かす決まり（``wide_match_s``）は、音の時刻の前後で
+    シャトルがなめらかに飛んでいれば使わない（S70）。雑音を足した合成の角の低いカメラのネット前の球（乱数 0・3 本目の 24.28 秒）：
+    打球の 0.18 秒前の足音（34.2）の時刻へ打球がずれ、正解から外れていた。``wide_smooth=0`` は前のまま。"""
+    det = _pts([(-0.397, 905, 523), (-0.364, 904, 529), (-0.331, 912, 542), (-0.297, 915, 551), (-0.264, 922, 558),
+                (-0.197, 923, 578), (-0.164, 923, 589), (-0.131, 930, 595), (-0.097, 931, 605), (-0.064, 927, 614),
+                (-0.031, 932, 628), (0.069, 939, 603), (0.103, 939, 588), (0.136, 945, 576), (0.203, 947, 558),
+                (0.236, 950, 551), (0.269, 951, 544), (0.303, 952, 534)])
+    onsets = [(8.0 - 0.176, 34.2)]
+
+    def hits(**k):
+        return [(round(h.t - 8.0, 2), h.method)
+                for h in find_hits(det, 30.0, onsets, frame_size=(1920, 1080), noise_px=2.79, **k)]
+
+    assert hits() == [(-0.01, "track")]
+    assert hits(wide_smooth=0.0) == [(-0.18, "audio+track")]

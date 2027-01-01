@@ -433,7 +433,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               landed_gap_s: float = 0.3, landed_after_s: float = 0.5, landed_audio: float = 1.5,
               landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
               start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, end_gap_s: float = 0.3,
-              weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, **break_kw) -> list[Hit]:
+              weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, weak_interval_s: float = 0.1,
+              wide_smooth: float = 2.0, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -508,6 +509,12 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             写らないもの（軌道の終わりと重なる音。打った直後に隠れた・画面の外へ出た球）は、``min_audio_strength`` 以上なら後にシャトルが
             写らなくても、それより弱くても後 ``rally_window_s`` 以内に画面の中ほどでまた写れば（端から入ってきたときは ``end_audio_s`` の決まり）打球にする [s]（S69。IMG_4397 の 87.58 秒、IMG_5109 の 6.43 秒。
             床に落ちた音は弱く、その後しばらく写らない）。``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
+        weak_interval_s: 組にならなかった打球音の近くで小さな向きの変化を探し直すときは、これより近い候補まで残す [s]
+            （``track_breaks`` の ``min_interval_s`` 0.25 のままだと、打ち返した 0.2 秒ほど後に、次の打球やラケットの点でもっと大きな変化があると
+            消えていた。S70。雑音を足した合成の角の低いカメラのスマッシュ）。``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら前と同じ
+        wide_smooth: ``wide_match_s`` で音のない向きの変化を音の時刻へ動かすのは、音の時刻（音の遅れを引く）の前後の点が、1 本の 2 次式から
+            位置のばらつきのこの倍より外れるときだけ（シャトルがなめらかに飛んでいる所で鳴った足音などに、打球が 0.2 秒近く前へずれていた。
+            S70）。``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -516,6 +523,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     if camera is not None:
         break_kw.setdefault("frame_size", (camera.width, camera.height))
     break_kw.setdefault("intruder_px", intruder_px if rally_both_sides else 0.0)
+    if not rally_both_sides:
+        weak_interval_s, wide_smooth = 0.0, 0.0
     breaks = track_breaks(det, fps, **break_kw) if det is not None else []
     audio = [(t + av_offset_s, s) for t, s in (onsets or [])]
     t_vis, uv_vis = _visible_points(det) if det is not None else (np.zeros(0), np.zeros((0, 2)))
@@ -595,6 +604,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     # 向きの変化は打球から 0.1〜0.2 秒ずれて打球音と組にならず、音は「前後にシャトルが見えていて向きが変わっていない」で捨てられる。
     # 組にならなかった強い打球音の ``wide_match_s`` 以内に、音のない向きの変化の打球があれば、同じ打球として音の時刻にする
     wide: set[int] = set()
+    wide_lag = (_audio_lag(hits, match_s, min_lag_pairs, (starts if audio_before_start else set()) | gap_audio) or 0.0
+                if wide_smooth > 0 else 0.0)
     if wide_match_s > match_s:
         for i, (ta, s) in enumerate(audio):
             if i in used or s < min_audio_strength or any(abs(h.t - ta) <= match_s for h in hits):
@@ -603,6 +614,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             if not near_h:
                 continue
             h = min(near_h, key=lambda h: abs(h.t - ta))
+            # 音の時刻の前後でシャトルがなめらかに飛んでいれば、そこでは打っていない（足音などの別の音）
+            if wide_smooth > 0 and smooth_px > 0 and _smooth_through(t_vis, uv_vis, ta - wide_lag, k_win, fps,
+                                                                       wide_smooth * smooth_px / smooth_noise):
+                continue
             # ほかの強い音の方が近い変化は、その音の打球
             if any(j != i and j not in used and sj >= min_audio_strength and abs(tj - h.t) < abs(ta - h.t)
                    for j, (tj, sj) in enumerate(audio)):
@@ -704,7 +719,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         if det is not None:
             # 音の近くに小さな向きの変化があれば打球（遅いネット前の打ち合いは、音がないと見落としやすい）
             if weak is None:
-                weak = [b for b in track_breaks(det, fps, threshold_scale=weak_scale, **break_kw)
+                wkw = dict(break_kw, min_interval_s=weak_interval_s) if weak_interval_s > 0 else break_kw
+                weak = [b for b in track_breaks(det, fps, threshold_scale=weak_scale, **wkw)
                         if b.kind == "track"]
             near = [b for b in weak if abs(b.t - ta) <= match_s and not any(abs(h.t - ta) <= match_s for h in hits)
                     and not smooth(b)]
