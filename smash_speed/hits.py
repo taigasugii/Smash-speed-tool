@@ -723,7 +723,8 @@ def _drop_same_side(hits: list[Hit], reach: list[dict[str, float]] | None, max_d
     def rank(i: int) -> tuple[float, float, float]:
         r = reach[i] if reach else {}
         d = r.get(side[i], np.inf) if r else np.inf
-        return (hits[i].audio_strength > 0, -d, hits[i].score)
+        # 音の時刻が軌道と合わずに外された打球（method が track のまま音の強さだけ残る）は、音のある方に数えない
+        return (hits[i].method.startswith("audio"), -d, hits[i].score)
 
     keep = list(range(len(hits)))
     changed = True
