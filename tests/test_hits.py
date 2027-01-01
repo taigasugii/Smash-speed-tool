@@ -560,3 +560,40 @@ def test_hit_out_of_sight_takes_the_weak_click_where_the_shuttle_vanished(monkey
     assert times(det_for(), rally_both_sides=False) == [0.3, 0.7, 1.1, 1.9]
     assert times(det_for(), extra=()) == [0.3, 0.7, 1.1, 1.9]
     assert times(det_for(), extra=((1.25, 20.0),)) == [0.3, 0.7, 1.1, 1.9]   # まだ見えている間の音
+
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_racket_points_off_the_shuttle_path_are_dropped_before_finding_the_turn(seed):
+    """打つ瞬間にシャトルが隠れ、離れた所のラケットの点が軌道の続きになると、向きの変化が打球から 0.07 秒ほどずれる
+    （S63。雑音を足した合成の角の低いカメラで、見つけすぎ 21 本のうち 12 本が正解から 0.05〜0.23 秒ずれた打球）。前後どちらの式からも
+    離れ、回り道をする数点は除いてから向きの変化を探す（``find_hits`` の既定。``track_breaks`` の既定は除かない）。
+    打球の前後の点（V の字）・打った直後に急に遅くなるシャトルの点・ほぼまっすぐ並ぶ点は残す。"""
+    from smash_speed.hits import _intruder_mask
+
+    fps = 30.0
+    t = np.arange(0, 2.0, 1 / fps)
+    t_hit = 1.0
+    s = t - t_hit
+    # 左下へ飛んできた球を打ち返し、右へ飛ぶ
+    uv = np.where((s < 0)[:, None], np.c_[650 - 450 * s, 380 - 270 * s],
+                  np.c_[650 + 800 * s, 380 - 100 * s + 300 * s * s])
+    # 0.97〜1.03 秒はシャトルが隠れ、120 px 下のラケットの点が写る
+    m = (s > -0.03) & (s < 0.07)
+    uv[m] = np.c_[620 + 0 * s[m], 500 + 300 * s[m]]
+    rng = np.random.default_rng(seed)
+    det = _det(t, uv + rng.normal(0, 1.0, uv.shape))
+    old = [b for b in track_breaks(det, fps) if b.kind == "track"]
+    new = [b for b in track_breaks(det, fps, intruder_px=20.0) if b.kind == "track"]
+    assert len(old) == 1 and abs(old[0].t - t_hit) > 0.05
+    assert len(new) == 1 and abs(new[0].t - t_hit) <= 0.02
+    hs = find_hits(det, fps)
+    assert [h.method for h in hs] == ["track_start", "track"] and abs(hs[1].t - t_hit) <= 0.02
+    assert abs(find_hits(det, fps, intruder_px=0.0)[1].t - t_hit) > 0.05
+    assert abs(find_hits(det, fps, rally_both_sides=False)[1].t - t_hit) > 0.05   # 基礎打ちでは使わない
+    # 打球の前後の点（V の字）と、打った直後に急に遅くなる点は除かない
+    uv2 = np.c_[650 - 450 * s, 380 - 270 * s]
+    a = s >= 0
+    uv2[a] = np.c_[650 + 1500 * (1 - np.exp(-6 * s[a])) / 6, 380 - 200 * s[a]]
+    uv2 += rng.normal(0, 1.0, uv2.shape)
+    assert _intruder_mask(t, uv2, fps, 0.25, 4, 20.0, 4).all()
