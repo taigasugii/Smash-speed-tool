@@ -786,3 +786,26 @@ def test_footstep_while_the_shuttle_flies_smoothly_does_not_move_the_hit():
 
     assert hits() == [(-0.01, "track")]
     assert hits(wide_smooth=0.0) == [(-0.18, "audio+track")]
+
+
+def test_gap_hit_time_uses_the_fit_where_the_two_sides_meet():
+    """打った直後のシャトルは空気で急に遅くなるので、見えない間の後の 3 点の 1 次式を前へ延ばすと打った所まで届かず、
+    交わる時刻が見えない間の始めに寄って正解より 0.08 秒早かった（S75。雑音を足した合成の角の低いカメラ）。
+    点を増やした式でも当て、前後の式がいちばん近づくものの交わる時刻にする（``gap_windows_s``）。"""
+    fps, th, tau = 30.0, 1.0, 0.2
+    p, vb, va = np.array([780.0, 460.0]), np.array([-380.0, 380.0]), np.array([900.0, -150.0])
+    t = np.arange(0.3, 1.7, 1 / fps)
+    s = t - th
+    fall = np.c_[np.zeros_like(s), 150.0 * s ** 2]
+    uv = np.where((s < 0)[:, None], p + vb * s[:, None], p + va * (tau * (1 - np.exp(-s / tau)))[:, None]) + fall
+    det = _det(t, uv)
+    det.loc[(s > -0.08) & (s < 0.17), "visible"] = 0   # 打つ前後が見えない
+    gap = lambda **k: [b.t for b in track_breaks(det, fps, **k) if b.kind == "track_gap"]   # noqa: E731
+    old, new = gap(), gap(gap_windows_s=(0.133, 0.167, 0.2, 0.267))
+    assert len(old) == 1 and old[0] - th < -0.06
+    assert len(new) == 1 and new[0] == pytest.approx(th, abs=0.03)
+    hs = [h for h in find_hits(det, fps) if h.method == "track_gap"]
+    assert len(hs) == 1 and hs[0].t == pytest.approx(th, abs=0.03)
+    # 基礎打ち（rally_both_sides が偽）は前のまま
+    hs = [h for h in find_hits(det, fps, rally_both_sides=False) if h.method == "track_gap"]
+    assert len(hs) == 1 and hs[0].t == pytest.approx(old[0], abs=1e-9)

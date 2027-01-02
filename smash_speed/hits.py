@@ -254,7 +254,7 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
                  noise_px: float | None = None, frame_size: tuple[int, int] | None = None,
                  edge_margin: float = 0.02, threshold_scale: float = 1.0, apex_rms_px: float = 3.0,
                  intruder_px: float = 0.0, intruder_sigma: float = 8.0, intruder_run: int = 4,
-                 intruder_points: int = 4) -> list[TrackBreak]:
+                 intruder_points: int = 4, gap_windows_s: tuple[float, ...] = ()) -> list[TrackBreak]:
     """シャトルの検出結果から、軌道の向きが変わった所（打球の候補）を見つける。
 
     Args:
@@ -276,6 +276,8 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
             ``apex``（頂点の見落としかもしれない）の印を付ける [px]
         intruder_px: 0 より大きければ、先に軌道に紛れ込んだ別の物の点を除く（``_intruder_mask``。しきい値はこれと
             位置のばらつきの ``intruder_sigma`` 倍の大きい方 [px]、続いた点は ``intruder_run`` 点まで、前後の式は ``intruder_points`` 点ずつ）
+        gap_windows_s: 途切れた所の打球の時刻を、前後それぞれこれだけの時間の点（fps を掛けた数）の式でも求め、交わる時刻で前後の式が
+            いちばん近づくものにする [s]（``_closest_crossing``）。空なら前後 ``window_s`` の点の式だけ
 
     Returns:
         時刻の順の ``TrackBreak``。score はしきい値の何倍か（1 以上）
@@ -347,6 +349,9 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
         edge = at_edge(prev, forward=True) and at_edge(nxt, forward=False)
         if (cos < 0.0 or edge) and np.linalg.norm(va) >= still_px_s:
             tc = _crossing_time(cb, ca, t0, t1, t0, t1)
+            if gap_windows_s:
+                tc = _closest_crossing(t, uv, prev, nxt, cb, ca, tc,
+                                       [max(k + 1, int(round(w * fps))) for w in gap_windows_s], 2.0 * max(gap_windows_s))
             # 「検出の始まり」として入れた所を、途切れた所の打球に置き換える
             out = [b for b in out if not (b.kind in ("track_start", "track_edge") and abs(b.t - t1) < 1e-9)]
             # 頂点の近くで遅くなったシャトルを見落とすと、上がる所と下りる所で向きが逆に見える（ネット・高いロブ）
@@ -359,6 +364,34 @@ def track_breaks(det: pd.DataFrame, fps: float, window_s: float = 0.1, min_point
             out.append(TrackBreak(tc, 1.0 - cos, "track_edge" if edge else "track_gap", vb, va, (float(t0), float(t1)),
                                   apex))
     return sorted(out, key=lambda b: b.t)
+
+
+def _closest_crossing(t: np.ndarray, uv: np.ndarray, prev: np.ndarray, nxt: np.ndarray, cb: np.ndarray, ca: np.ndarray,
+                      tc: float, gap_points: list[int], window_s: float) -> float:
+    """途切れた所の前後の式を、点の数 ``gap_points`` でも当て直し、交わる時刻で前後の式がいちばん近づくものの交わる時刻 [s]。
+
+    前後 ``k`` 点ずつの式（``cb``・``ca``、交わる時刻 ``tc``）と比べる。点は途切れの前後 ``window_s`` 以内だけ使い、足りなければその数は使わない。
+    打った直後のシャトルは空気で急に遅くなるので、後の少ない点の式（30 fps では 3 点の 1 次式）を前へ延ばすと打った所まで届かず、
+    前後の式が交わらないまま、見えない間の始めがいちばん近い時刻になる（雑音を足した合成の角の低いカメラで、正解より 0.08 秒早い。S75）。
+    """
+    t0, t1 = t[prev[-1]], t[nxt[0]]
+
+    def dist(c1: np.ndarray, c2: np.ndarray, x: float) -> float:
+        return float(np.linalg.norm(_pos(c1, x - t0) - _pos(c2, x - t1)))
+
+    best_d, best_t = dist(cb, ca, tc), tc
+    pb_all = prev[t[prev] >= t0 - window_s]
+    pa_all = nxt[t[nxt] <= t1 + window_s]
+    for n in gap_points:
+        pb, pa = pb_all[-n:], pa_all[:n]
+        if len(pb) < n or len(pa) < n:
+            continue
+        c1, c2 = _fit(t[pb], uv[pb], t0), _fit(t[pa], uv[pa], t1)
+        x = _crossing_time(c1, c2, t0, t1, t0, t1)
+        d = dist(c1, c2, x)
+        if d < best_d:
+            best_d, best_t = d, x
+    return best_t
 
 
 def _refine_split(tt: np.ndarray, pp: np.ndarray, j: int, k: int, min_points: int, extra: int = 3) -> float:
@@ -434,7 +467,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
               start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, end_gap_s: float = 0.3,
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, weak_interval_s: float = 0.1,
-              wide_smooth: float = 2.0, gap_click_s: float = 0.15, **break_kw) -> list[Hit]:
+              wide_smooth: float = 2.0, gap_click_s: float = 0.15,
+              gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -518,6 +552,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         gap_click_s: 頂点に見えない途切れた所の打球も、見えない間の強い打球音（``min_audio_strength`` 以上）が前後の式の交わる時刻から
             これだけ以内にあれば、同じ打球として音の時刻にする [s]（交わる時刻が ``match_s`` より離れて組にならず、途切れの打球と音だけの
             打球の 2 本になっていた。S73。雑音を足した合成の角の低いカメラ）。0 なら頂点に見える途切れだけ（S44）
+        gap_windows_s: 途切れた所の打球の時刻を、前後それぞれこれだけの時間の点の式でも求め、前後の式がいちばん近づくものにする [s]
+            （``track_breaks`` の同じ名前の引数。打った直後に急に遅くなるシャトルを 3 点の 1 次式で延ばすと打った所に届かず、時刻が見えない間の
+            始めに寄って正解より 0.07〜0.1 秒早かった。S75。雑音を足した合成の角の低いカメラ）。``rally_both_sides`` が偽（基礎打ち）では
+            使わない（``check_drill_segments_normal`` の打ち合いが 0.389 / 0.487 → 0.379 / 0.474 に下がった）。空なら前と同じ
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -526,6 +564,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     if camera is not None:
         break_kw.setdefault("frame_size", (camera.width, camera.height))
     break_kw.setdefault("intruder_px", intruder_px if rally_both_sides else 0.0)
+    break_kw.setdefault("gap_windows_s", gap_windows_s if rally_both_sides else ())
     if not rally_both_sides:
         weak_interval_s, wide_smooth = 0.0, 0.0
     breaks = track_breaks(det, fps, **break_kw) if det is not None else []
