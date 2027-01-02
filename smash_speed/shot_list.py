@@ -298,6 +298,12 @@ class TrackFilter:
     # 実動画の 4〜5 点の速い軌道はほとんどがシャトルでなく、1 本ずつ候補にすると見つけすぎが増えた（適合率 0.928 → 0.767）
     min_short_fast_points: int = 4
     max_short_jerk: float = 0.3
+    # 遅さ（画像の上の速さ・広がり・速さの上限）だけで落ちた軌道のうち、この下限までのものは、``track_pick.pick_tracks`` で
+    # シャトルらしさが高いときだけ候補にする（遠くの奥へ高く上げた球。雑音を足した合成の角の低いカメラで 0.075〜0.084・
+    # 2.9〜3.4 m/s・広がり 0.03 前後。S74）
+    slow_image_speed: float = 0.065
+    slow_speed_mps: float = 2.2
+    slow_extent: float = 0.025
     min_inside: float = 0.8           # 視線がコートの空間を通る点の割合
     min_speed_mps: float = 3.0        # コートの空間のいちばん奥にあるとしたときの速さの上限 [m/s] がこれより遅い
                                       # 軌道を落とす（人の歩き・手足の動き。飛んでいるシャトルは頂点の近くでも 3 m/s 以上）
@@ -362,6 +368,11 @@ def track_table(det: pd.DataFrame, camera: Camera, cfg: dict[str, Any], flt: Tra
     tab["keep"] = other & (tab.image_speed >= flt.min_image_speed)
     # 遅いだけで落ちた軌道のうち、打球音の後に始まれば残してよいもの（``track_pick.pick_tracks`` で音を見て決める）
     tab["keep_if_sound"] = other & ~tab.keep & (tab.image_speed >= flt.min_image_speed_sound)
+    # 遅さだけで落ちた軌道（``track_pick.pick_tracks`` で、らしさが高いときだけ候補にする）
+    slow = ((tab.n >= flt.min_points) & (tab.duration_s >= flt.min_duration_s) & (tab.inside >= flt.min_inside)
+            & (tab.image_speed <= flt.max_image_speed) & (tab.image_speed >= flt.slow_image_speed)
+            & (tab.speed_max_mps >= flt.slow_speed_mps) & (tab.extent >= flt.slow_extent))
+    tab["keep_if_slow"] = slow & ~tab.keep & ~tab.keep_if_sound
     # 画面の上で速いだけで落ちた軌道のうち、なめらかで、シャトルの出せる速さのもの（``track_pick.pick_tracks`` の候補）
     fast = (space & (tab.image_speed > flt.max_image_speed) & (tab.jerk <= flt.max_jerk)
             & (tab.speed_max_mps <= flt.max_fast_speed_mps))
