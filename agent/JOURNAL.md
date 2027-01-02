@@ -88,7 +88,7 @@
     落とすのに、ありえない打点が使われていた。時刻を残し、打点を消してある短いラリーは同じ理由で落とすようにして 1.000 に戻った。
 - 残り：「軌道が検出と合わない」で初速を消したショット（前からあるもの）は、打点と着地が残り、着地点の図にも入る。当てになるかは測っていない。
 - テスト：`test_landing_is_used_when_only_the_hit_point_was_hidden`、`test_short_rally_with_an_impossible_hit_point_is_dropped`、`test_speed_from_an_impossible_hit_point_is_hidden` に打点・着地の確かめを足した。
-- 品質チェック：@GATE@
+- 品質チェック：通った（20 項目。テスト 1241 件、合成 MAPE 30fps 3.688% / 240fps 4.193%（基準と同じ）、`check_rally_players` 1.000、`check_real_videos` 最大のずれ 0.21%。全体 984 秒）
 
 ## 2027-01-02 06:45 S71 雑音を足した合成の打球で、打球音と軌道の時刻が合わないときに軌道の時刻にして外れる（やめた）
 - 選んだ理由：ROADMAP の `[ ]` がなくなった（H3 は別のブランチ、D4d は動画待ち）ので、品質チェックの数字の弱い所から S71〜S73 を足した。
