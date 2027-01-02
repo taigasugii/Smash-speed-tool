@@ -422,6 +422,15 @@ def _apex_turn(b: TrackBreak) -> bool:
     return bool(b.v_before[1] < 0 < b.v_after[1] and b.v_before[0] * b.v_after[0] > 0)
 
 
+def _turn_deg(b: TrackBreak) -> float:
+    """向きの変化の前後の速さの向きのなす角 [度]（速さがなければ 0）。"""
+    if b.v_before is None or b.v_after is None:
+        return 0.0
+    va, vb = np.asarray(b.v_before, float), np.asarray(b.v_after, float)
+    n = float(np.linalg.norm(va) * np.linalg.norm(vb))
+    return float(np.degrees(np.arccos(np.clip(va @ vb / n, -1.0, 1.0)))) if n > 0 else 0.0
+
+
 def _smooth_through(t: np.ndarray, uv: np.ndarray, t0: float, k: int, fps: float, max_rms_px: float) -> bool:
     """``t0`` の前後 ``k`` 点ずつ（途切れのない所だけ）を 1 本の 2 次式で当てたずれ（RMS）が ``max_rms_px`` 以下か
     （向きが変わらず、なめらかに飛んでいる途中。上がって下りる頂点など）。点が足りない・途切れを含むなら偽。"""
@@ -468,7 +477,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, end_gap_s: float = 0.3,
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, weak_interval_s: float = 0.1,
               wide_smooth: float = 2.0, gap_click_s: float = 0.15, wide_min_ratio: float = 0.9,
-              gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), **break_kw) -> list[Hit]:
+              gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), smooth_turn_deg: float = 45.0,
+              **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -559,6 +569,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             （``track_breaks`` の同じ名前の引数。打った直後に急に遅くなるシャトルを 3 点の 1 次式で延ばすと打った所に届かず、時刻が見えない間の
             始めに寄って正解より 0.07〜0.1 秒早かった。S75。雑音を足した合成の角の低いカメラ）。``rally_both_sides`` が偽（基礎打ち）では
             使わない（``check_drill_segments_normal`` の打ち合いが 0.389 / 0.487 → 0.379 / 0.474 に下がった）。空なら前と同じ
+        smooth_turn_deg: 組にならなかった打球音が ``weak_min_ratio`` の強さ以上なら、その近くの小さな向きの変化は、前後の速さの向きが
+            これ [度] 以上変わり、頂点の形（``_apex_turn``）でなければ、``smooth_noise`` の 2 次式に乗っても打球にする（後ろの高いカメラで、
+            遅く来た球をカメラの向きに打ち返した所は、画面の上の動きが小さく 1 本の 2 次式に乗り、強い打球音が捨てられていた。S77。
+            実動画の頂点 IMG_5109_1 の 14.62 秒は 25 度）。0 なら使わない
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -776,8 +790,10 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                 wkw = dict(break_kw, min_interval_s=weak_interval_s) if weak_interval_s > 0 else break_kw
                 weak = [b for b in track_breaks(det, fps, threshold_scale=weak_scale, **wkw)
                         if b.kind == "track"]
+            # この動画の打球音くらいの強さの音なら、向きが大きく変わった所は 1 本の 2 次式に乗っても打球（遅く来た球を打ち返した所。S77）
+            turned = smooth_turn_deg > 0 and s >= weak_min_s
             near = [b for b in weak if abs(b.t - ta) <= match_s and not any(abs(h.t - ta) <= match_s for h in hits)
-                    and not smooth(b)]
+                    and (not smooth(b) or (turned and _turn_deg(b) >= smooth_turn_deg and not _apex_turn(b)))]
             b = max(near, key=lambda b: b.score) if near else None
             if b is not None and (s >= weak_min_s or (
                     weak_lag is not None and abs(ta - weak_lag - b.t) <= weak_time_tol_s)):

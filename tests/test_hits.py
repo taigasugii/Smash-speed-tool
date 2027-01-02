@@ -326,6 +326,29 @@ def test_racket_points_move_the_hit_to_a_click_as_loud_as_the_other_hits():
     assert len(weak) == 1 and weak[0].method == "track"
 
 
+def test_a_slow_return_that_turns_a_lot_is_a_hit_even_if_a_curve_fits():
+    """画面の上の動きが小さい打ち返し（後ろの高いカメラで、遅く来た球をカメラの向きに打ち返した所）は、前後の点が 1 本の 2 次式に
+    乗っても、強い打球音があり、速さの向きが ``smooth_turn_deg`` 以上変わっていれば打球にする（S77。雑音を足した合成の後ろの高いカメラ・
+    乱数 0 の 3.305 秒のドライブ：音 44 が「なめらかな飛行の途中」で捨てられていた）。上がって下りる頂点の形は前のまま打球にしない。"""
+    fps = 30.0
+    t = np.arange(0, 2.0, 1 / fps)
+    d = (t - 1.0)[:, None]
+
+    def det_of(vb, va, seed):
+        uv = np.where(d < 0, 600 + np.array(vb, float) * d, 600 + np.array(va, float) * d)
+        return _det(t, uv + np.random.default_rng(seed).normal(0, 2.4, uv.shape))
+
+    near = lambda hs: [h for h in hs if abs(h.t - 1.0) < 0.15]   # noqa: E731
+    clicks = [(1.03, 40.0)]
+    turn = det_of((180, 60), (300, -150), 1)   # 向きが 70 度変わる
+    assert near(find_hits(turn, fps, clicks, noise_px=3.0, smooth_turn_deg=0.0)) == []
+    hs = near(find_hits(turn, fps, clicks, noise_px=3.0))
+    assert len(hs) == 1 and hs[0].method == "audio+track"
+    apex = det_of((180, -60), (300, 150), 0)   # 上がって下りる（頂点の形）
+    assert near(find_hits(apex, fps, clicks, noise_px=3.0)) == []
+    assert len(near(find_hits(apex, fps, clicks, noise_px=3.0, smooth_noise=0.0))) == 1
+
+
 def test_unused_onsets_are_strong_clicks_with_the_shuttle_seen_around():
     """打球にしなかった強い打球音のうち、前後にシャトルが見えていたものだけを、打球音の遅れを引いた時刻で返す（S33）。"""
     t = np.r_[np.arange(0.0, 1.0, 1 / 60), np.arange(1.5, 2.0, 1 / 60)]
