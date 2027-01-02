@@ -380,6 +380,27 @@ def test_a_quiet_serve_at_a_rally_start_is_a_hit_when_a_return_follows():
     assert first(find_hits(det_of((500, -250), 2.5), fps, [(2.52, 45.0), (0.3, 12.0)], noise_px=1.0)) == []
 
 
+def test_a_shuttle_scooped_up_and_hit_by_the_same_player_is_not_a_quiet_serve():
+    """音のない始まりの後の打球が同じ選手のもの（床から拾い上げて自分で打った）なら、サーブにしない。相手が打ち返していればサーブ。"""
+    fps, t_turn = 30.0, 1.7
+    t = np.arange(1.0, t_turn + 0.8, 1 / fps)
+    d = (t - t_turn)[:, None]
+    uv = np.where(d < 0, [650.0, 225.0] + np.array([500.0, -250.0]) * d, [650.0, 225.0] + np.array([-500.0, -300.0]) * d)
+    before = _det(np.arange(0.0, 0.99, 1 / fps), np.zeros((30, 2))).assign(visible=0)
+    det = pd.concat([before, _det(t, uv + np.random.default_rng(0).normal(0, 1.0, uv.shape))], ignore_index=True)
+
+    def serves(boxes):
+        """boxes: [(時刻, 側, 枠の左端)]。枠は幅 60・高さ 200"""
+        pl = pd.DataFrame([dict(t=a, side=s, player=0, x0=x, y0=250.0, x1=x + 60.0, y1=450.0) for a, s, x in boxes])
+        hs = find_hits(det, fps, [(1.72, 45.0), (0.3, 12.0)], noise_px=1.0, players=pl)
+        assert any(abs(h.t - t_turn) < 0.1 for h in hs)
+        return [h for h in hs if h.t < 1.2]
+
+    # h は 1.0 秒にシャトルの始まり（x = 300）の所。次の打球（x = 650）は、相手の o か、追いかけた h
+    assert len(serves([(1.0, "h", 280.0), (1.0, "o", 630.0), (1.7, "h", 280.0), (1.7, "o", 630.0)])) == 1
+    assert serves([(1.0, "h", 280.0), (1.0, "o", 1200.0), (1.7, "h", 630.0), (1.7, "o", 1200.0)]) == []
+
+
 def test_unused_onsets_are_strong_clicks_with_the_shuttle_seen_around():
     """打球にしなかった強い打球音のうち、前後にシャトルが見えていたものだけを、打球音の遅れを引いた時刻で返す（S33）。"""
     t = np.r_[np.arange(0.0, 1.0, 1 / 60), np.arange(1.5, 2.0, 1 / 60)]
