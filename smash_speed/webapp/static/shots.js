@@ -494,12 +494,16 @@ App.views.shots = {
     if (!v.ok || this.sel !== s.id) return;  // 待っている間に別の行が選ばれたら描かない
     this.unbindKeys();
     host.innerHTML = "";
+    const marks = [v.hit && `<span style="color:#16a34a">●</span> が打った所`, v.land && `<span style="color:#dc2626">×</span> が落ちた所`,
+      v.hitter && `<span style="color:#7c3aed">■</span> が打った人の足元`,
+      v.people && v.people.length && `<span style="color:#475569">○</span> が打った瞬間の選手（${s.hitter_id ? `打ったのは ${esc(s.hitter_id)}` : "P1〜P4"}）`].filter(Boolean);
     const card = h(`<div class="card"><h2>${fmt(s.t_hit_s, 2)} 秒の${esc(s.label)}${s.speed_kmh != null ? `（${fmt(s.speed_kmh, 0)} km/h）` : ""}</h2>
       <p class="desc"><span class="not-sm">左</span><span class="only-sm inl">上</span>は打った少し後の場面です。<span style="color:#ea580c">○</span> は見つけたシャトル（<span style="color:#ea580c">●</span> がこのコマ）、<span style="color:#2563eb">線</span> は計算した飛び方
         （<span style="color:#2563eb">●</span> がこのコマの時刻の位置）です。「▶ 再生」（キーボードのスペース）で、打つ 0.8 秒前から次の打球までを
         動画として繰り返し見られます。速さはゆっくりにもできます。止めている間は、下のボタンかキーボードの ← → でコマを前後に送れます。
-        <span class="not-sm">右</span><span class="only-sm inl">その下</span>はコートを上から見た図で、<span style="color:#16a34a">●</span> が打った所、<span style="color:#dc2626">×</span> が落ちた所${v.hitter ? `、<span style="color:#7c3aed">■</span> が打った人の足元` : ""}${v.people && v.people.length ? `、<span style="color:#475569">○</span> が打った瞬間の選手（${s.hitter_id ? `打ったのは ${esc(s.hitter_id)}` : "P1〜P4"}）` : ""}です。
-        ${s.speed_kmh == null ? "このショットは初速が出せなかったので、飛び方の線はありません。" : ""}
+        <span class="not-sm">右</span><span class="only-sm inl">その下</span>はコートを上から見た図${marks.length ? `で、${marks.join("、")}です` : "です"}。
+        ${s.speed_kmh != null ? "" : (s.note || "").includes("人の打てない所") ? "<b>打った所がコートのはるか外や床の下と計算され、速さも大きくずれているので、初速・打った所・飛び方の線は出していません。</b>"
+          : "このショットは初速が出せなかったので、飛び方の線はありません。"}
         いちばん下で、このショットの正しい種類を選べます（キーボードの数字でも選べます）。</p>
       <div class="row" style="gap:12px;align-items:flex-start;flex-wrap:wrap">
         <div style="flex:3;min-width:min(320px, 100%)"><div id="scene" style="position:relative"></div><div id="step"></div></div>
