@@ -347,6 +347,10 @@ def test_a_slow_return_that_turns_a_lot_is_a_hit_even_if_a_curve_fits():
     apex = det_of((180, -60), (300, 150), 0)   # 上がって下りる（頂点の形）
     assert near(find_hits(apex, fps, clicks, noise_px=3.0)) == []
     assert len(near(find_hits(apex, fps, clicks, noise_px=3.0, smooth_noise=0.0))) == 1
+    # 遠くへ飛んだ球が落ちていく所（横の向きは同じで横は遅くなり、下向きが増える。S79。check_hits の 30 fps 音ありの 1.588 秒は 47 度）
+    fall = det_of((-240, 80), (-170, 300), 0)   # 向きが 60 度ほど変わる
+    assert near(find_hits(fall, fps, clicks, noise_px=3.0)) == []
+    assert len(near(find_hits(fall, fps, clicks, noise_px=3.0, smooth_noise=0.0))) == 1
 
 
 def test_a_quiet_serve_at_a_rally_start_is_a_hit_when_a_return_follows():
