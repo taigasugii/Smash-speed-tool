@@ -422,6 +422,15 @@ def _apex_turn(b: TrackBreak) -> bool:
     return bool(b.v_before[1] < 0 < b.v_after[1] and b.v_before[0] * b.v_after[0] > 0)
 
 
+def _fall_turn(b: TrackBreak) -> bool:
+    """向きの変化が、重さと空気で落ちていくだけの曲がり方か：頂点の形（``_apex_turn``）か、横の向きは変わらずに横の速さが
+    増えず、画面の下向きの速さが増える（遠くへ飛んだ球が落ちていく所。S79）。"""
+    if b.v_before is None or b.v_after is None:
+        return False
+    (xa, ya), (xb, yb) = b.v_before, b.v_after
+    return _apex_turn(b) or bool(xa * xb > 0 and abs(xb) <= abs(xa) and yb > ya)
+
+
 def _turn_deg(b: TrackBreak) -> float:
     """向きの変化の前後の速さの向きのなす角 [度]（速さがなければ 0）。"""
     if b.v_before is None or b.v_after is None:
@@ -572,9 +581,11 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             始めに寄って正解より 0.07〜0.1 秒早かった。S75。雑音を足した合成の角の低いカメラ）。``rally_both_sides`` が偽（基礎打ち）では
             使わない（``check_drill_segments_normal`` の打ち合いが 0.389 / 0.487 → 0.379 / 0.474 に下がった）。空なら前と同じ
         smooth_turn_deg: 組にならなかった打球音が ``weak_min_ratio`` の強さ以上なら、その近くの小さな向きの変化は、前後の速さの向きが
-            これ [度] 以上変わり、頂点の形（``_apex_turn``）でなければ、``smooth_noise`` の 2 次式に乗っても打球にする（後ろの高いカメラで、
+            これ [度] 以上変わり、落ちていくだけの曲がり方（``_fall_turn``。頂点の形か、横の向きは同じで横の速さが増えず下向きが増える）で
+            なければ、``smooth_noise`` の 2 次式に乗っても打球にする（後ろの高いカメラで、
             遅く来た球をカメラの向きに打ち返した所は、画面の上の動きが小さく 1 本の 2 次式に乗り、強い打球音が捨てられていた。S77。
-            実動画の頂点 IMG_5109_1 の 14.62 秒は 25 度）。0 なら使わない
+            実動画の頂点 IMG_5109_1 の 14.62 秒は 25 度。``check_hits`` の 30 fps 音ありの、遠くへ飛んだ球が落ちていく所の 47 度は
+            落ちていく曲がり方で外す。S79）。0 なら使わない
         quiet_serve_max_s: 音のある動画で打球音と組にならなかった検出の始まり（``track_start``）は、シャトルが上へ（画面の上向きに
             速さの ``quiet_serve_up`` 倍より速く）飛び出し、前 ``quiet_serve_prev_s`` 秒に打球がなく、``quiet_serve_min_s``〜これ [s] 後に
             次の打球（相手の返球）があれば、最初に見えた時刻の ``quiet_serve_lead_s`` 前を打球にする（打球音の拾えなかったショートサーブ。
@@ -808,7 +819,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             # この動画の打球音くらいの強さの音なら、向きが大きく変わった所は 1 本の 2 次式に乗っても打球（遅く来た球を打ち返した所。S77）
             turned = smooth_turn_deg > 0 and s >= weak_min_s
             near = [b for b in weak if abs(b.t - ta) <= match_s and not any(abs(h.t - ta) <= match_s for h in hits)
-                    and (not smooth(b) or (turned and _turn_deg(b) >= smooth_turn_deg and not _apex_turn(b)))]
+                    and (not smooth(b) or (turned and _turn_deg(b) >= smooth_turn_deg and not _fall_turn(b)))]
             b = max(near, key=lambda b: b.score) if near else None
             if b is not None and (s >= weak_min_s or (
                     weak_lag is not None and abs(ta - weak_lag - b.t) <= weak_time_tol_s)):
