@@ -870,6 +870,27 @@ def test_footstep_while_the_shuttle_flies_smoothly_does_not_move_the_hit():
     assert hits(wide_smooth=0.0) == [(-0.18, "audio+track")]
 
 
+def test_weak_click_is_not_added_right_next_to_another_hit(monkeypatch):
+    """軌道の終わりと重なる弱い音を打球にする決まり（``end_gap_s``）は、0.25 秒以内にもうほかの打球があれば使わない
+    （途切れの打球の 0.12 秒前にもう 1 本足し、人には打てない間隔の 2 本になっていた）。``weak_end_apart_s=0`` は前のまま。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+    t1, t2 = np.arange(0, 1.5, 1 / fps), np.arange(2.2, 2.8, 1 / fps)
+    det = _det(np.concatenate([t1, t2]), np.concatenate([np.stack([300 + 400 * t1, 400 + 300 * t1], 1),
+                                                          np.stack([1200 - 300 * (t2 - 2.2), 300 + 300 * (t2 - 2.2)], 1)]))
+
+    def times(gap_t, **k):
+        fake = [H.TrackBreak(x, 2.0, "track") for x in (0.3, 0.7, 1.1)] + [H.TrackBreak(gap_t, 2.0, "track_gap", gap=(1.47, 2.2))]
+        monkeypatch.setattr(H, "track_breaks", lambda *a, **k: fake if k.get("threshold_scale", 1.0) == 1.0 else [])
+        return [round(h.t, 2) for h in find_hits(det, fps, [(0.3, 40.0), (0.7, 40.0), (1.1, 40.0), (1.48, 20.0)],
+                                                 frame_size=(2530, 1422), **k)]
+
+    assert times(1.6) == [0.3, 0.7, 1.1, 1.6]
+    assert times(1.6, weak_end_apart_s=0.0) == [0.3, 0.7, 1.1, 1.48, 1.6]
+    assert times(2.0) == [0.3, 0.7, 1.1, 1.48, 2.0]   # 離れていれば前と同じ
+
+
 def test_gap_hit_time_uses_the_fit_where_the_two_sides_meet():
     """打った直後のシャトルは空気で急に遅くなるので、見えない間の後の 3 点の 1 次式を前へ延ばすと打った所まで届かず、
     交わる時刻が見えない間の始めに寄って正解より 0.08 秒早かった（S75。雑音を足した合成の角の低いカメラ）。
