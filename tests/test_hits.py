@@ -668,6 +668,28 @@ def test_quiet_turn_at_a_smooth_apex_is_not_a_hit(monkeypatch):
     assert [round(h.t, 1) for h in find_hits(det, fps)] == [0.5, 1.5]
 
 
+def test_quiet_falling_turn_is_not_a_hit_in_a_video_with_sound(monkeypatch):
+    """音のある動画で、音のない小さな向きの変化（しきい値の 2 倍未満）が、落ちていくだけの曲がり方（横の向きは同じで横が遅くなり、
+    下向きが増える）で、画面の上の速さが 2.8 倍以下なら打球にしない（S80。雑音を足した合成の後ろの高いカメラの上げた球）。
+    音のない動画・はっきりした変化・速さが大きく増える変化（打ち返した球）・``quiet_fall_score=0`` は前と同じに打球。"""
+    import smash_speed.hits as H
+
+    fps = 30.0
+    t = np.arange(60) / fps
+    det = _det(t, np.stack([300 + 300 * t, 500 + 100 * t], axis=1))
+    before, after, up = np.array([300.0, 100.0]), np.array([200.0, 300.0]), np.array([300.0, -400.0])
+    fake = [H.TrackBreak(0.5, 1.5, "track", before, after), H.TrackBreak(1.5, 1.5, "track", before, up)]
+    monkeypatch.setattr(H, "track_breaks", lambda *a, **k: list(fake))
+    far = [(5.0, 10.0)]   # 打球とは関係のない所の弱い音（音のある動画）
+    assert [round(h.t, 1) for h in find_hits(det, fps, far)] == [1.5]
+    assert [round(h.t, 1) for h in find_hits(det, fps)] == [0.5, 1.5]
+    assert [round(h.t, 1) for h in find_hits(det, fps, far, quiet_fall_score=0.0)] == [0.5, 1.5]
+    fake[0] = H.TrackBreak(0.5, 2.5, "track", before, after)
+    assert [round(h.t, 1) for h in find_hits(det, fps, far)] == [0.5, 1.5]
+    fake[0] = H.TrackBreak(0.5, 1.5, "track", before, np.array([200.0, 1200.0]))
+    assert [round(h.t, 1) for h in find_hits(det, fps, far)] == [0.5, 1.5]
+
+
 def test_strong_click_a_little_before_a_serve_track_starts(monkeypatch):
     """サーブで打った直後のシャトルが体に隠れ、検出の始まりが打球音より ``match_s`` 以上遅れても、強い打球音なら
     ``start_match_s``（0.15 秒）まで前の音と組にして、音の時刻の打球にする（S65。IMG_5109_1 の 1.28 秒）。

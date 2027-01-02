@@ -389,8 +389,8 @@ def test_sides_are_decided_again_after_removing_a_quiet_break():
     seg = rally.segments
     det = observe_rally(rally, cam, 30.0, PHYS, np.random.default_rng([1, 4]), noise_px=1.0, dropout=0.05)
     onsets = [(s.t_hit + float(np.linalg.norm(cam.center - s.p0)) / 343.0, 40.0) for s in seg]
-    # 余分な 1 本は飛行の頂点なので、S65 の決まりを切って作る（既定では、ここで先に消える）
-    hits = find_hits(det, 30.0, onsets, camera=cam, quiet_smooth_score=0.0)
+    # 余分な 1 本は飛行の頂点なので、S65・S80 の決まりを切って作る（既定では、ここで先に消える）
+    hits = find_hits(det, 30.0, onsets, camera=cam, quiet_smooth_score=0.0, quiet_fall_score=0.0)
     first = list(hits)
     assert len(hits) == len(seg) + 1
     shots = analyze_hits(det, hits, cam, PHYS, CFG, ci=False, progress=lambda m: None, merge_quiet=True, fit_backend="batch")

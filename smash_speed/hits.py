@@ -431,6 +431,14 @@ def _fall_turn(b: TrackBreak) -> bool:
     return _apex_turn(b) or bool(xa * xb > 0 and abs(xb) <= abs(xa) and yb > ya)
 
 
+def _speedup(b: TrackBreak) -> float:
+    """向きの変化の後の画面の上の速さが、前の何倍か（速さがなければ 0）。"""
+    if b.v_before is None or b.v_after is None:
+        return 0.0
+    n = float(np.linalg.norm(b.v_before))
+    return float(np.linalg.norm(b.v_after)) / n if n > 0 else 0.0
+
+
 def _turn_deg(b: TrackBreak) -> float:
     """向きの変化の前後の速さの向きのなす角 [度]（速さがなければ 0）。"""
     if b.v_before is None or b.v_after is None:
@@ -488,7 +496,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               wide_smooth: float = 2.0, gap_click_s: float = 0.15, wide_min_ratio: float = 0.9,
               gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), smooth_turn_deg: float = 45.0,
               quiet_serve_max_s: float = 1.0, quiet_serve_min_s: float = 0.35, quiet_serve_prev_s: float = 1.5,
-              quiet_serve_up: float = 0.0, quiet_serve_lead_s: float = 0.05,
+              quiet_serve_up: float = 0.0, quiet_serve_lead_s: float = 0.05, quiet_fall_score: float = 2.0,
+              quiet_fall_speedup: float = 2.8,
               **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
@@ -595,6 +604,11 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         quiet_serve_prev_s: 同じ（ラリーの始まりとみなす、前に打球のない間）[s]
         quiet_serve_up: 同じ（上向きの速さの、速さに対する割合の下限）
         quiet_serve_lead_s: 同じ（打ってから最初に見えるまでの遅れ。合成で 0.03〜0.1 秒）[s]
+        quiet_fall_score: 音のある動画で、音のない向きの変化でこれより小さいもの（しきい値の何倍か）は、落ちていくだけの曲がり方
+            （``_fall_turn``）で、画面の上の速さが ``quiet_fall_speedup`` 倍以下（頂点の形なら速さによらない）なら打球にしない
+            （上げた球が重さで曲がっていく所。雑音を足した合成の 4 つのカメラ × 乱数 0〜3 で、音のない向きの変化の打球のうちこの形は
+            見つけすぎ 25 本・正しい打球 1 本で、後ろの高いカメラが 15 本。S80）。0 なら使わない
+        quiet_fall_speedup: 同じ（打ち返した球は速さが 3〜4 倍になる。重さで曲がる所は 2.6 倍まで）
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -661,6 +675,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             continue   # 音のある動画で、見えない間に打球音がなく、1 本の軌道の頂点を見落としただけに見える
         if b.kind == "track" and b.score < quiet_smooth_score and _apex_turn(b) and smooth(b):
             continue   # 音のない小さな向きの変化が、なめらかな飛行の途中（高く上げた球の頂点。IMG_5109_1 の 17.53 秒）
+        if (b.kind == "track" and audio and b.score < quiet_fall_score and _fall_turn(b)
+                and (_apex_turn(b) or _speedup(b) <= quiet_fall_speedup)):
+            continue   # 音のある動画で、音のない小さな向きの変化が、落ちていくだけの曲がり方（S80。後ろの高いカメラの上げた球）
         if b.kind == "track_gap" or b.score >= min_track_score:
             conf = float(np.clip(0.5 + 0.1 * b.score, 0.5, 0.85)) if b.kind == "track" else 0.5
             hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=conf, t_track=b.t))
