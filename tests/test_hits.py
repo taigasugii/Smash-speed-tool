@@ -294,6 +294,38 @@ def test_racket_points_on_the_track_do_not_move_the_hit_away_from_a_strong_click
     assert len(weak) == 1 and weak[0].method == "track"
 
 
+def test_racket_points_move_the_hit_to_a_click_as_loud_as_the_other_hits():
+    """動画の打球音が全体に弱い（雑音比 20〜30）ときも、ほかの打球音くらいの強さ（組になった音の強さの中央値の
+    ``wide_min_ratio`` 倍以上）なら、ラケットの点でずれた音のない向きの変化を音の時刻にする（S76。雑音を足した合成の
+    後ろの高いカメラ・乱数 2 の 26.515 秒のドロップ：向きの変化は 0.14 秒早く、音（28.4）は強い音の 30 に届かず捨てていた）。
+    それより弱い音（隣のコート・足音くらい）と、``wide_min_ratio=0`` は前のまま。"""
+    fps = 30.0
+    t = np.arange(0, 2.5, 1 / fps)
+    hits_true = [0.5, 1.0, 1.5, 2.0]
+    uv = np.full((len(t), 2), np.nan)
+    for i, (a, b) in enumerate(zip([0.0, *hits_true], [*hits_true, 2.5])):
+        m = (t >= a) & (t < b)
+        s = t[m] - a
+        uv[m] = np.c_[(500 + 900 * s) if i % 2 == 0 else (950 - 900 * s), 400 - 200 * s + 500 * s ** 2]
+    m = (t >= 0.95) & (t < 1.14)
+    uv[m] = uv[np.flatnonzero(m)[0] - 1] + np.c_[60 * (t[m] - 0.95), 120 * (t[m] - 0.95)]
+    det = _det(t, uv + np.random.default_rng(0).normal(0, 1.0, uv.shape))
+    near = lambda hs: [h for h in hs if abs(h.t - 1.0) < 0.25]   # noqa: E731
+
+    def clicks(s_racket):
+        return [(h + 0.03, s_racket if h == 1.0 else 26.0) for h in hits_true]
+
+    old = near(find_hits(det, fps, clicks(25.0), wide_min_ratio=0.0))
+    assert len(old) == 1 and old[0].method == "track" and old[0].t - 1.0 > 0.08
+    hs = find_hits(det, fps, clicks(25.0))
+    m = match_hits(hs, hits_true, tol_s=0.02)
+    assert m["fp"] == 0 and m["fn"] == 0
+    new = near(hs)
+    assert new[0].method == "audio+track" and new[0].t_track - 1.0 > 0.08
+    weak = near(find_hits(det, fps, clicks(15.0)))
+    assert len(weak) == 1 and weak[0].method == "track"
+
+
 def test_unused_onsets_are_strong_clicks_with_the_shuttle_seen_around():
     """打球にしなかった強い打球音のうち、前後にシャトルが見えていたものだけを、打球音の遅れを引いた時刻で返す（S33）。"""
     t = np.r_[np.arange(0.0, 1.0, 1 / 60), np.arange(1.5, 2.0, 1 / 60)]

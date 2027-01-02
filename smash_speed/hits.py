@@ -467,7 +467,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
               start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, end_gap_s: float = 0.3,
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, weak_interval_s: float = 0.1,
-              wide_smooth: float = 2.0, gap_click_s: float = 0.15,
+              wide_smooth: float = 2.0, gap_click_s: float = 0.15, wide_min_ratio: float = 0.9,
               gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
@@ -549,6 +549,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         wide_smooth: ``wide_match_s`` で音のない向きの変化を音の時刻へ動かすのは、音の時刻（音の遅れを引く）の前後の点が、1 本の 2 次式から
             位置のばらつきのこの倍より外れるときだけ（シャトルがなめらかに飛んでいる所で鳴った足音などに、打球が 0.2 秒近く前へずれていた。
             S70）。``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
+        wide_min_ratio: ``wide_match_s`` で音の時刻にする音は、``min_audio_strength`` より弱くても、軌道の変化と組になった打球音の強さの
+            中央値のこの倍以上ならよい（打球音が全体に弱い動画で、ラケットの点でずれた向きの変化が、雑音比 20〜30 の打球音と組にならず
+            外れていた。S76。雑音を足した合成の乱数 0〜3 で 7 本。組になった打球音が ``min_lag_pairs`` 本より少なければ使わない）。0 なら強い音だけ
         gap_click_s: 頂点に見えない途切れた所の打球も、見えない間の強い打球音（``min_audio_strength`` 以上）が前後の式の交わる時刻から
             これだけ以内にあれば、同じ打球として音の時刻にする [s]（交わる時刻が ``match_s`` より離れて組にならず、途切れの打球と音だけの
             打球の 2 本になっていた。S73。雑音を足した合成の角の低いカメラ）。0 なら頂点に見える途切れだけ（S44）
@@ -653,9 +656,13 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     wide: set[int] = set()
     wide_lag = (_audio_lag(hits, match_s, min_lag_pairs, (starts if audio_before_start else set()) | gap_audio) or 0.0
                 if wide_smooth > 0 else 0.0)
+    wide_s = min_audio_strength
+    paired0 = [h.audio_strength for h in hits if h.method == "audio+track"]
+    if wide_min_ratio > 0 and len(paired0) >= min_lag_pairs:
+        wide_s = min(wide_s, wide_min_ratio * float(np.median(paired0)))
     if wide_match_s > match_s:
         for i, (ta, s) in enumerate(audio):
-            if i in used or s < min_audio_strength or any(abs(h.t - ta) <= match_s for h in hits):
+            if i in used or s < wide_s or any(abs(h.t - ta) <= match_s for h in hits):
                 continue
             near_h = [h for h in hits if h.method == "track" and abs(h.t - ta) <= wide_match_s]
             if not near_h:
@@ -666,7 +673,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                                                                        wide_smooth * smooth_px / smooth_noise):
                 continue
             # ほかの強い音の方が近い変化は、その音の打球
-            if any(j != i and j not in used and sj >= min_audio_strength and abs(tj - h.t) < abs(ta - h.t)
+            if any(j != i and j not in used and sj >= wide_s and abs(tj - h.t) < abs(ta - h.t)
                    for j, (tj, sj) in enumerate(audio)):
                 continue
             used.add(i)
