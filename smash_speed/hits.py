@@ -578,7 +578,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         quiet_serve_max_s: 音のある動画で打球音と組にならなかった検出の始まり（``track_start``）は、シャトルが上へ（画面の上向きに
             速さの ``quiet_serve_up`` 倍より速く）飛び出し、前 ``quiet_serve_prev_s`` 秒に打球がなく、``quiet_serve_min_s``〜これ [s] 後に
             次の打球（相手の返球）があれば、最初に見えた時刻の ``quiet_serve_lead_s`` 前を打球にする（打球音の拾えなかったショートサーブ。
-            雑音を足した合成の 4 つのカメラ × 乱数 0〜3 で 20 本。S78）。動画の最初のコマから写っていた始まり（撮り始める前から飛んでいた）と、
+            雑音を足した合成の 4 つのカメラ × 乱数 0〜3 で 20 本。S78）。``players`` があれば、始まりと次の打球のどちらにも同じ選手だけが
+            届くものは返球ではないので除く（拾い上げて自分で打ったシャトル）。動画の最初のコマから写っていた始まり（撮り始める前から飛んでいた）と、
             ``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
         quiet_serve_min_s: 同じ（次の打球までのいちばん短い間。サーブがネットを越えて相手が打つまで）[s]
         quiet_serve_prev_s: 同じ（ラリーの始まりとみなす、前に打球のない間）[s]
@@ -866,6 +867,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     # 打球音の拾えなかったショートサーブ：ラリーの始まり（前 ``quiet_serve_prev_s`` に打球がない）で、上へ飛び出したシャトルが
     # 最初に見え、その後 ``quiet_serve_min_s``〜``quiet_serve_max_s`` 秒後に次の打球（相手の返球）があれば打球にする。画面に入っただけ・拾ったシャトルは
     # 次の打球が続かない
+    has_players = (players is not None and det is not None and len(players) > 0
+                   and {"t", "side", "x0", "y0", "x1", "y1"} <= set(players.columns))
     t_first = float(det["timestamp"].min()) if quiet_starts else 0.0
     for b in quiet_starts:
         t0 = b.t - quiet_serve_lead_s
@@ -875,13 +878,20 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             continue
         if any(t0 - quiet_serve_prev_s <= h.t < t0 + quiet_serve_min_s for h in hits):
             continue
-        if not any(t0 + quiet_serve_min_s <= h.t <= t0 + quiet_serve_max_s for h in hits):
+        back = [h for h in hits if t0 + quiet_serve_min_s <= h.t <= t0 + quiet_serve_max_s]
+        if not back:
             continue
-        hits.append(Hit(t0, method="track_start", score=b.score, confidence=0.4, t_track=b.t))
+        serve = Hit(t0, method="track_start", score=b.score, confidence=0.4, t_track=b.t)
+        if has_players:
+            # 次に打ったのも同じ選手なら返球ではない（床から拾い上げた・放り上げたシャトルを自分で打った）
+            who = [_reacher(r, max_reach)
+                   for r in player_reach([serve, min(back, key=lambda h: h.t)], det, players, reach_window_s)]
+            if who[0] and who[0] == who[1]:
+                continue
+        hits.append(serve)
     hits.sort(key=lambda h: h.t)
     reach = None
-    if (players is not None and det is not None and len(players)
-            and {"t", "side", "x0", "y0", "x1", "y1"} <= set(players.columns)):
+    if has_players:
         # 打った時刻にシャトルがどちらの選手にも届かない所にあれば打球ではない（飛んでいる途中の向きの変化・
         # 隣のコートのシャトルなど）。シャトルが見えていなければ決められないので残す。打球音とそろったはっきりした向きの変化は、
         # 選手の枠の方が欠けている・違う人を追っていることがあるので残す
