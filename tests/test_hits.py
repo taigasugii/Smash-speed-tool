@@ -246,6 +246,23 @@ def test_click_inside_an_apex_gap_is_the_same_hit():
     assert any(h.method == "track_gap" and abs(h.t - 1.6) > 0.1 for h in hs)
 
 
+def test_click_near_the_crossing_of_a_gap_is_the_same_hit():
+    """頂点に見えない途切れた所でも、見えない間の強い打球音が前後の式の交わる時刻から 0.08 秒より離れると組にならず、
+    途切れた所の打球と音だけの打球の 2 本になっていた（S73。雑音を足した合成の角の低いカメラで 0.095・0.121 秒離れたもの）。
+    交わる時刻の ``gap_click_s`` 以内の強い音は同じ打球として音の時刻にする（それより離れた音は前のまま 2 本。S44 のテスト）。"""
+    det, fps = _gap_rally(apex=False)   # 前後の式は 1.42 s で交わる
+    clicks = [(0.51, 50.0), (1.01, 50.0), (1.53, 50.0), (2.31, 50.0)]   # 3 本目は交わる時刻の 0.11 s 後
+    hs = find_hits(det, fps, clicks, gap_click_s=0.0)
+    assert len(hs) == 5 and any(h.method == "track_gap" for h in hs)   # 前の形：同じ打球が 2 本
+    hs = find_hits(det, fps, clicks)
+    m = match_hits(hs, [0.5, 1.0, 1.52, 2.3], tol_s=0.01)
+    assert len(hs) == 4 and m["fp"] == 0 and m["fn"] == 0
+    assert hs[2].method == "audio+track" and hs[2].t_track == pytest.approx(1.42, abs=0.03)
+    # 弱い音（見えない所の音だけでは打球にしない強さ）は前のまま交わる時刻
+    hs = find_hits(det, fps, clicks[:2] + [(1.53, 20.0)] + clicks[3:])
+    assert len(hs) == 4 and hs[2].method == "track_gap" and hs[2].t == hs[2].t_track
+
+
 def test_racket_points_on_the_track_do_not_move_the_hit_away_from_a_strong_click():
     """打つ前後にシャトルが隠れ、振ったラケットの点が飛んできた軌道の続きになると、向きの変化は打球から 0.1〜0.2 秒ずれて
     打球音と組にならない（S41。雑音を足した合成の角の低いカメラで、時刻のずれた打球の 19/20 組がこれ）。強い音の 0.2 秒以内の

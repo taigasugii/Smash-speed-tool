@@ -434,7 +434,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
               start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, end_gap_s: float = 0.3,
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, weak_interval_s: float = 0.1,
-              wide_smooth: float = 2.0, **break_kw) -> list[Hit]:
+              wide_smooth: float = 2.0, gap_click_s: float = 0.15, **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
     Args:
@@ -515,6 +515,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         wide_smooth: ``wide_match_s`` で音のない向きの変化を音の時刻へ動かすのは、音の時刻（音の遅れを引く）の前後の点が、1 本の 2 次式から
             位置のばらつきのこの倍より外れるときだけ（シャトルがなめらかに飛んでいる所で鳴った足音などに、打球が 0.2 秒近く前へずれていた。
             S70）。``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
+        gap_click_s: 頂点に見えない途切れた所の打球も、見えない間の強い打球音（``min_audio_strength`` 以上）が前後の式の交わる時刻から
+            これだけ以内にあれば、同じ打球として音の時刻にする [s]（交わる時刻が ``match_s`` より離れて組にならず、途切れの打球と音だけの
+            打球の 2 本になっていた。S73。雑音を足した合成の角の低いカメラ）。0 なら頂点に見える途切れだけ（S44）
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -546,6 +549,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     gaps: dict[int, tuple[float, float]] = {}  # 途切れた所と組になった打球（id）の、見えなかった間
     lone_gaps: dict[int, tuple[float, float]] = {}  # 打球音と組にならなかった、頂点に見える途切れた所の打球（id）の、見えなかった間
     gap_audio: set[int] = set()  # 途切れた所の打球で、見えない間の打球音の時刻にしたもの（id）
+    near_gaps: set[int] = set()  # lone_gaps のうち頂点に見えないもの（交わる時刻の ``gap_click_s`` 以内の音とだけ組にする）
     for b in breaks:
         lo = start_match_s if b.kind in ("track_start", "track_edge") and audio_before_start else match_s
         near = [i for i, (ta, s) in enumerate(audio) if i not in used and -match_s <= ta - b.t <= match_s
@@ -579,19 +583,23 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         if b.kind == "track_gap" or b.score >= min_track_score:
             conf = float(np.clip(0.5 + 0.1 * b.score, 0.5, 0.85)) if b.kind == "track" else 0.5
             hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=conf, t_track=b.t))
-            if b.kind == "track_gap" and b.apex and b.gap is not None:
+            if b.kind == "track_gap" and b.gap is not None and (b.apex or gap_click_s > 0):
                 lone_gaps[id(hits[-1])] = b.gap
+                if not b.apex:
+                    near_gaps.add(id(hits[-1]))
     # 前後が上がって下りる 1 本の軌道に乗る途切れた所（``TrackBreak.apex``）では、前後の式を延ばして交わる時刻に意味がなく、
     # 見えない間の打球音と組にならず、音だけの打球と 2 本になる（角 240 fps：ネット前の打ち合いの 7.25〜8.0 秒の途切れで、
     # 交わる時刻 7.32 秒と打球音 7.61 秒。S44）。見えない間（音の遅れの分だけ後まで）の強い打球音（見えない所の音だけでも
     # 打球にする強さ）のうち軌道の時刻にいちばん近いものと組にして、音の時刻にする。頂点に見えない途切れは、向きの変化が
-    # 音のない別の打球のことがあるので前のまま（実動画 IMG_4521 で、当てはめの合うクリアが消え、ありえない速さが増えた）
+    # 音のない別の打球のことがあるので、見えない間のどこでもではなく、交わる時刻の ``gap_click_s`` 以内の音だけと組にする
+    # （見えない間のどこでもにすると、実動画 IMG_4521 で当てはめの合うクリアが消え、ありえない速さが増えた。S44）
     for h in hits:
         g = lone_gaps.get(id(h))
         if g is None:
             continue
         near = [i for i, (ta, s) in enumerate(audio) if i not in used and s >= min_audio_strength
-                and g[0] <= ta <= g[1] + match_s and not any(abs(o.t - ta) <= match_s for o in hits if o is not h)]
+                and g[0] <= ta <= g[1] + match_s and not any(abs(o.t - ta) <= match_s for o in hits if o is not h)
+                and (id(h) not in near_gaps or abs(ta - h.t) <= gap_click_s)]
         if not near:
             continue
         i = min(near, key=lambda i: abs(audio[i][0] - h.t))
