@@ -497,7 +497,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), smooth_turn_deg: float = 45.0,
               quiet_serve_max_s: float = 1.0, quiet_serve_min_s: float = 0.35, quiet_serve_prev_s: float = 1.5,
               quiet_serve_up: float = 0.0, quiet_serve_lead_s: float = 0.05, quiet_fall_score: float = 2.0,
-              quiet_fall_speedup: float = 2.8,
+              quiet_fall_speedup: float = 2.8, edge_apex: bool = True,
               **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
@@ -609,6 +609,9 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             （上げた球が重さで曲がっていく所。雑音を足した合成の 4 つのカメラ × 乱数 0〜3 で、音のない向きの変化の打球のうちこの形は
             見つけすぎ 25 本・正しい打球 1 本で、後ろの高いカメラが 15 本。S80）。0 なら使わない
         quiet_fall_speedup: 同じ（打ち返した球は速さが 3〜4 倍になる。重さで曲がる所は 2.6 倍まで）
+        edge_apex: 真なら、画面の外へ出て戻ってきた所（``track_edge``）で、前後が上がって下りる 1 本の軌道に乗るもの（``TrackBreak.apex``）は、
+            近くに音があっても打球にしない（高く上げた球の頂点が画面の外に出ただけで、音は隣のコート・足音。雑音を足した合成の
+            4 つのカメラ × 乱数 0〜3 で、この形の音と組になった打球は見つけすぎ 14 本・正しい打球 0 本。S81）
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -649,6 +652,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                 or (i not in used and s >= min_audio_strength and -lo <= ta - b.t < -match_s)]
         if near and b.score < min_track_score and smooth(b):
             continue   # 頂点などなめらかな飛行の途中で、近くで鳴った別の音と組になっただけ（IMG_5109_1 の 14.59 秒）
+        if edge_apex and b.kind == "track_edge" and b.apex:
+            continue   # 高く上げた球の頂点が画面の外に出ただけ（S81）
         if near:
             i = max(near, key=lambda i: (audio[i][1], -abs(audio[i][0] - b.t)))
             used.add(i)

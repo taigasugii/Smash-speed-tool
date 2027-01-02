@@ -130,6 +130,34 @@ def test_landing_and_frame_edge_are_not_hits():
     assert len(hits) == 1 and hits[0].method == "track_start"
 
 
+def test_apex_out_of_the_frame_is_not_a_hit_even_with_a_click():
+    """高く上げた球が画面の上から出て、同じ 1 本の軌道で戻ってきた所（``track_edge`` で ``apex``）は、見えない間に別の音
+    （隣のコート・足音）があっても打球にしない（S81）。画面の外で打ち返して速く戻ってきた球は、前と同じに音と組にして打球。
+    ``edge_apex=False`` なら前と同じ。"""
+    fps = 30.0
+    t = np.arange(0, 1.2, 1 / fps)
+    y = 900 * (t - 0.6) ** 2 - 120
+    vis = y > 0
+    uv = np.c_[500 + 150 * t, y][vis]
+    kw = dict(noise_px=1.0, frame_size=(1920, 1080))
+    br = track_breaks(_det(t[vis], uv), fps, **kw)
+    edge = [b for b in br if b.kind == "track_edge"]
+    assert len(edge) == 1 and edge[0].apex and abs(edge[0].t - 0.6) < 0.05
+    clicks = [(0.62, 20.0)]
+    assert not any(abs(h.t - 0.6) < 0.1 for h in find_hits(_det(t[vis], uv), fps, clicks, **kw))
+    old = find_hits(_det(t[vis], uv), fps, clicks, edge_apex=False, **kw)
+    assert any(abs(h.t - 0.62) < 0.01 and h.method == "audio+track" for h in old)
+    # 画面の外で打ち返して、向きを変えて速く戻ってきた球は打球
+    t2 = t[(t > 0.9)]
+    back = np.c_[650 - 600 * (t2 - 0.9), 20 + 1200 * (t2 - 0.9)]
+    up = t < 0.24
+    det2 = _det(np.r_[t[up], t2], np.r_[np.c_[500 + 150 * t, y][up], back])
+    br2 = track_breaks(det2, fps, **kw)
+    assert [b.apex for b in br2 if b.kind == "track_edge"] == [False]
+    got = find_hits(det2, fps, [(0.88, 20.0)], **kw)
+    assert any(abs(h.t - 0.88) < 0.01 and h.method == "audio+track" for h in got)
+
+
 def test_reversal_inside_a_gap_is_a_hit():
     """検出が途切れた間に向きが変わっていれば、その間に打球を置く。"""
     fps = 30.0
