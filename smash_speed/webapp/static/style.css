@@ -295,6 +295,8 @@ video.figure { background: #000; }
   .row { flex-wrap: wrap; }
   label.row { flex-wrap: nowrap; align-items: flex-start; }
   label.row input { flex: none; margin-top: 4px; }
+  label.row:has(select, input[type=number]) { align-items: center; gap: 6px; }   /* 文字の途中に選ぶ欄があるもの（本数・人数） */
+  label.row:has(select, input[type=number]) > * { margin-top: 0; min-width: 0; }
   .grid2.wide-left { grid-template-columns: minmax(0, 1fr); }
   .hs-row { flex-wrap: wrap; padding: 10px 4px; }
   .hs-row .hs-body { flex: 1 1 calc(100% - 50px); }
@@ -320,11 +322,14 @@ video.figure { background: #000; }
 }
 /* スマホの幅だけで出すもの */
 .only-sm { display: none; }
+.nowrap { white-space: nowrap; }
 /* 列の多い表は、スマホでは 1 行を 1 つのまとまりにして縦に並べる（ボタンが画面の外に隠れないように） */
 @media (max-width: 700px) {
   .tbl.stack-sm thead { display: none; }
   .not-sm { display: none !important; }
   .only-sm { display: block; }
+  .only-sm.inl { display: inline; }
+  .tbl.tight-sm th, .tbl.tight-sm td { padding-left: 5px; padding-right: 5px; }   /* 右端の選ぶ欄まで入れる */
   .only-sm .badge { height: 18px; padding: 0 4px; font-size: 11px; }   /* 列を広げない大きさ */
   .tbl select.truth { max-width: 96px; }
   .tbl.stack-sm tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }

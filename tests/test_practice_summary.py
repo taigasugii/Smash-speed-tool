@@ -133,6 +133,7 @@ def test_reports_write_the_summary_next_to_them(tmp_path):
 def test_reports_call_the_sides_as_seen_from_the_camera(tmp_path):
     """レポートと練習まとめは「h の側」ではなく、カメラから見た「手前の側・奥の側」（真横なら左・右）と書く。"""
     from smash_speed.camera import look_at
+    from smash_speed.rally_stats import write_stats
     from smash_speed.side_names import rename, side_names
 
     assert side_names((-12.0, 0.5)) == {"h": "手前", "o": "奥"} and side_names((12.0, 0.5)) == {"h": "奥", "o": "手前"}
@@ -142,11 +143,14 @@ def test_reports_call_the_sides_as_seen_from_the_camera(tmp_path):
     write_shots(tmp_path / SHOTS_FILE, [_shot(i, side="ho"[i % 2]) for i in range(12)])
     write_rallies(tmp_path / RALLIES_FILE, _rallies(["net"] * 6 + ["out"] * 2 + ["in"] * 4))
     (tmp_path / "shot_list.json").write_text(json.dumps({"video": "a.mp4", "calib": str(tmp_path / "c.json")}), encoding="utf-8")
+    write_stats(tmp_path)
     report = write_report(tmp_path).read_text(encoding="utf-8")
     summary = (tmp_path / SUMMARY_FILE).read_text(encoding="utf-8")
     for html in (report, summary):
         assert "手前の側" in html and "h の側" not in html and "o の側" not in html
     assert ">手前 本数<" in summary
+    fig = (tmp_path / "landing.svg").read_text(encoding="utf-8")            # 図だけを開いたときも
+    assert "手前の側・" in fig and "h の側" not in fig and "y−" not in fig and "y+" not in fig
     assert rename("h の側", None) == rename("h の側", tmp_path / "ない.json") == "h の側"      # 合わせが読めないときは、そのまま
 
 

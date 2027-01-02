@@ -63,7 +63,7 @@ def test_date_falls_back_to_the_video_file_time(tmp_path):
 
 def test_write_history_and_page(tmp_path, capsys):
     for d in range(4):
-        _session(tmp_path, f"d{d}_shots", _smashes(250.0 + 10 * d, 200.0) + [Shot(t_hit_s=9.0, shot_type="net")],
+        _session(tmp_path, f"d{d}_shots", _smashes(250.0 + 10 * d + 0.04, 200.0) + [Shot(t_hit_s=9.0, shot_type="net")],
                  f"2026-10-{d + 10}T10:00:00")
     rows, csv_path, html_path = write_history(tmp_path)
     assert len(rows) == 4 and csv_path.name == HISTORY_CSV and html_path.name == HISTORY_HTML
