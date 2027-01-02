@@ -478,6 +478,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, weak_interval_s: float = 0.1,
               wide_smooth: float = 2.0, gap_click_s: float = 0.15, wide_min_ratio: float = 0.9,
               gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), smooth_turn_deg: float = 45.0,
+              quiet_serve_max_s: float = 1.0, quiet_serve_min_s: float = 0.35, quiet_serve_prev_s: float = 1.5,
+              quiet_serve_up: float = 0.0, quiet_serve_lead_s: float = 0.05,
               **break_kw) -> list[Hit]:
     """打球の時刻と打った側を出す。
 
@@ -573,6 +575,15 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             これ [度] 以上変わり、頂点の形（``_apex_turn``）でなければ、``smooth_noise`` の 2 次式に乗っても打球にする（後ろの高いカメラで、
             遅く来た球をカメラの向きに打ち返した所は、画面の上の動きが小さく 1 本の 2 次式に乗り、強い打球音が捨てられていた。S77。
             実動画の頂点 IMG_5109_1 の 14.62 秒は 25 度）。0 なら使わない
+        quiet_serve_max_s: 音のある動画で打球音と組にならなかった検出の始まり（``track_start``）は、シャトルが上へ（画面の上向きに
+            速さの ``quiet_serve_up`` 倍より速く）飛び出し、前 ``quiet_serve_prev_s`` 秒に打球がなく、``quiet_serve_min_s``〜これ [s] 後に
+            次の打球（相手の返球）があれば、最初に見えた時刻の ``quiet_serve_lead_s`` 前を打球にする（打球音の拾えなかったショートサーブ。
+            雑音を足した合成の 4 つのカメラ × 乱数 0〜3 で 20 本。S78）。動画の最初のコマから写っていた始まり（撮り始める前から飛んでいた）と、
+            ``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
+        quiet_serve_min_s: 同じ（次の打球までのいちばん短い間。サーブがネットを越えて相手が打つまで）[s]
+        quiet_serve_prev_s: 同じ（ラリーの始まりとみなす、前に打球のない間）[s]
+        quiet_serve_up: 同じ（上向きの速さの、速さに対する割合の下限）
+        quiet_serve_lead_s: 同じ（打ってから最初に見えるまでの遅れ。合成で 0.03〜0.1 秒）[s]
         **break_kw: ``track_breaks`` に渡す
 
     Returns:
@@ -606,6 +617,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
     lone_gaps: dict[int, tuple[float, float]] = {}  # 打球音と組にならなかった、頂点に見える途切れた所の打球（id）の、見えなかった間
     gap_audio: set[int] = set()  # 途切れた所の打球で、見えない間の打球音の時刻にしたもの（id）
     near_gaps: set[int] = set()  # lone_gaps のうち頂点に見えないもの（交わる時刻の ``gap_click_s`` 以内の音とだけ組にする）
+    quiet_starts: list[TrackBreak] = []  # 打球音と組にならなかった検出の始まり（音のないサーブの候補）
     for b in breaks:
         lo = start_match_s if b.kind in ("track_start", "track_edge") and audio_before_start else match_s
         near = [i for i, (ta, s) in enumerate(audio) if i not in used and -match_s <= ta - b.t <= match_s
@@ -630,6 +642,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             # 音で確かめられない検出の始まりは、音のない動画のときだけ打球にする（画面に入っただけかもしれない）
             if not audio:
                 hits.append(Hit(b.t, method=b.kind, score=b.score, confidence=0.4, t_track=b.t))
+            elif quiet_serve_max_s > 0 and rally_both_sides:
+                quiet_starts.append(b)   # 音のないサーブかもしれない（後で前後の打球を見て決める）
             continue
         if (b.kind == "track_gap" and b.apex and audio and b.gap is not None
                 and not any(b.gap[0] - match_s <= ta <= b.gap[1] + match_s for ta, _ in audio)):
@@ -849,6 +863,21 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
                     and not (id(h) in start and h.t < h.t_track) and not in_gap and id(h) not in wide
                     and id(h) not in gap_audio):
                 h.t, h.method, h.t_audio = h.t_track, "track", None
+    # 打球音の拾えなかったショートサーブ：ラリーの始まり（前 ``quiet_serve_prev_s`` に打球がない）で、上へ飛び出したシャトルが
+    # 最初に見え、その後 ``quiet_serve_min_s``〜``quiet_serve_max_s`` 秒後に次の打球（相手の返球）があれば打球にする。画面に入っただけ・拾ったシャトルは
+    # 次の打球が続かない
+    t_first = float(det["timestamp"].min()) if quiet_starts else 0.0
+    for b in quiet_starts:
+        t0 = b.t - quiet_serve_lead_s
+        if b.t <= t_first + 0.5 / fps:
+            continue   # 動画の最初のコマから写っている（撮り始める前から飛んでいた）
+        if b.v_after is None or b.v_after[1] >= -quiet_serve_up * float(np.linalg.norm(b.v_after)):
+            continue
+        if any(t0 - quiet_serve_prev_s <= h.t < t0 + quiet_serve_min_s for h in hits):
+            continue
+        if not any(t0 + quiet_serve_min_s <= h.t <= t0 + quiet_serve_max_s for h in hits):
+            continue
+        hits.append(Hit(t0, method="track_start", score=b.score, confidence=0.4, t_track=b.t))
     hits.sort(key=lambda h: h.t)
     reach = None
     if (players is not None and det is not None and len(players)

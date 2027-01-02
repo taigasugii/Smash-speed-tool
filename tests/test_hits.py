@@ -349,6 +349,33 @@ def test_a_slow_return_that_turns_a_lot_is_a_hit_even_if_a_curve_fits():
     assert len(near(find_hits(apex, fps, clicks, noise_px=3.0, smooth_noise=0.0))) == 1
 
 
+def test_a_quiet_serve_at_a_rally_start_is_a_hit_when_a_return_follows():
+    """打球音の拾えなかったショートサーブ：ラリーの始まりで上へ飛び出したシャトルが最初に見え、``quiet_serve_min_s``〜
+    ``quiet_serve_max_s`` 秒後に次の打球があれば、最初に見えた時刻の ``quiet_serve_lead_s`` 前を打球にする（S78。雑音を足した合成の
+    角の低いカメラ・乱数 0 の 7.362 秒など）。下へ落ちてくるシャトル・次の打球が続かない始まりは、前のまま打球にしない。"""
+    fps = 30.0
+
+    def det_of(v0, t_turn, seed=0):
+        t = np.arange(1.0, t_turn + 0.8, 1 / fps)
+        d = (t - t_turn)[:, None]
+        p_turn = np.array([300.0, 400.0]) + np.array(v0, float) * (t_turn - 1.0)
+        uv = np.where(d < 0, p_turn + np.array(v0, float) * d, p_turn + np.array([-500.0, -300.0]) * d)
+        det = _det(t, uv + np.random.default_rng(seed).normal(0, 1.0, uv.shape))
+        before = _det(np.arange(0.0, 0.99, 1 / fps), np.zeros((30, 2))).assign(visible=0)   # シャトルの見えないコマ
+        return pd.concat([before, det], ignore_index=True)
+
+    first = lambda hs: [h for h in hs if h.t < 1.2]   # noqa: E731
+    serve = det_of((500, -250), 1.7)
+    clicks = [(1.72, 45.0), (0.3, 12.0)]
+    hs = first(find_hits(serve, fps, clicks, noise_px=1.0))
+    assert len(hs) == 1 and hs[0].method == "track_start" and abs(hs[0].t - 0.95) < 1e-6
+    assert first(find_hits(serve, fps, clicks, noise_px=1.0, quiet_serve_max_s=0.0)) == []
+    # 下へ落ちてくる（拾って落とした・上から入ってきた）
+    assert first(find_hits(det_of((500, 250), 1.7), fps, clicks, noise_px=1.0)) == []
+    # 次の打球が 1.5 秒後（続かない）
+    assert first(find_hits(det_of((500, -250), 2.5), fps, [(2.52, 45.0), (0.3, 12.0)], noise_px=1.0)) == []
+
+
 def test_unused_onsets_are_strong_clicks_with_the_shuttle_seen_around():
     """打球にしなかった強い打球音のうち、前後にシャトルが見えていたものだけを、打球音の遅れを引いた時刻で返す（S33）。"""
     t = np.r_[np.arange(0.0, 1.0, 1 / 60), np.arange(1.5, 2.0, 1 / 60)]
