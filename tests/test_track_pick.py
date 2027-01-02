@@ -8,7 +8,7 @@ from smash_speed.config import load_config
 from smash_speed.physics import PhysicsParams
 from smash_speed.shot_list import shuttle_tracks, track_table
 from smash_speed.synth_clutter import ClutterOptions, clutter_camera, hits_benchmark, make_scene, observe_cluttered
-from smash_speed.track_pick import FEATURES, COEF, pick_tracks, track_features, used_points
+from smash_speed.track_pick import FEATURES, COEF, PickOptions, pick_tracks, track_features, used_points
 
 CFG = load_config()
 CAM = clutter_camera("corner_low", CFG)
@@ -111,7 +111,7 @@ def test_side_60fps_hits_with_the_tail_cut(monkeypatch):
 @pytest.mark.parametrize("speed, sound, kept", [(0.092, True, True), (0.092, False, False), (0.08, True, False)])
 def test_a_slow_track_after_a_click_is_kept(speed, sound, kept):
     """画面の上で遅い（画像の幅 0.1/秒 より遅い）だけで落ちる軌道も、打球音のすぐ後に始まれば残す（S35。遠くから横に撮った
-    ネット前のショットは 0.093〜0.098）。音がない・遅すぎる（0.085 より遅い）ときは前のまま落とす。"""
+    ネット前のショットは 0.093〜0.098）。音がない・遅すぎる（0.085 より遅い）ときは前のまま落とす（遅すぎても、らしさと曲がりで S74 の決まりが残す）。"""
     det, onsets = _scene(32, ClutterOptions.clean())
     d = det.drop(columns=["source"])
     tab = track_table(d, CAM, CFG).set_index("track_id")
@@ -125,8 +125,14 @@ def test_a_slow_track_after_a_click_is_kept(speed, sound, kept):
     d.loc[g, ["x_px", "y_px"]] = p0 + (d.loc[g, ["x_px", "y_px"]].to_numpy(float) - p0) * f
     slow = track_table(d, CAM, CFG)
     assert not slow.set_index("track_id").keep[tid]
-    out = pick_tracks(d, slow, CAM, CFG, onsets if sound else None).set_index("track_id")
+    # 遅さだけで落ちた軌道をらしさと曲がりで残す決まり（S74）は外して、打球音の決まりだけを見る
+    no_slow = PickOptions(slow_prob=99.0)
+    out = pick_tracks(d, slow, CAM, CFG, onsets if sound else None, no_slow).set_index("track_id")
     assert out.keep[tid] == kept and out.selected[tid] == kept
+    if speed < 0.085:
+        # 0.085 より遅くても、シャトルらしく、画面の上で下向きに曲がる軌道は S74 の決まりで残す
+        assert slow.set_index("track_id").keep_if_slow[tid]
+        assert pick_tracks(d, slow, CAM, CFG, onsets if sound else None).set_index("track_id").selected[tid]
 
 
 def test_empty_and_all_dropped():
@@ -260,6 +266,38 @@ def test_neighbor_court_tracks_are_picked_less(monkeypatch):
     assert (used & sh).sum() >= (used0 & sh).sum()
 
 
+def test_a_short_track_takes_the_away_of_the_track_it_continues():
+    """当てはめられない点の少ない軌道は、すぐ前・すぐ後に近くでつながる当てはめた軌道の、コートの外の距離をとる（S72）。
+    離れた所・間の空いた軌道、点の多い軌道は、そのまま。"""
+    import smash_speed.track_pick as tp
+
+    # 0：隣のコートの当てはめた軌道、1：その続きの切れ端、2：離れた所の切れ端、3：間の空いた切れ端、4：点の多い軌道
+    tab = pd.DataFrame({"n": [20, 5, 5, 5, 20], "t_start": [0.0, 1.05, 1.05, 1.5, 1.05],
+                        "t_end": [1.0, 1.2, 1.2, 1.7, 1.8]})
+    feat = pd.DataFrame({"away": [4.0, 0.0, 0.0, 0.0, 0.0],
+                         "x0": [0.1, 0.51, 0.8, 0.51, 0.51], "y0": [0.5, 0.5, 0.5, 0.5, 0.5],
+                         "x1": [0.5, 0.6, 0.9, 0.6, 0.6], "y1": [0.5, 0.5, 0.5, 0.5, 0.5],
+                         "vx1": [0.1, 0.1, 0.1, 0.1, 0.1], "vy1": [0.0, 0.0, 0.0, 0.0, 0.0]})
+    away = tp.linked_away(tab, feat, np.ones(5, bool))
+    assert away.tolist() == [4.0, 4.0, 0.0, 0.0, 0.0]
+    # 当てはめていない軌道（候補でない）の距離は使わない
+    assert tp.linked_away(tab, feat, np.array([False, True, True, True, True])).tolist() == [4.0, 0.0, 0.0, 0.0, 0.0]
+
+
+def test_neighbor_court_fragments_are_not_picked():
+    """雑音を足した合成の角の低いカメラ（乱数 0 の 3 本目）で、隣のコートのシャトルの 7 点の切れ端（15.02〜15.29 秒）が
+    当てはめられずに選ばれ、隣のコートの打球音と組になって打球が 1 本多く出ていた。前後の隣のコートの軌道から距離をとると選ばない（S72）。"""
+    o = ClutterOptions()
+    scene = make_scene(np.random.default_rng([0, 7, 2]), PhysicsParams.from_config(CFG), 5, (1.0, 4.0), o)
+    det, onsets, _ = observe_cluttered(scene, CAM, 30.0, np.random.default_rng([0, 8, 2]), o)
+    _, tab = shuttle_tracks(det.drop(columns=["source"]), CAM, CFG, pick=True, onsets=onsets)
+    src = det[det.visible > 0].groupby("track_id").source.first()
+    sel = tab[tab.selected]
+    nb = sel[sel.track_id.map(src) == "neighbor"]
+    assert not ((nb.t_start < 15.1) & (nb.t_end > 15.2)).any()
+    assert (sel.track_id.map(src) == "shuttle").sum() >= 0.9 * len(sel)
+
+
 def test_a_fast_smooth_track_becomes_a_candidate():
     """近くから横に撮ると、スマッシュ・その返球は画面の上で速すぎる（画像の幅 1.2/秒 を超える）だけで落ちていた。
     なめらかで、コートのいちばん奥にあるとしたときの速さがシャトルの出せる速さの軌道は、選ぶ候補にする（S48）。
@@ -342,3 +380,30 @@ def test_side_low_hits_without_sound_with_short_fast_tracks(monkeypatch):
     monkeypatch.setattr(sl, "track_table", lambda *a, **k: table(*a, **k).assign(keep_if_short_fast=False))
     old = hits_benchmark(**kw)
     assert new["tp"] > old["tp"] and new["fp"] <= old["fp"]
+
+
+def test_slow_high_shot_between_two_clicks_is_picked():
+    """遅さだけで落ちていた、遠くの奥へ高く上げた球の軌道（雑音を足した合成の角の低いカメラ、乱数 0 の 3 つ目の場面の
+    14.72〜15.39 秒）は、らしさが高く、画面の上で下向きに曲がるので選ぶ。選ぶと、その間の途切れの
+    打球（15.18 秒。正解は 14.70・15.43）が出ない。曲がりが小さければ（手で運ぶシャトル）選ばない（S74）。"""
+    from smash_speed.hits import find_hits
+
+    o = ClutterOptions()
+    scene = make_scene(np.random.default_rng([0, 7, 2]), PhysicsParams.from_config(CFG), 5, (1.0, 4.0), o)
+    det, onsets, _ = observe_cluttered(scene, CAM, 30.0, np.random.default_rng([0, 8, 2]), o)
+    d = det.drop(columns=["source"])
+    src = det[det.visible > 0].groupby("track_id").source.first()
+    tab = track_table(d, CAM, CFG)
+    slow = tab[tab.keep_if_slow & (tab.t_start > 14.6) & (tab.t_end < 15.5)]
+    assert len(slow) == 1 and src[int(slow.track_id.iloc[0])] == "shuttle"
+    tid = int(slow.track_id.iloc[0])
+    assert not slow.keep.iloc[0]
+    out = pick_tracks(d, tab, CAM, CFG, onsets).set_index("track_id")
+    assert out.selected[tid]
+    d1, _ = shuttle_tracks(d, CAM, CFG, pick=True, onsets=onsets)
+    hits = [h.t for h in find_hits(d1, 30.0, onsets, camera=CAM)]
+    assert not any(14.8 < t < 15.35 for t in hits)
+    assert any(abs(t - 14.70) < 0.08 for t in hits) and any(abs(t - 15.43) < 0.08 for t in hits)
+    # 曲がりのしきい値を上げると選ばない。前後の打球音も要るようにしても、この軌道は前後に音があるので選ぶ
+    assert not pick_tracks(d, tab, CAM, CFG, onsets, PickOptions(slow_curve=1.0)).set_index("track_id").selected[tid]
+    assert pick_tracks(d, tab, CAM, CFG, onsets, PickOptions(slow_sound=True)).set_index("track_id").selected[tid]

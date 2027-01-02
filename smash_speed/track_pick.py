@@ -9,7 +9,8 @@
   軌道 2030 本で決め、乱数 0〜3 で確かめた（JOURNAL 2026-12-25 N5）
 - コートの外にいる距離：軌道を 3 次元の飛行として当てはめた位置がコートの外にどれだけ出るか（``flight_away``）。隣のコートの
   シャトルは視線の上でこのコートの空間も通るので、ほかの手がかりではほとんど見分けられない（S43）。奥行きの決まらない軌道は、
-  同じくらい合う当てはめのうちいちばん近いものをとる（S46）
+  同じくらい合う当てはめのうちいちばん近いものをとる（S46）。点が少なくて当てはめられない切れ端は、すぐ前・すぐ後につながる
+  軌道の距離を使う（``linked_away``。S72）
 - 重なり：軌道の終わりが別の物に乗り移ると、次の軌道と重なる。短い方の半分までの重なりは、前の軌道の終わりを切り詰めて両方使う（S45）
 
 学習したモデルの検出はほかの物をほとんど拾わないので、今までの ``select_tracks`` のままにする（``shot_list.shuttle_tracks`` の ``pick``）。
@@ -58,6 +59,10 @@ class PickOptions:
     # 前の軌道の終わりから 0.03〜0.13 秒・0.04〜0.3 で始まる。実動画の打球のない所の短い軌道は、多くが前の軌道から 0.3 秒以上離れる
     short_gap_s: float = 0.15
     short_dist: float = 0.3
+    # 遅さだけで落ちた軌道（``keep_if_slow``）を候補にする、らしさの下限（S74）
+    slow_prob: float = 0.3
+    slow_curve: float = 0.15        # 同じく、画面の上の下向きの曲がり（``curve_y``。画像の幅/s²）の下限
+    slow_sound: bool = False        # 同じく、前後の打球音を要るか
 
 
 def _slope(t: np.ndarray, x: np.ndarray, deg: int) -> np.ndarray:
@@ -109,12 +114,58 @@ def track_features(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: di
         cand = cand | tab.keep_if_fast.to_numpy(bool)
     if "keep_if_short_fast" in tab:
         cand = cand | tab.keep_if_short_fast.to_numpy(bool)
+    if "keep_if_slow" in tab:
+        cand = cand | tab.keep_if_slow.to_numpy(bool)
     feat["away"] = 0.0
     ids = tab.track_id.to_numpy()[cand]
     if len(ids):
         feat.loc[feat.index[cand], "away"] = flight_away(
             [(tracks[i].timestamp.to_numpy(float), tracks[i][["x_px", "y_px"]].to_numpy(float)) for i in ids], camera, cfg)
+        feat["away"] = linked_away(tab, feat, cand)
     return feat
+
+
+@dataclass(frozen=True)
+class LinkAwayOptions:
+    """点が少なくて当てはめられない軌道に、すぐ前・すぐ後につながる軌道のコートの外の距離を使う条件（``linked_away``。S72）。"""
+
+    gap_s: float = 0.15             # 前の軌道の終わりから後の軌道の始まりまでの間の上限 [s]
+    overlap_s: float = 0.07         # 重なりの上限 [s]（``TrackFilter.max_overlap_s`` と同じ）
+    dist: float = 0.03              # 前の軌道の終わり（か、その速さで間の分だけ延ばした所）と後の軌道の始まりの距離の上限 [画像の幅が 1]
+
+
+def linked_away(tab: pd.DataFrame, feat: pd.DataFrame, fitted: np.ndarray, o: LinkAwayOptions | None = None
+                ) -> np.ndarray:
+    """``AwayOptions.min_points`` より点の少ない軌道のコートの外の距離を、前後につながる当てはめた軌道の距離の大きい方にする。
+
+    隣のコートのシャトルは、検出が抜けると点の少ない切れ端になり、当てはめられずに距離 0（このコートらしい）のまま選ばれていた
+    （雑音を足した合成の角の低いカメラ・乱数 0〜3 で、選んだ隣のコートの軌道 16 本のうち 8 本）。切れ端の前後は同じシャトルの
+    当てはめられる軌道で、隣のコートに出る。このコートのシャトルの切れ端が、隣のコートの軌道とこの近さでつながることは、
+    4 つのカメラ × 乱数 0〜3 で 1 本もなかった。
+    """
+    o = o or LinkAwayOptions()
+    away = feat.away.to_numpy(float).copy()
+    n = tab.n.to_numpy(int)
+    src = fitted & (n >= AwayOptions().min_points)
+    short = np.flatnonzero(n < AwayOptions().min_points)
+    if not len(short) or not src.any():
+        return away
+    t0, t1 = tab.t_start.to_numpy(float), tab.t_end.to_numpy(float)
+    p0, p1 = feat[["x0", "y0"]].to_numpy(float), feat[["x1", "y1"]].to_numpy(float)
+    v1 = feat[["vx1", "vy1"]].to_numpy(float)
+
+    def near(gap: np.ndarray, a: np.ndarray, va: np.ndarray, b: np.ndarray) -> np.ndarray:
+        g = np.maximum(gap, 0.0)[:, None]
+        d = np.minimum(np.linalg.norm(a - b, axis=-1), np.linalg.norm(a + va * g - b, axis=-1))
+        return (gap >= -o.overlap_s) & (gap <= o.gap_s) & (d <= o.dist)
+
+    out = away.copy()
+    for i in short:
+        m = src & (near(t0[i] - t1, p1, v1, p0[i]) | near(t0 - t1[i], p1[i], v1[i], p0))
+        m[i] = False
+        if m.any():
+            out[i] = max(away[i], float(away[m].max()))
+    return out
 
 
 @dataclass(frozen=True)
@@ -299,6 +350,13 @@ def pick_tracks(det: pd.DataFrame, tab: pd.DataFrame, camera: Camera, cfg: dict[
     if "keep_if_fast" in out:
         # 近くから撮ると画面の上で速すぎるだけで落ちた、なめらかな軌道も候補にする（横の近くのカメラのスマッシュ。S48）
         out["keep"] = out.keep | out.keep_if_fast
+    if "keep_if_slow" in out:
+        # 遅さだけで落ちた軌道も、らしさが高く、画面の上で下向きに曲がる（重さで落ちる）なら候補にする（遠くの奥へ高く上げた球。
+        # 合成の角の低い・後ろの高いカメラで曲がり 0.27〜0.84）。人の手足・隣のコートはらしさが低い。ラリーの後に手で運ぶシャトル
+        # （実動画 IMG_4397 の 97.2〜99.4 秒）は、らしさが 0.54・0.83 と高く、片方は前後に打球音もあるが、曲がりが 0.006 でまっすぐ。
+        # 前後の打球音も要るようにすると、打つ所の音が拾えない球を落とし、後ろの高いカメラで見つける打球が 5 本少ない（S74）
+        sound = (feat.sound0 > 0) & (feat.sound1 > 0) if o.slow_sound else True
+        out["keep"] = out.keep | (out.keep_if_slow & (out.prob >= o.slow_prob) & sound & (feat.curve_y >= o.slow_curve))
     short = pd.Series(False, index=out.index)
     if "keep_if_short_fast" in out:
         # 点の少ない速い軌道は、前の軌道に続くときだけ選べる（S52）
