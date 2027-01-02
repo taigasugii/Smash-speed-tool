@@ -199,6 +199,7 @@ def _intruder_mask(t: np.ndarray, uv: np.ndarray, fps: float, max_gap_s: float, 
         cands: list[tuple[float, int, int]] = []
         for tr in _split_tracklets(tt, max_gap_s):
             n = len(tr)
+            way = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pp[tr], axis=0), axis=1))]   # 始めの点からの道のり
             for i in range(min_points, n - min_points):
                 for m in range(1, max_run + 1):
                     if i + m > n - min_points:
@@ -206,6 +207,10 @@ def _intruder_mask(t: np.ndarray, uv: np.ndarray, fps: float, max_gap_s: float, 
                     i0, i1 = tr[i - 1], tr[i + m]
                     if tt[i1] - tt[i0] > (m + 2.5) / fps:
                         break   # 途切れを含む
+                    # 前後の点をほぼまっすぐにつなぐ（打った直後に急に遅くなるシャトルなど。式を延ばした所から離れても、シャトル）。
+                    # ほとんどの点がここで決まるので、式を当てる前に見る（40 秒の動画で打球探しが 1 秒ほど短くなる）
+                    if way[i + m] - way[i - 1] < detour * (np.linalg.norm(pp[i1] - pp[i0]) + thr_px):
+                        continue
                     b = tr[max(0, i - k):i]
                     a = tr[i + m:min(n, i + m + k)]
                     cb, ca = _fit(tt[b], pp[b], tt[i0]), _fit(tt[a], pp[a], tt[i1])
@@ -216,10 +221,6 @@ def _intruder_mask(t: np.ndarray, uv: np.ndarray, fps: float, max_gap_s: float, 
                     if np.linalg.norm(_pos(cb, tc - tt[i0]) - _pos(ca, tc - tt[i1])) > 2.0 * thr_px:
                         continue
                     run = tr[i:i + m]
-                    path = pp[np.r_[i0, run, i1]]
-                    if (np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))
-                            < detour * (np.linalg.norm(pp[i1] - pp[i0]) + thr_px)):
-                        continue   # 前後の点をほぼまっすぐにつなぐ（打った直後に急に遅くなるシャトルなど。式を延ばした所から離れても、シャトル）
                     d = float(np.min(np.minimum(np.linalg.norm(_pos(cb, tt[run] - tt[i0]) - pp[run], axis=1),
                                                 np.linalg.norm(_pos(ca, tt[run] - tt[i1]) - pp[run], axis=1))))
                     if d > thr_px:
@@ -476,7 +477,7 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
               landed_edge: float = 0.05, end_audio_s: float = 0.8, intruder_px: float = 20.0,
               start_match_s: float = 0.15, quiet_smooth_score: float = 2.0, end_gap_s: float = 0.3,
               weak_time_tol_s: float = 0.02, weak_time_min_fps: float = 50.0, weak_interval_s: float = 0.1,
-              wide_smooth: float = 2.0, gap_click_s: float = 0.15, wide_min_ratio: float = 0.9,
+              wide_smooth: float = 2.0, weak_end_apart_s: float = 0.25, gap_click_s: float = 0.15, wide_min_ratio: float = 0.9,
               gap_windows_s: tuple[float, ...] = (0.133, 0.167, 0.2, 0.267), smooth_turn_deg: float = 45.0,
               quiet_serve_max_s: float = 1.0, quiet_serve_min_s: float = 0.35, quiet_serve_prev_s: float = 1.5,
               quiet_serve_up: float = 0.0, quiet_serve_lead_s: float = 0.05,
@@ -561,6 +562,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
         wide_smooth: ``wide_match_s`` で音のない向きの変化を音の時刻へ動かすのは、音の時刻（音の遅れを引く）の前後の点が、1 本の 2 次式から
             位置のばらつきのこの倍より外れるときだけ（シャトルがなめらかに飛んでいる所で鳴った足音などに、打球が 0.2 秒近く前へずれていた。
             S70）。``rally_both_sides`` が偽（基礎打ち）では使わない。0 なら使わない
+        weak_end_apart_s: ``end_gap_s`` の決まりで弱い音の打球を足すのは、ほかの打球がこれより近くにないときだけ [s]（途切れの打球の
+            0.12 秒前に、もう 1 本足していた。IMG_4521 の 901.60 秒）。0 なら使わない
         wide_min_ratio: ``wide_match_s`` で音の時刻にする音は、``min_audio_strength`` より弱くても、軌道の変化と組になった打球音の強さの
             中央値のこの倍以上ならよい（打球音が全体に弱い動画で、ラケットの点でずれた向きの変化が、雑音比 20〜30 の打球音と組にならず
             外れていた。S76。雑音を足した合成の乱数 0〜3 で 7 本。組になった打球音が ``min_lag_pairs`` 本より少なければ使わない）。0 なら強い音だけ
@@ -832,6 +835,8 @@ def find_hits(det: pd.DataFrame | None, fps: float, onsets: list[tuple[float, fl
             if landed(ta, s):
                 continue
             if s < min_audio_strength and ended and after and not reenter_edge(ta):
+                if any(abs(h.t - ta) < weak_end_apart_s for h in hits):
+                    continue   # すぐ近くにもう打球がある（弱い音でもう 1 本足すと、人には打てない間隔になる）
                 hits.append(Hit(ta, method="audio", audio_strength=s, confidence=0.4, t_audio=ta))
                 continue
         if s < min_audio_strength:
