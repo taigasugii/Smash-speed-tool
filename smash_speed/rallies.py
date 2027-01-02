@@ -104,9 +104,17 @@ class Boundary:
     flying_frac: float | None = None  # 間でシャトルが見えたコマの割合（検出がなければ None）
 
 
+def _fitted(s: Shot) -> bool:
+    """軌道の当てはめに成功したショットか。
+
+    打点が人の打てない所で初速を「出せず」にしたもの（``shot_list._hide_impossible``。打点はなく着地の時刻が残る）も含める。
+    """
+    return s.speed_kmh is not None or (s.hit_x_m is None and s.t_land_s is not None)
+
+
 def _land_time(s: Shot) -> float | None:
     """当てはめに成功したショットの、軌道が床に着く時刻。"""
-    if s.speed_kmh is None or s.t_land_s is None or not np.isfinite(s.t_land_s):
+    if not _fitted(s) or s.t_land_s is None or not np.isfinite(s.t_land_s):
         return None
     return float(s.t_land_s)
 
@@ -211,6 +219,8 @@ def check_short_rally(rally_shots: list[Shot], t_end: float | None, tracks: pd.D
         return ""
     # 1. 打った側の選手が打点の近くにいない（打点が分かるショットだけ）
     for s in rally_shots:
+        if s.hit_x_m is None and _fitted(s):
+            return REASON_NO_HITTER     # 打点が人の打てない所で消してある（``shot_list._hide_impossible``）
         if s.hit_x_m is None or s.hit_y_m is None or not s.side:
             continue
         near = _nearest(tracks, s.side, s.t_hit_s)
@@ -275,7 +285,7 @@ def is_pickup(s: Shot, vis_t: np.ndarray, dt: float | None, o: RallyOptions, t_f
     見える（IMG_5109・IMG_5109_1 のラリーの途中の、当てはめに失敗した打球でも 36〜100%。拾う打球は 0〜25%）。
     シャトルの検出がなければ外さない。
     """
-    if s.speed_kmh is not None:
+    if _fitted(s):
         return False
     after = visible_fraction(vis_t, dt, s.t_hit_s, min(s.t_hit_s + o.reset_after_s, t_following))
     return after is not None and after < o.pickup_flying_frac
@@ -374,7 +384,7 @@ def split_rallies(shots: list[Shot], det: pd.DataFrame | None = None, opts: Rall
         landed = t_land is not None and t_land < t_limit
         # 最後の打球の当てはめに失敗し、その前の打球の軌道がその後に床に着くなら、その着地を終わりにする
         # （拾う打球を外した後の IMG_5109 の 27.78 s。打ち返せなかった・音を取り違えたもの。終わり方は分からない）
-        prev_land = _land_time(mine[-2]) if len(mine) > 1 and s.speed_kmh is None else None
+        prev_land = _land_time(mine[-2]) if len(mine) > 1 and not _fitted(s) else None
         seen = vis_t[(vis_t > s.t_hit_s) & (vis_t < t_limit)]
         if landed:
             r.t_end_s = t_land
