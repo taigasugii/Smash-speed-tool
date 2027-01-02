@@ -60,7 +60,7 @@ App.views.shots = {
         <span class="muted small" id="xeta"></span></div>
       <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:14px">
         <span class="small">見どころ：</span>
-        <label class="row small">速い <select class="input" id="htype" style="width:auto">
+        <label class="row small"><span class="nowrap">速い</span> <select class="input" id="htype" style="width:auto">
           <option value="smash">スマッシュ</option><option value="all">ショット（種類を問わない）</option></select>
           を <input class="input" id="htop" type="number" min="0" max="20" value="5" style="width:60px"> 本</label>
         <label class="row small">長いラリーを <input class="input" id="hral" type="number" min="0" max="10" value="0" style="width:60px"> 本</label>
@@ -118,7 +118,7 @@ App.views.shots = {
           <input class="input" id="s1" type="number" step="0.1" min="0" style="width:90px"> 秒まで</span>
         ${App.state.roi ? `<label class="row small"><input type="checkbox" id="useroi" ${info.roi ? "checked" : ""}> 手順 3 の「検出する範囲」の中だけで探す</label>` : ""}
         <label class="row small"><input type="checkbox" id="players" ${info.players ? "checked" : ""}> 選手の立ち位置も記録する（時間が延びます）</label>
-        <label class="row small" id="dblrow" title="ダブルスでは、1 つのコートに 2 人ずつ追い、誰が打ったか・2 人の並び方も出します。自動は、両方のコートに 2 人ずついるときだけダブルスにします">人数
+        <label class="row small" id="dblrow" title="ダブルスでは、1 つのコートに 2 人ずつ追い、誰が打ったか・2 人の並び方も出します。自動は、両方のコートに 2 人ずついるときだけダブルスにします"><span class="nowrap">人数</span>
           <select class="input" id="doubles" style="height:30px;font-size:13px">
             <option value="auto">自動（ふつうは 1 対 1）</option><option value="off">1 対 1</option><option value="on">ダブルス・2 対 1（2 人いる側は 2 人とも追う）</option></select></label>
         <label class="row small" title="相手が打つ時の小さなジャンプ（構え）、動き出しまでの時間、打った後に戻るまでの時間などを、ショットごとに出します。選手の立ち位置も記録します"><input type="checkbox" id="footwork" ${info.footwork ? "checked" : ""}> 選手の動き（構え・動き出し・戻り）と、ショットの出来の目安も出す</label>
@@ -261,7 +261,7 @@ App.views.shots = {
       <p class="small" style="margin:0 0 10px">正しい種類が分かるショットは、「正しい種類」の欄か、行を押して出る詳しい所で選んでください。
         打っていない所がショットになっていたら「${esc(this.choiceLabel(this.notHit))}」を選んでください。
         選んだ種類は、解析し直しても残り、決まりの判定を良くするのに使います。<br><span id="lstat" class="muted"></span></p>
-      <div style="overflow:auto;max-height:70vh"><table class="tbl"><thead><tr><th>時刻</th><th class="not-sm">ラリー</th><th class="not-sm">打った人</th><th>種類</th>
+      <div style="overflow:auto;max-height:70vh"><table class="tbl tight-sm"><thead><tr><th>時刻</th><th class="not-sm">ラリー</th><th class="not-sm">打った人</th><th>種類</th>
         <th class="r">初速 km/h</th><th class="r not-sm">95% の範囲</th><th class="not-sm">確かさ</th>${fwOn ? '<th class="not-sm" title="相手が打つ時の構え（小さなジャンプ）と、動き出しまでの時間">構え・動き出し</th><th class="r not-sm" title="打点の高さ・速さ・落ちた所・打つ前の余裕から出した目安（100 点満点）">出来</th>' : ""}<th>正しい種類</th></tr></thead><tbody></tbody></table></div>
       ${files.shots ? `<p class="small" style="margin:10px 0 0"><a href="${fileUrl(files.shots)}" download="shots.csv">一覧を CSV で保存（Excel で開けます）</a></p>` : ""}</div>`);
     $$("#flt button", card).forEach((b) => { b.classList.toggle("on", b.dataset.v === this.filter); b.onclick = () => { this.filter = b.dataset.v; go("shots"); }; });
@@ -280,7 +280,7 @@ App.views.shots = {
       // スマホでは確かさの列を出さないので、低いものだけ初速の下に印を出す
       const lowSm = c != null && c < LOW_CONF ? '<div class="only-sm"><span class="badge bad">確かさ低い</span></div>' : "";
       const rally = s.rally_id != null ? `${s.rally_id}${s.index_in_rally != null ? `<span class="muted small">（${s.index_in_rally} 本目）</span>` : ""}` : "—";
-      const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td>${fmt(s.t_hit_s, 2)} s</td><td class="not-sm">${rally}</td><td class="not-sm">${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
+      const tr = tb.appendChild(h(`<tr class="click"${s.id === this.sel ? ' style="outline:2px solid var(--primary)"' : ""}><td class="nowrap">${fmt(s.t_hit_s, 2)} s</td><td class="not-sm">${rally}</td><td class="not-sm">${sideName(s.side)}${s.hitter_id ? ` <b>${esc(s.hitter_id)}</b>${s.hitter_conf != null && s.hitter_conf < 0.75 ? '<span class="muted" title="2 人の差が小さく、確かではありません">？</span>' : ""}` : ""}</td>
         <td>${s.shot_type === "unknown" ? `<span class="muted">${esc(s.label)}</span>` : `<span class="badge info">${esc(s.label)}</span>`}</td>
         <td class="r">${s.speed_kmh != null ? `<b>${fmt(s.speed_kmh, 0)}</b>${lowSm}` : `<span class="muted" title="${esc(s.note)}">出せず</span>`}</td><td class="r not-sm">${ci}</td><td class="not-sm">${conf}</td>
         ${fwOn ? this.footworkCells(s.footwork) : ""}
@@ -495,14 +495,14 @@ App.views.shots = {
     this.unbindKeys();
     host.innerHTML = "";
     const card = h(`<div class="card"><h2>${fmt(s.t_hit_s, 2)} 秒の${esc(s.label)}${s.speed_kmh != null ? `（${fmt(s.speed_kmh, 0)} km/h）` : ""}</h2>
-      <p class="desc">左は打った少し後の場面です。<span style="color:#ea580c">○</span> は見つけたシャトル（<span style="color:#ea580c">●</span> がこのコマ）、<span style="color:#2563eb">線</span> は計算した飛び方
+      <p class="desc"><span class="not-sm">左</span><span class="only-sm inl">上</span>は打った少し後の場面です。<span style="color:#ea580c">○</span> は見つけたシャトル（<span style="color:#ea580c">●</span> がこのコマ）、<span style="color:#2563eb">線</span> は計算した飛び方
         （<span style="color:#2563eb">●</span> がこのコマの時刻の位置）です。「▶ 再生」（キーボードのスペース）で、打つ 0.8 秒前から次の打球までを
         動画として繰り返し見られます。速さはゆっくりにもできます。止めている間は、下のボタンかキーボードの ← → でコマを前後に送れます。
-        右はコートを上から見た図で、<span style="color:#16a34a">●</span> が打った所、<span style="color:#dc2626">×</span> が落ちた所${v.hitter ? `、<span style="color:#7c3aed">■</span> が打った人の足元` : ""}${v.people && v.people.length ? `、<span style="color:#475569">○</span> が打った瞬間の選手（${s.hitter_id ? `打ったのは ${esc(s.hitter_id)}` : "P1〜P4"}）` : ""}です。
+        <span class="not-sm">右</span><span class="only-sm inl">その下</span>はコートを上から見た図で、<span style="color:#16a34a">●</span> が打った所、<span style="color:#dc2626">×</span> が落ちた所${v.hitter ? `、<span style="color:#7c3aed">■</span> が打った人の足元` : ""}${v.people && v.people.length ? `、<span style="color:#475569">○</span> が打った瞬間の選手（${s.hitter_id ? `打ったのは ${esc(s.hitter_id)}` : "P1〜P4"}）` : ""}です。
         ${s.speed_kmh == null ? "このショットは初速が出せなかったので、飛び方の線はありません。" : ""}
         いちばん下で、このショットの正しい種類を選べます（キーボードの数字でも選べます）。</p>
       <div class="row" style="gap:12px;align-items:flex-start;flex-wrap:wrap">
-        <div style="flex:3;min-width:320px"><div id="scene" style="position:relative"></div><div id="step"></div></div>
+        <div style="flex:3;min-width:min(320px, 100%)"><div id="scene" style="position:relative"></div><div id="step"></div></div>
         <div id="top" style="flex:1;min-width:240px"></div></div>
       ${this.footworkDetail(s.footwork)}
       <div id="truth" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)"></div></div>`);

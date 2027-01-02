@@ -516,8 +516,8 @@ def player_stats(shots: list[Shot], movement: dict[str, Any] | None = None, cour
         if top is not None:
             p["fastest"] = {"kmh": round(top.speed_kmh, 1), "t": round(top.t_hit_s, 2), "type": top.shot_type}
         p["share_of_pair"] = round(p["n_shots"] / side_n[p["side"]], 3) if side_n[p["side"]] else None
-        p["mean_kmh"] = round(float(np.mean(v)), 1) if v else None
-        p["max_kmh"] = round(float(np.max(v)), 1) if v else None
+        p["mean_kmh"] = round(float(np.mean(v)), 2) if v else None
+        p["max_kmh"] = round(float(np.max(v)), 2) if v else None
         p["by_type"] = {k: {"label": SHOT_TYPE_LABELS.get(k, k), "n": n} for k, n in
                         sorted(p["by_type"].items(), key=lambda kv: -kv[1])}
         p["n_front"], p["n_mid"], p["n_back"] = (int(sum(row)) for row in p["zones"])
